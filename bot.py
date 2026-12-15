@@ -92,7 +92,7 @@ async def verification_link(u,c):
 
 async def start(u,c):
     sql("INSERT INTO users VALUES (%s) ON CONFLICT DO NOTHING",(u.effective_user.id,))
-    if c.args and c.args[0].startswith("verify_"):
+    if u.message and c.args and c.args[0].startswith("verify_"):
         if u.effective_chat.type!="private":
             return
         uid=u.effective_user.id
@@ -103,13 +103,39 @@ async def start(u,c):
             rows=sql("WITH consumed AS (DELETE FROM verification_tokens WHERE digest=%s AND uid=%s AND expiry>%s RETURNING uid) INSERT INTO verified_users(uid,expiry) SELECT uid,%s FROM consumed ON CONFLICT(uid) DO UPDATE SET expiry=EXCLUDED.expiry RETURNING uid",(digest,uid,now,now+hours*3600))
             await u.effective_message.reply_text(f"Verification successful for {hours} hours." if rows else "Invalid or expired link. Use /verify to try again.",reply_markup=home())
             return
-    await u.effective_message.reply_text("Welcome to VIP Movie Bot",reply_markup=home())
+    await u.effective_message.reply_text("✦ VJ • SMART FILTER\n\nSend a movie name to search the catalogue.",reply_markup=home())
 
-async def listing(m,mode="all",name=""):
-    rows=sql("SELECT id,name,access FROM catalogue WHERE name ILIKE %s AND (%s='all' OR access=%s) ORDER BY id DESC LIMIT 50",("%"+name+"%",mode,mode))
-    keys=[[InlineKeyboardButton(n[:55]+(" 🔒" if a=="vip" else ""),callback_data=f"movie:{i}")] for i,n,a in rows]
-    keys.append([InlineKeyboardButton("Home",callback_data="home")])
-    await m.reply_text("Movies" if rows else "No movies found",reply_markup=InlineKeyboardMarkup(keys))
+async def listing(m,c,mode="all",name="",page=0,edit=False):
+    import re
+    terms=re.findall(r"\w+",name.casefold())[:12]
+    where="(%s='all' OR access=%s)"
+    args=[mode,mode]
+    for term in terms:
+        where+=" AND (name ILIKE %s OR COALESCE(description,'') ILIKE %s)"
+        args.extend(["%"+term+"%"]*2)
+    total=sql("SELECT COUNT(*) FROM catalogue WHERE "+where,args)[0][0]
+    pages=max(1,(total+7)//8)
+    page=max(0,min(page,pages-1))
+    rows=sql("SELECT id,name,access FROM catalogue WHERE "+where+" ORDER BY id DESC LIMIT 8 OFFSET %s",args+[page*8])
+    key=secrets.token_hex(6)
+    states=c.user_data.setdefault("search_pages",{})
+    states[key]=(mode,name)
+    while len(states)>30:
+        states.pop(next(iter(states)))
+    keys=[[InlineKeyboardButton(("🔒 " if access=="vip" else "📁 ")+n[:90],callback_data=f"movie:{i}")] for i,n,access in rows]
+    nav=[]
+    if page>0:
+        nav.append(InlineKeyboardButton("« Previous",callback_data=f"pg:{key}:{page-1}"))
+    if page+1<pages:
+        nav.append(InlineKeyboardButton("Next »",callback_data=f"pg:{key}:{page+1}"))
+    if nav:
+        keys.append(nav)
+    keys.append([InlineKeyboardButton("🔎 New Search",callback_data="search"),InlineKeyboardButton("🏠 Home",callback_data="home")])
+    text=f"✦ VJ • SMART FILTER\n\n🔎 Search: {name[:150] or mode.title()}\n📂 Files found: {total}\n📄 Page: {page+1}/{pages}\n\n"+("Select a file below." if rows else "No matching files. Try fewer words or check spelling.")
+    if edit:
+        await m.edit_text(text,reply_markup=InlineKeyboardMarkup(keys))
+    else:
+        await m.reply_text(text,reply_markup=InlineKeyboardMarkup(keys))
 
 async def buttons(u,c):
     q=u.callback_query
@@ -117,7 +143,14 @@ async def buttons(u,c):
     uid=u.effective_user.id
     d=q.data
     if d in ("all","free","vip"):
-        await listing(q.message,d)
+        await listing(q.message,c,d)
+    elif d.startswith("pg:"):
+        _,key,page=d.split(":")
+        state=c.user_data.get("search_pages",{}).get(key)
+        if not state:
+            await q.message.reply_text("Search expired. Please search again.")
+            return
+        await listing(q.message,c,*state,page=int(page),edit=True)
     elif d=="verify":
         await verification_link(u,c)
     elif d=="home":
@@ -147,7 +180,7 @@ async def buttons(u,c):
                 await send(fid)
 
 async def search(u,c):
-    await listing(u.effective_message,name=" ".join(c.args) if c.args else "")
+    await listing(u.effective_message,c,name=" ".join(c.args) if c.args else "")
 
 async def text_search(u,c):
     await listing(u.effective_message,name=u.effective_message.text)
