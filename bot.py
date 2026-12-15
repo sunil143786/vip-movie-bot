@@ -108,7 +108,7 @@ async def verification_link(u,c):
         return
     sql("DELETE FROM verification_tokens WHERE expiry<=%s",(now,))
     sql("INSERT INTO verification_tokens VALUES (%s,%s,%s)",(digest,uid,now+1800))
-    await m.reply_text(f"Open the shortlink and return to this bot to unlock access for {hours} hours. External site may show ads; never enter passwords or install apps.",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Verify Now",url=link)]]))
+    await m.reply_text(f"🔐 VJ • ACCESS VERIFICATION\n\nVerify to unlock free files for {hours} hours.\n\nफ्री फाइल लेने के लिए पहले Verify करें।\n\nPremium members can skip verification for eligible files.\nExternal site may show ads. Never enter passwords or install apps.",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("✅ Verify Now",url=link)],[InlineKeyboardButton("❔ How to Verify",callback_data="verifyhelp")],[InlineKeyboardButton("💎 Go Premium",callback_data="plans")]]))
 
 async def start(u,c):
     new=sql("INSERT INTO users(id,joined_at) VALUES (%s,%s) ON CONFLICT DO NOTHING RETURNING id",(u.effective_user.id,int(time.time())))
@@ -203,6 +203,10 @@ async def listing(m,c,mode="all",name="",page=0,edit=False,quality="all",languag
         keys.append(nav)
     keys.append([InlineKeyboardButton("🔎 New Search",callback_data="search"),InlineKeyboardButton("🏠 Home",callback_data="home")])
     text=f"✦ VJ • SMART FILTER\n\n🔎 Search: {name[:150] or mode.title()}\n📂 Files found: {total}\n📄 Page: {page+1}/{pages}\n\n"+("Select a file below." if rows else "No matching files. Try fewer words or check spelling.")
+    if rows:
+        text+="\n\n"+"\n\n".join(f"{j}. {size_label(size)} {n[:300]}" for j,(i,n,access,size) in enumerate(rows,1))
+        for j,(i,n,access,size) in enumerate(rows):
+            keys[j]=[InlineKeyboardButton(f"📂 Open file {j+1} • {size_label(size)}",callback_data=f"movie:{i}")]
     if corrected:
         text+="\n\n✨ Smart correction: "+corrected[:150]
     elif not rows and suggestions:
@@ -347,8 +351,10 @@ async def buttons(u,c):
             return
         price,days=rows[0]
         await q.message.reply_photo(qr,caption=f"Pay ₹{price} for {days} days. After payment send /utr {plan} YOUR_12_DIGIT_UTR. Admin verifies before activation.")
+    elif d=="verifyhelp":
+        await q.message.reply_text("1. Tap Verify Now.\n2. Follow the shortlink instructions safely.\n3. Return to this bot using the final Telegram link.\n4. Open your file again.\nNever share passwords or install unknown apps.",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Verify Now",callback_data="verify")],[InlineKeyboardButton("Go Premium",callback_data="plans")]]))
     elif d=="plans":
-        await q.message.reply_text("Choose VIP membership:",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(f"{n} • ₹{p} / {days} days",callback_data="payplan:"+n)] for n,p,days in sql("SELECT * FROM plans ORDER BY days")]))
+        await q.message.reply_text("💎 VJ • PREMIUM CLUB\n\n✨ Access VIP catalogue\n⚡ Skip shortlink verification\n🔐 Secure manual payment review\n\nChoose your membership duration:",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(f"{n} • ₹{p} / {days} days",callback_data="payplan:"+n)] for n,p,days in sql("SELECT * FROM plans ORDER BY days")]))
     elif d=="profile":
         await q.message.reply_text(f"ID: {uid}\nVIP: {'Active' if active(uid) else 'Inactive'}")
     elif d=="trending":
@@ -368,17 +374,19 @@ async def buttons(u,c):
             return
         n,desc,fid,kind,access=rows[0]
         if access=="vip" and uid!=ADMIN and not active(uid):
-            await q.message.reply_text("VIP membership required.")
+            await q.message.reply_text("🔒 PREMIUM ACCESS\nयह फाइल VIP Members के लिए है।\nChoose a membership to unlock eligible files.",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("💎 Go Premium",callback_data="plans")]]))
             return
         if access=="free" and uid!=ADMIN and not active(uid) and verification_settings()[0] and not verified(uid):
-            await q.message.reply_text("Free access requires verification.",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Verify Now",callback_data="verify")]]))
+            await verification_link(u,c)
             return
-        await q.message.reply_text(n+"\n"+(desc or ""))
         if fid:
             send={"video":q.message.reply_video,"document":q.message.reply_document,"photo":q.message.reply_photo}.get(kind)
             if send:
                 enabled,minutes=sql("SELECT enabled,minutes FROM delete_settings WHERE id=1")[0]
-                sent=await send(fid,caption=f"⚠️ This message will be deleted after {minutes} minutes." if enabled else None)
+                caption="📂 VJ • FILE DELIVERY\n\n"+n[:650]+"\n\n"+("💎 VIP File" if access=="vip" else "📁 Free File")
+                if enabled:
+                    caption+=f"\n⚠️ This message will be deleted after {minutes} minutes."
+                sent=await send(fid,caption=caption,reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("💎 Premium",callback_data="plans"),InlineKeyboardButton("🏠 Home",callback_data="home")]]))
                 if uid!=ADMIN:
                     sql("INSERT INTO movie_popularity VALUES (%s,%s,%s) ON CONFLICT DO NOTHING",(int(d.split(":")[1]),uid,int(time.time())//86400))
                 if enabled:
