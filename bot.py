@@ -73,6 +73,9 @@ def setup():
     sql("ALTER TABLE users ADD COLUMN IF NOT EXISTS joined_at BIGINT")
     sql("CREATE TABLE IF NOT EXISTS index_checkpoint (id INTEGER PRIMARY KEY, channel TEXT, next_id BIGINT, last_id BIGINT)")
     sql("ALTER TABLE index_checkpoint ADD COLUMN IF NOT EXISTS resume_enabled BOOLEAN NOT NULL DEFAULT FALSE")
+    sql("ALTER TABLE index_checkpoint ADD COLUMN IF NOT EXISTS paused BOOLEAN NOT NULL DEFAULT FALSE")
+    sql("CREATE TABLE IF NOT EXISTS index_start_settings (id INTEGER PRIMARY KEY, start_id BIGINT NOT NULL DEFAULT 1)")
+    sql("INSERT INTO index_start_settings VALUES (1,1) ON CONFLICT DO NOTHING")
     sql("CREATE TABLE IF NOT EXISTS vip_reminders (uid BIGINT, expiry BIGINT, PRIMARY KEY(uid,expiry))")
     sql("CREATE TABLE IF NOT EXISTS maintenance_jobs (name TEXT PRIMARY KEY, last_run BIGINT NOT NULL)")
     sql("CREATE TABLE IF NOT EXISTS members (id BIGINT PRIMARY KEY, expiry BIGINT)")
@@ -321,12 +324,35 @@ async def buttons(u,c):
                 return
             sql("UPDATE "+table+" SET enabled=NOT enabled WHERE id=1")
         await admin_panel(q.message,edit=False)
+    elif d=="ixpause":
+        if uid!=ADMIN or str(q.message.chat_id)!=LOG_CHANNEL:
+            return
+        if c.bot_data.get("index_running") and c.bot_data.get("index_progress_id")==q.message.message_id:
+            c.bot_data["index_stop"]=True
+            sql("UPDATE index_checkpoint SET resume_enabled=FALSE,paused=TRUE WHERE id=1")
+            await q.answer("Pausing after this batch")
+    elif d=="ixresume":
+        if uid!=ADMIN or str(q.message.chat_id)!=LOG_CHANNEL or c.bot_data.get("index_running"):
+            return
+        rows=sql("SELECT next_id,last_id FROM index_checkpoint WHERE id=1 AND channel=%s AND paused AND next_id<=last_id",(INDEX_CHANNEL,))
+        if not rows:
+            await q.message.reply_text("No paused indexing job.")
+            return
+        c.bot_data["index_running"]=True
+        c.bot_data["index_stop"]=False
+        sql("UPDATE index_checkpoint SET resume_enabled=TRUE,paused=FALSE WHERE id=1")
+        c.application.create_task(range_worker(c,*rows[0]))
+        await q.message.edit_reply_markup(reply_markup=None)
+        await q.message.reply_text("Indexer resumed.")
     elif d=="ixcancel":
         if uid!=ADMIN or str(q.message.chat_id)!=LOG_CHANNEL:
             return
         if c.bot_data.get("index_running") and c.bot_data.get("index_progress_id")==q.message.message_id:
             c.bot_data["index_stop"]=True
-            sql("UPDATE index_checkpoint SET resume_enabled=FALSE WHERE id=1")
+            sql("UPDATE index_checkpoint SET resume_enabled=FALSE,paused=FALSE WHERE id=1")
+        elif sql("SELECT paused FROM index_checkpoint WHERE id=1"):
+            sql("UPDATE index_checkpoint SET resume_enabled=FALSE,paused=FALSE WHERE id=1")
+            await q.message.edit_reply_markup(reply_markup=None)
             await q.message.reply_text("Index cancellation requested.")
     elif d.startswith(("ixyes:","ixno:")):
         if uid!=ADMIN or str(q.message.chat_id)!=LOG_CHANNEL:
@@ -345,8 +371,13 @@ async def buttons(u,c):
         c.bot_data["index_running"]=True
         c.bot_data["index_stop"]=False
         await q.edit_message_reply_markup(reply_markup=None)
-        c.application.create_task(range_worker(c,1,last))
-        await q.message.reply_text("Index approved. Import started.")
+        first=sql("SELECT start_id FROM index_start_settings WHERE id=1")[0][0]
+        if first>last:
+            c.bot_data["index_running"]=False
+            await q.message.reply_text("Start ID exceeds last ID. Use /setskip 0.")
+            return
+        c.application.create_task(range_worker(c,first,last))
+        await q.message.reply_text("Index approved. MTProto history scan started.")
     elif d in ("all","free","vip"):
         await listing(q.message,c,d)
     elif d.startswith("pg:"):
@@ -511,7 +542,7 @@ async def text_search(u,c):
 async def myid(u,c):
     await u.effective_message.reply_text(str(u.effective_user.id))
 
-async def range_worker(c,first,last):
+async def legacy_range_worker(c,first,last):
     import asyncio
     from telegram.error import RetryAfter, BadRequest, Forbidden
     storage=os.getenv("INDEX_STORAGE_ID","").strip()
@@ -606,6 +637,10 @@ async def range_worker(c,first,last):
         summary=f"Index ended. Added: {added}; skipped: {skipped}; next ID: {next_id}; end ID: {last}"
         await c.bot.send_message(ADMIN,summary)
         await send_log(c,summary)
+
+async def range_worker(c,first,last):
+    from history_index import history_worker
+    await history_worker(c,first,last,sql,INDEX_CHANNEL,LOG_CHANNEL,INDEX_ACCESS,ADMIN,send_log)
 
 async def admin_panel(m,edit=False):
     users=sql("SELECT COUNT(*),COUNT(*) FILTER (WHERE joined_at>%s) FROM users",(int(time.time())-86400,))[0]
@@ -724,6 +759,20 @@ async def admin(u,c):
             enabled=sql("SELECT enabled FROM fsub_settings WHERE id=1")[0][0]
             await m.reply_text(f"Force subscribe: {enabled}\n"+ "\n".join(str(i) for i,link in sql("SELECT id,link FROM fsub_channels")))
             return
+        if cmd=="/setskip":
+            if m.chat.type!="private" or len(a)!=1:
+                raise ValueError()
+            skip=int(a[0])
+            if not 0<=skip<=2000000000:
+                raise ValueError()
+            sql("UPDATE index_start_settings SET start_id=%s WHERE id=1",(skip+1,))
+            await m.reply_text(f"Next forwarded index starts at message {skip+1}. Reset with /setskip 0.")
+            return
+        if cmd=="/indexpause":
+            c.bot_data["index_stop"]=True
+            sql("UPDATE index_checkpoint SET resume_enabled=FALSE,paused=TRUE WHERE id=1")
+            await m.reply_text("Index pause requested.")
+            return
         if cmd=="/indexresume":
             if m.chat.type!="private" or c.bot_data.get("index_running"):
                 return
@@ -733,6 +782,7 @@ async def admin(u,c):
                 return
             c.bot_data["index_running"]=True
             c.bot_data["index_stop"]=False
+            sql("UPDATE index_checkpoint SET resume_enabled=TRUE,paused=FALSE WHERE id=1")
             c.application.create_task(range_worker(c,*rows[0]))
             await m.reply_text("Index resumed.")
             return
@@ -743,8 +793,10 @@ async def admin(u,c):
             if c.bot_data.get("index_running"):
                 await m.reply_text("Index already running.")
                 return
-            first,last=map(int,a[:2])
-            if first<1 or last<first or last-first>=10000:
+            if len(a) not in (1,2):
+                raise ValueError()
+            first,last=(1,int(a[0])) if len(a)==1 else map(int,a)
+            if first<1 or last<first or last>2000000000:
                 raise ValueError()
             c.bot_data["index_running"]=True
             c.bot_data["index_stop"]=False
@@ -753,8 +805,8 @@ async def admin(u,c):
             return
         if cmd=="/indexstop":
             c.bot_data["index_stop"]=True
-            sql("UPDATE index_checkpoint SET resume_enabled=FALSE WHERE id=1")
-            await m.reply_text("Stop requested.")
+            sql("UPDATE index_checkpoint SET resume_enabled=FALSE,paused=FALSE WHERE id=1")
+            await m.reply_text("Cancel requested.")
             return
         if cmd=="/logtest":
             await send_log(c,"Log channel test")
@@ -1010,7 +1062,7 @@ def main():
     app.add_handler(CommandHandler("myid",myid))
     app.add_handler(CommandHandler("search",search))
     app.add_handler(CommandHandler("movies",search))
-    app.add_handler(CommandHandler(["ban","unban","maintenanceon","maintenanceoff","setwelcome","requests","admin","commands","addmovie","deletemovie","addvip","removevip","setprice","members","users","broadcast","verifyon","verifyoff","setverify","indexstatus","logtest","index","indexstop","indexresume","fsubadd","fsubremove","fsubon","fsuboff","fsublist","deleteon","deleteoff","setdelete"],admin))
+    app.add_handler(CommandHandler(["ban","unban","maintenanceon","maintenanceoff","setwelcome","requests","admin","commands","addmovie","deletemovie","addvip","removevip","setprice","members","users","broadcast","verifyon","verifyoff","setverify","indexstatus","logtest","index","indexstop","indexpause","indexresume","setskip","fsubadd","fsubremove","fsubon","fsuboff","fsublist","deleteon","deleteoff","setdelete"],admin))
     app.add_handler(ChatJoinRequestHandler(join_request))
     app.add_handler(ChatMemberHandler(membership_changed,ChatMemberHandler.CHAT_MEMBER))
     app.add_handler(CallbackQueryHandler(buttons))
