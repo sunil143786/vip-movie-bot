@@ -11,7 +11,30 @@ from telegram.ext import ApplicationHandlerStop, ChatJoinRequestHandler, ChatMem
 
 logging.basicConfig(level=logging.INFO)
 logging.getLogger("httpx").setLevel(logging.WARNING)
+from collections import deque
+from datetime import datetime, timezone
+RECENT_ERRORS=deque(maxlen=50)
+
+class SafeErrorBuffer(logging.Handler):
+    def emit(self, record):
+        # Do not expose raw exception messages, URLs, tokens or user data.
+        kind=type(record.exc_info[1]).__name__ if record.exc_info and record.exc_info[1] else "Warning/Error"
+        RECENT_ERRORS.append(f"{datetime.now(timezone.utc):%H:%M:%S} UTC | {record.levelname} | {record.funcName} | {kind}")
+
+logging.getLogger().addHandler(SafeErrorBuffer(level=logging.WARNING))
+
 ADMIN = int(os.environ["ADMIN_ID"])
+
+async def logs_command(u,c):
+    if not u.effective_user or u.effective_user.id!=ADMIN or u.effective_chat.type!="private":
+        return
+    lines=list(RECENT_ERRORS)[-25:]
+    await u.effective_message.reply_text("🛠 BOT ERROR LOGS (current run)\n\n"+("\n".join(lines) if lines else "No warnings or errors recorded.")+"\n\nIndex running: "+str(bool(c.bot_data.get("index_running"))))
+
+async def capture_error(u,c):
+    err=c.error
+    logging.error("Unhandled bot error",exc_info=(type(err),err,err.__traceback__) if err else None)
+
 INDEX_CHANNEL = os.getenv("INDEX_CHANNEL_ID","").strip()
 INDEX_ACCESS = "vip"
 LOG_CHANNEL = os.getenv("LOG_CHANNEL_ID","").strip()
@@ -593,7 +616,7 @@ async def admin_panel(m,edit=False):
         enabled=sql("SELECT enabled FROM "+table+" WHERE id=1")[0][0]
         keys.append([InlineKeyboardButton(label+": "+("ON" if enabled else "OFF"),callback_data="adm:"+action)])
     keys.append([InlineKeyboardButton("Refresh Stats",callback_data="adm:refresh")])
-    await m.reply_text(f"⚙️ ADMIN CONTROL PANEL\nUsers: {users[0]}\nNew users (24h): {users[1]}\nActive VIP: {members}\nCatalogue: {files}\nUse /commands for advanced controls.",reply_markup=InlineKeyboardMarkup(keys))
+    await m.reply_text(f"⚙️ ADMIN CONTROL PANEL\nUsers: {users[0]}\nNew users (24h): {users[1]}\nActive VIP: {members}\nCatalogue: {files}\nUse /commands for advanced controls. /logs for recent errors.",reply_markup=InlineKeyboardMarkup(keys))
 
 async def access_guard(u,c):
     if not u.effective_user or u.effective_user.id==ADMIN or not u.effective_chat or u.effective_chat.type!="private":
@@ -979,6 +1002,8 @@ def main():
     app.add_handler(CallbackQueryHandler(access_guard),group=-1)
     app.add_handler(CommandHandler("request",request_movie))
     app.add_handler(CommandHandler("utr",submit_utr))
+    app.add_error_handler(capture_error)
+    app.add_handler(CommandHandler("logs",logs_command))
     app.add_handler(CommandHandler("backup",backup_command))
     app.add_handler(CommandHandler("start",start))
     app.add_handler(CommandHandler("verify",verification_link))
