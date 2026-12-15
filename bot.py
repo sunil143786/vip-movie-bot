@@ -42,6 +42,9 @@ def setup():
     sql("CREATE TABLE IF NOT EXISTS users (id BIGINT PRIMARY KEY)")
     sql("ALTER TABLE users ADD COLUMN IF NOT EXISTS joined_at BIGINT")
     sql("CREATE TABLE IF NOT EXISTS index_checkpoint (id INTEGER PRIMARY KEY, channel TEXT, next_id BIGINT, last_id BIGINT)")
+    sql("ALTER TABLE index_checkpoint ADD COLUMN IF NOT EXISTS resume_enabled BOOLEAN NOT NULL DEFAULT FALSE")
+    sql("CREATE TABLE IF NOT EXISTS vip_reminders (uid BIGINT, expiry BIGINT, PRIMARY KEY(uid,expiry))")
+    sql("CREATE TABLE IF NOT EXISTS maintenance_jobs (name TEXT PRIMARY KEY, last_run BIGINT NOT NULL)")
     sql("CREATE TABLE IF NOT EXISTS members (id BIGINT PRIMARY KEY, expiry BIGINT)")
     sql("CREATE TABLE IF NOT EXISTS plans (name TEXT PRIMARY KEY, price INTEGER, days INTEGER)")
     sql("CREATE TABLE IF NOT EXISTS catalogue (id BIGSERIAL PRIMARY KEY, name TEXT, description TEXT, file_id TEXT, kind TEXT, access TEXT)")
@@ -410,7 +413,7 @@ async def range_worker(c,first,last):
     from telegram.error import RetryAfter, BadRequest, Forbidden
     added=skipped=0
     next_id=first
-    sql("INSERT INTO index_checkpoint VALUES (1,%s,%s,%s) ON CONFLICT(id) DO UPDATE SET channel=EXCLUDED.channel,next_id=EXCLUDED.next_id,last_id=EXCLUDED.last_id",(INDEX_CHANNEL,first,last))
+    sql("INSERT INTO index_checkpoint(id,channel,next_id,last_id,resume_enabled) VALUES (1,%s,%s,%s,TRUE) ON CONFLICT(id) DO UPDATE SET channel=EXCLUDED.channel,next_id=EXCLUDED.next_id,last_id=EXCLUDED.last_id,resume_enabled=TRUE",(INDEX_CHANNEL,first,last))
     try:
         for mid in range(first,last+1):
             next_id=mid
@@ -422,9 +425,11 @@ async def range_worker(c,first,last):
                 await asyncio.sleep(float(exc.retry_after)+1)
                 break
             except Forbidden:
+                sql("UPDATE index_checkpoint SET resume_enabled=FALSE WHERE id=1")
                 break
             except BadRequest as exc:
                 if "protected" in str(exc).lower() or "can't be forwarded" in str(exc).lower():
+                    sql("UPDATE index_checkpoint SET resume_enabled=FALSE WHERE id=1")
                     break
                 skipped+=1
                 next_id=mid+1
@@ -542,6 +547,7 @@ async def admin(u,c):
             return
         if cmd=="/indexstop":
             c.bot_data["index_stop"]=True
+            sql("UPDATE index_checkpoint SET resume_enabled=FALSE WHERE id=1")
             await m.reply_text("Stop requested.")
             return
         if cmd=="/logtest":
@@ -701,7 +707,59 @@ async def delete_worker(app):
             logging.warning("Auto delete worker error")
         await asyncio.sleep(10)
 
+async def backup_data(bot):
+    import io,json,gzip
+    tables=("users","members","plans","catalogue","payment_requests","fsub_channels","fsub_settings","delete_settings","pending_deletes","verification_settings","index_checkpoint","vip_reminders")
+    with psycopg.connect(os.environ["DATABASE_URL"],sslmode="require") as db:
+        with db.cursor() as cur:
+            cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            data={}
+            for table in tables:
+                cur.execute("SELECT * FROM "+table)
+                data[table]={"columns":[x.name for x in cur.description],"rows":cur.fetchall()}
+    payload=gzip.compress(json.dumps(data,default=str).encode())
+    if len(payload)>49*1024*1024:
+        raise ValueError("Backup exceeds Telegram upload limit")
+    await bot.send_document(ADMIN,document=io.BytesIO(payload),filename="vip-backup-"+str(int(time.time()))+".json.gz",caption="Private database snapshot. Keep secure; contains user and payment records.")
+
+async def maintenance_worker(app):
+    import asyncio
+    while True:
+        try:
+            now=int(time.time())
+            if os.getenv("AUTO_BACKUP","off").lower()=="on":
+                rows=sql("SELECT last_run FROM maintenance_jobs WHERE name='backup'")
+                if not rows or now-rows[0][0]>=86400:
+                    await backup_data(app.bot)
+                    sql("INSERT INTO maintenance_jobs VALUES ('backup',%s) ON CONFLICT(name) DO UPDATE SET last_run=EXCLUDED.last_run",(now,))
+        except Exception:
+            logging.warning("Automatic backup failed")
+        try:
+            for uid,expiry in sql("SELECT id,expiry FROM members WHERE expiry>%s AND expiry<=%s AND NOT EXISTS (SELECT 1 FROM vip_reminders WHERE vip_reminders.uid=members.id AND vip_reminders.expiry=members.expiry) LIMIT 100",(now,now+86400)):
+                try:
+                    await app.bot.send_message(uid,"Your VIP membership expires within 24 hours. Open /start to renew.")
+                    sql("INSERT INTO vip_reminders VALUES (%s,%s) ON CONFLICT DO NOTHING",(uid,expiry))
+                except Exception:
+                    continue
+        except Exception:
+            logging.warning("VIP reminder worker failed")
+        await asyncio.sleep(300)
+
+async def backup_command(u,c):
+    if u.effective_user.id!=ADMIN or u.effective_chat.type!="private":
+        return
+    try:
+        await backup_data(c.bot)
+    except Exception:
+        await u.effective_message.reply_text("Backup failed. Check deployment logs.")
+
 async def shutdown_delete(app):
+    for key in ("maintenance_task","resume_task"):
+        task=app.bot_data.get(key)
+        if task:
+            task.cancel()
+            import asyncio
+            await asyncio.gather(task,return_exceptions=True)
     task=app.bot_data.get("delete_task")
     if task:
         task.cancel()
@@ -711,6 +769,14 @@ async def shutdown_delete(app):
 async def startup(app):
     import asyncio
     app.bot_data["delete_task"]=asyncio.create_task(delete_worker(app))
+    app.bot_data["maintenance_task"]=asyncio.create_task(maintenance_worker(app))
+    if INDEX_CHANNEL:
+        rows=sql("SELECT next_id,last_id FROM index_checkpoint WHERE id=1 AND channel=%s AND resume_enabled AND next_id<=last_id",(INDEX_CHANNEL,))
+        if rows:
+            from types import SimpleNamespace
+            app.bot_data["index_running"]=True
+            app.bot_data["index_stop"]=False
+            app.bot_data["resume_task"]=asyncio.create_task(range_worker(SimpleNamespace(bot=app.bot,bot_data=app.bot_data),*rows[0]))
     from datetime import datetime
     from zoneinfo import ZoneInfo
     if LOG_CHANNEL:
@@ -724,6 +790,7 @@ def main():
     setup()
     app=Application.builder().token(os.environ["BOT_TOKEN"]).post_init(startup).post_stop(shutdown_delete).build()
     app.add_handler(CommandHandler("utr",submit_utr))
+    app.add_handler(CommandHandler("backup",backup_command))
     app.add_handler(CommandHandler("start",start))
     app.add_handler(CommandHandler("verify",verification_link))
     app.add_handler(CommandHandler("myid",myid))
