@@ -1,2 +1,3 @@
 python-telegram-bot[webhooks]==22.8
 psycopg[binary]>=3.2,<4
+pyrofork==2.3.45
