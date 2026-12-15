@@ -91,7 +91,9 @@ async def verification_link(u,c):
     await m.reply_text(f"Open the shortlink and return to this bot to unlock access for {hours} hours. External site may show ads; never enter passwords or install apps.",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Verify Now",url=link)]]))
 
 async def start(u,c):
-    sql("INSERT INTO users VALUES (%s) ON CONFLICT DO NOTHING",(u.effective_user.id,))
+    new=sql("INSERT INTO users VALUES (%s) ON CONFLICT DO NOTHING RETURNING id",(u.effective_user.id,))
+    if new:
+        await send_log(c,f"#NewUser\nBot: @{c.bot.username}\nNew registration")
     if u.message and c.args and c.args[0].startswith("verify_"):
         if u.effective_chat.type!="private":
             return
@@ -161,7 +163,26 @@ async def buttons(u,c):
     await q.answer()
     uid=u.effective_user.id
     d=q.data
-    if d in ("all","free","vip"):
+    if d.startswith(("ixyes:","ixno:")):
+        if uid!=ADMIN or str(q.message.chat_id)!=LOG_CHANNEL:
+            return
+        action,end=d.split(":")
+        if action=="ixno":
+            await q.edit_message_reply_markup(reply_markup=None)
+            await q.message.reply_text("Index request rejected.")
+            return
+        if c.bot_data.get("index_running"):
+            await q.message.reply_text("Index already running.")
+            return
+        last=int(end)
+        if not INDEX_CHANNEL or last<1:
+            return
+        c.bot_data["index_running"]=True
+        c.bot_data["index_stop"]=False
+        await q.edit_message_reply_markup(reply_markup=None)
+        c.application.create_task(range_worker(c,1,last))
+        await q.message.reply_text("Index approved. Import started.")
+    elif d in ("all","free","vip"):
         await listing(q.message,c,d)
     elif d.startswith("pg:"):
         _,key,page=d.split(":")
@@ -391,6 +412,14 @@ async def upload(u,c):
     m=u.effective_message
     origin=m.forward_origin
     if INDEX_CHANNEL and origin and getattr(origin,"chat",None) and str(origin.chat.id)==INDEX_CHANNEL:
+        if LOG_CHANNEL and getattr(origin,"message_id",None):
+            end=origin.message_id
+            try:
+                await c.bot.send_message(int(LOG_CHANNEL),f"#IndexRequest\nChannel ID: {INDEX_CHANNEL}\nLast Message ID: {end}\nOnly approve owned or licensed media.",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Accept Index",callback_data=f"ixyes:{end}")],[InlineKeyboardButton("Reject Index",callback_data=f"ixno:{end}")]]))
+                await m.reply_text("Thank you for the contribution. Wait for admin approval.")
+            except Exception:
+                await m.reply_text("Log channel unavailable. Check configuration.")
+            return
         rows=index_media(m)
         await send_log(c, f"Imported file ID: {rows[0][0]}" if rows else "Duplicate or unnamed file skipped")
         await m.reply_text("Indexed: "+str(rows[0][0]) if rows else "Already indexed or no named video/document.")
@@ -406,9 +435,19 @@ async def upload(u,c):
     i=sql("INSERT INTO catalogue(name,description,file_id,kind,access) VALUES (%s,%s,%s,%s,%s) RETURNING id",(n,d,fid,kind,a))[0][0]
     await m.reply_text(f"Uploaded: {i}")
 
+async def startup(app):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    if LOG_CHANNEL:
+        try:
+            now=datetime.now(ZoneInfo("Asia/Kolkata"))
+            await app.bot.send_message(int(LOG_CHANNEL),f"#BotStartup\nDate: {now:%Y-%m-%d}\nTime: {now:%H:%M:%S}\nTimezone: Asia/Kolkata\nBot initialized")
+        except Exception:
+            logging.warning("Startup log failed")
+
 def main():
     setup()
-    app=Application.builder().token(os.environ["BOT_TOKEN"]).build()
+    app=Application.builder().token(os.environ["BOT_TOKEN"]).post_init(startup).build()
     app.add_handler(CommandHandler("start",start))
     app.add_handler(CommandHandler("verify",verification_link))
     app.add_handler(CommandHandler("myid",myid))
