@@ -68,7 +68,7 @@ def active(uid):
     return bool(sql("SELECT id FROM members WHERE id=%s AND expiry>%s",(uid,int(time.time()))))
 
 def home():
-    return InlineKeyboardMarkup([[InlineKeyboardButton("🆕 Recently Added",callback_data="all"),InlineKeyboardButton("🔥 Trending",callback_data="trending")],[InlineKeyboardButton("Free Movies",callback_data="free"),InlineKeyboardButton("VIP Movies",callback_data="vip")],[InlineKeyboardButton("Search",callback_data="search"),InlineKeyboardButton("Membership",callback_data="plans")],[InlineKeyboardButton("Profile",callback_data="profile"),InlineKeyboardButton("Request Movie",callback_data="requestmovie")]])
+    return InlineKeyboardMarkup([[InlineKeyboardButton("🆕 Recently Added",callback_data="all"),InlineKeyboardButton("🔥 Trending",callback_data="trending")],[InlineKeyboardButton("Free Movies",callback_data="free"),InlineKeyboardButton("VIP Movies",callback_data="vip")],[InlineKeyboardButton("Search",callback_data="search"),InlineKeyboardButton("💎 Unlock VIP Access",callback_data="plans")],[InlineKeyboardButton("Profile",callback_data="profile"),InlineKeyboardButton("Request Movie",callback_data="requestmovie")]])
 
 def verification_settings():
     return sql("SELECT enabled,hours FROM verification_settings WHERE id=1")[0]
@@ -125,7 +125,22 @@ async def start(u,c):
             rows=sql("WITH consumed AS (DELETE FROM verification_tokens WHERE digest=%s AND uid=%s AND expiry>%s RETURNING uid) INSERT INTO verified_users(uid,expiry) SELECT uid,%s FROM consumed ON CONFLICT(uid) DO UPDATE SET expiry=EXCLUDED.expiry RETURNING uid",(digest,uid,now,now+hours*3600))
             await u.effective_message.reply_text(f"Verification successful for {hours} hours." if rows else "Invalid or expired link. Use /verify to try again.",reply_markup=home())
             return
-    await u.effective_message.reply_text(sql("SELECT welcome FROM bot_preferences WHERE id=1")[0][0],reply_markup=home())
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    from html import escape
+    hour=datetime.now(ZoneInfo("Asia/Kolkata")).hour
+    greeting="GOOD MORNING ☀️" if hour<12 else "GOOD AFTERNOON 🌤️" if hour<17 else "GOOD EVENING 🌆" if hour<21 else "GOOD NIGHT 🌙"
+    name=escape(u.effective_user.first_name[:80])
+    welcome=sql("SELECT welcome FROM bot_preferences WHERE id=1")[0][0]
+    caption=f"<blockquote>✦ VJ • SMART FILTER ✦</blockquote>\n\nHey <b>{name}</b>, {greeting}\n\n<b>🎬 YOUR CINEMA COMPANION</b>\n🔎 Smart catalogue search\n📚 Movies & series catalogue\n💎 Premium membership\n\n{escape(welcome[:350])}"
+    photo=os.getenv("WELCOME_PHOTO_ID","").strip()
+    if photo:
+        try:
+            await u.effective_message.reply_photo(photo,caption=caption,parse_mode="HTML",reply_markup=home())
+            return
+        except Exception:
+            logging.warning("Welcome photo unavailable")
+    await u.effective_message.reply_text(caption,parse_mode="HTML",reply_markup=home())
 
 def size_label(size):
     if size is None:
@@ -739,6 +754,9 @@ async def upload(u,c):
     if u.effective_user.id!=ADMIN:
         return
     m=u.effective_message
+    if m.photo and (m.caption or "").strip()=="/welcomephoto":
+        await m.reply_text("Set WELCOME_PHOTO_ID in Koyeb to:\n"+m.photo[-1].file_id)
+        return
     if m.photo and (m.caption or "").strip()=="/paymentqr":
         await m.reply_text("Set BHARATPE_QR_FILE_ID in Koyeb to:\n"+m.photo[-1].file_id)
         return
