@@ -46,6 +46,7 @@ def setup():
     sql("INSERT INTO verification_settings VALUES (1,FALSE,%s) ON CONFLICT DO NOTHING",(max(1,min(168,int(os.getenv("VERIFY_HOURS","12")))),))
     sql("CREATE TABLE IF NOT EXISTS verified_users (uid BIGINT PRIMARY KEY, expiry BIGINT NOT NULL)")
     sql("CREATE TABLE IF NOT EXISTS verification_tokens (digest TEXT PRIMARY KEY, uid BIGINT NOT NULL, expiry BIGINT NOT NULL)")
+    sql("ALTER TABLE catalogue ADD COLUMN IF NOT EXISTS file_size BIGINT")
     sql("ALTER TABLE catalogue ADD COLUMN IF NOT EXISTS unique_file_id TEXT")
     sql("CREATE UNIQUE INDEX IF NOT EXISTS catalogue_unique_file ON catalogue(unique_file_id)")
     for plan in [('week',9,7),('month',29,30),('quarter',79,90),('year',299,365)]:
@@ -114,6 +115,14 @@ async def start(u,c):
             return
     await u.effective_message.reply_text("✦ VJ • SMART FILTER\n\nSend a movie name to search the catalogue.",reply_markup=home())
 
+def size_label(size):
+    if size is None:
+        return ""
+    for unit,divisor in (("GB",1024**3),("MB",1024**2),("KB",1024)):
+        if size>=divisor:
+            return f"[{size/divisor:.1f} {unit}] "
+    return f"[{size} B] "
+
 async def listing(m,c,mode="all",name="",page=0,edit=False,quality="all",language="all"):
     import re
     terms=re.findall(r"\w+",name.casefold())[:12]
@@ -164,13 +173,13 @@ async def listing(m,c,mode="all",name="",page=0,edit=False,quality="all",languag
                 corrected=""
     pages=max(1,(total+7)//8)
     page=max(0,min(page,pages-1))
-    rows=sql("SELECT id,name,access FROM catalogue WHERE "+where+" ORDER BY id DESC LIMIT 8 OFFSET %s",args+[page*8])
+    rows=sql("SELECT id,name,access,file_size FROM catalogue WHERE "+where+" ORDER BY id DESC LIMIT 8 OFFSET %s",args+[page*8])
     key=secrets.token_hex(6)
     states=c.user_data.setdefault("search_pages",{})
     states[key]=(mode,name,quality,language)
     while len(states)>30:
         states.pop(next(iter(states)))
-    keys=[[InlineKeyboardButton(("🔒 " if access=="vip" else "📁 ")+n[:90],callback_data=f"movie:{i}")] for i,n,access in rows]
+    keys=[[InlineKeyboardButton(("🔒 " if access=="vip" else "📁 ")+size_label(size)+n[:75],callback_data=f"movie:{i}")] for i,n,access,size in rows]
     keys.append([InlineKeyboardButton(("✓ " if quality==v else "")+v.upper(),callback_data=f"ql:{key}:{v}") for v in ("all","480p","720p","1080p","4k")])
     keys.append([InlineKeyboardButton(("✓ " if language==v else "")+v.title(),callback_data=f"lg:{key}:{v}") for v in ("all","hindi","english","dual")])
     nav=[]
@@ -512,7 +521,8 @@ def index_media(m):
     name=filename or (caption.splitlines()[0] if caption else "")
     if not name:
         return []
-    return sql("INSERT INTO catalogue(name,description,file_id,kind,access,unique_file_id) VALUES (%s,%s,%s,%s,%s,%s) ON CONFLICT(unique_file_id) DO NOTHING RETURNING id",(name,caption,media.file_id,kind,INDEX_ACCESS,media.file_unique_id))
+    sql("UPDATE catalogue SET file_size=%s WHERE unique_file_id=%s AND file_size IS NULL",(media.file_size,media.file_unique_id))
+    return sql("INSERT INTO catalogue(name,description,file_id,kind,access,unique_file_id,file_size) VALUES (%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(unique_file_id) DO NOTHING RETURNING id",(name,caption,media.file_id,kind,INDEX_ACCESS,media.file_unique_id,media.file_size))
 
 async def channel_index(u,c):
     m=u.channel_post
@@ -550,7 +560,8 @@ async def upload(u,c):
         await m.reply_text("Caption: Name | Description | free (or vip). Upload only media you have rights to distribute.")
         return
     kind,fid=("video",m.video.file_id) if m.video else ("document",m.document.file_id) if m.document else ("photo",m.photo[-1].file_id)
-    i=sql("INSERT INTO catalogue(name,description,file_id,kind,access) VALUES (%s,%s,%s,%s,%s) RETURNING id",(n,d,fid,kind,a))[0][0]
+    media=m.video or m.document or m.photo[-1]
+    i=sql("INSERT INTO catalogue(name,description,file_id,kind,access,file_size) VALUES (%s,%s,%s,%s,%s,%s) RETURNING id",(n,d,fid,kind,a,media.file_size))[0][0]
     await m.reply_text(f"Uploaded: {i}")
 
 async def delete_worker(app):
