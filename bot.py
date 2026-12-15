@@ -68,7 +68,7 @@ def active(uid):
     return bool(sql("SELECT id FROM members WHERE id=%s AND expiry>%s",(uid,int(time.time()))))
 
 def home():
-    return InlineKeyboardMarkup([[InlineKeyboardButton("🆕 Recently Added",callback_data="all"),InlineKeyboardButton("🔥 Trending",callback_data="trending")],[InlineKeyboardButton("Free Movies",callback_data="free"),InlineKeyboardButton("VIP Movies",callback_data="vip")],[InlineKeyboardButton("Search",callback_data="search"),InlineKeyboardButton("💎 Unlock VIP Access",callback_data="plans")],[InlineKeyboardButton("Profile",callback_data="profile"),InlineKeyboardButton("Request Movie",callback_data="requestmovie")]])
+    return InlineKeyboardMarkup([[InlineKeyboardButton("🆕 Recently Added",callback_data="all"),InlineKeyboardButton("🔥 Trending",callback_data="trending")],[InlineKeyboardButton("Search",callback_data="search"),InlineKeyboardButton("💎 Unlock VIP Access",callback_data="plans")],[InlineKeyboardButton("Profile",callback_data="profile"),InlineKeyboardButton("Request Movie",callback_data="requestmovie")]])
 
 def verification_settings():
     return sql("SELECT enabled,hours FROM verification_settings WHERE id=1")[0]
