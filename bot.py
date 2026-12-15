@@ -12,6 +12,8 @@ from telegram.ext import Application, CommandHandler, CallbackQueryHandler, Mess
 logging.basicConfig(level=logging.INFO)
 logging.getLogger("httpx").setLevel(logging.WARNING)
 ADMIN = int(os.environ["ADMIN_ID"])
+INDEX_CHANNEL = os.getenv("INDEX_CHANNEL_ID","").strip()
+INDEX_ACCESS = "vip"
 
 def sql(query, args=()):
     with psycopg.connect(os.environ["DATABASE_URL"], sslmode="require") as db:
@@ -28,6 +30,8 @@ def setup():
     sql("INSERT INTO verification_settings VALUES (1,FALSE,%s) ON CONFLICT DO NOTHING",(max(1,min(168,int(os.getenv("VERIFY_HOURS","12")))),))
     sql("CREATE TABLE IF NOT EXISTS verified_users (uid BIGINT PRIMARY KEY, expiry BIGINT NOT NULL)")
     sql("CREATE TABLE IF NOT EXISTS verification_tokens (digest TEXT PRIMARY KEY, uid BIGINT NOT NULL, expiry BIGINT NOT NULL)")
+    sql("ALTER TABLE catalogue ADD COLUMN IF NOT EXISTS unique_file_id TEXT")
+    sql("CREATE UNIQUE INDEX IF NOT EXISTS catalogue_unique_file ON catalogue(unique_file_id)")
     for plan in [('week',9,7),('month',29,30),('quarter',79,90),('year',299,365)]:
         sql("INSERT INTO plans VALUES (%s,%s,%s) ON CONFLICT DO NOTHING", plan)
 
@@ -143,12 +147,16 @@ async def myid(u,c):
     await u.effective_message.reply_text(str(u.effective_user.id))
 
 async def admin(u,c):
-    if u.effective_user.id!=ADMIN:
+    if not u.effective_user or u.effective_user.id!=ADMIN:
         return
     m=u.effective_message
     cmd=m.text.split()[0].split("@")[0].lower()
     a=c.args
     try:
+        if cmd=="/indexstatus":
+            count=sql("SELECT COUNT(*) FROM catalogue WHERE unique_file_id IS NOT NULL")[0][0]
+            await m.reply_text(f"Index channel configured: {bool(INDEX_CHANNEL)}\nIndexed files: {count}\nDefault access: {INDEX_ACCESS}")
+            return
         if cmd=="/verifyon":
             if not os.getenv("SOFTURL_API","").strip():
                 await m.reply_text("Set SOFTURL_API first.")
@@ -168,7 +176,7 @@ async def admin(u,c):
             await m.reply_text(f"New verifications last {hours} hours.")
             return
         if cmd=="/admin":
-            await m.reply_text("/addmovie Name | Description | free\nUpload owned/licensed media with caption Name | Description | vip\n/deletemovie ID\n/addvip USER_ID month\n/removevip USER_ID\n/setprice week 9\n/members\n/users\n/broadcast Message\n/verifyon\n/verifyoff\n/setverify 12")
+            await m.reply_text("/addmovie Name | Description | free\nUpload owned/licensed media with caption Name | Description | vip\n/deletemovie ID\n/addvip USER_ID month\n/removevip USER_ID\n/setprice week 9\n/members\n/users\n/broadcast Message\n/verifyon\n/verifyoff\n/setverify 12\n/indexstatus")
             return
         if cmd=="/addmovie":
             n,d,v=map(str.strip," ".join(a).split("|",2))
@@ -214,10 +222,32 @@ async def admin(u,c):
     except (ValueError,IndexError):
         await m.reply_text("Invalid command. See /admin")
 
+def index_media(m):
+    media=m.video or m.document
+    if not media:
+        return []
+    kind="video" if m.video else "document"
+    filename=media.file_name or ""
+    caption=(m.caption or "").strip()
+    name=filename or (caption.splitlines()[0] if caption else "")
+    if not name:
+        return []
+    return sql("INSERT INTO catalogue(name,description,file_id,kind,access,unique_file_id) VALUES (%s,%s,%s,%s,%s,%s) ON CONFLICT(unique_file_id) DO NOTHING RETURNING id",(name,caption,media.file_id,kind,INDEX_ACCESS,media.file_unique_id))
+
+async def channel_index(u,c):
+    m=u.channel_post
+    if m and INDEX_CHANNEL and str(m.chat_id)==INDEX_CHANNEL:
+        index_media(m)
+
 async def upload(u,c):
     if u.effective_user.id!=ADMIN:
         return
     m=u.effective_message
+    origin=m.forward_origin
+    if INDEX_CHANNEL and origin and getattr(origin,"chat",None) and str(origin.chat.id)==INDEX_CHANNEL:
+        rows=index_media(m)
+        await m.reply_text("Indexed: "+str(rows[0][0]) if rows else "Already indexed or no named video/document.")
+        return
     try:
         n,d,a=map(str.strip,(m.caption or "").split("|",2))
         if not n or a not in ("free","vip"):
@@ -237,11 +267,12 @@ def main():
     app.add_handler(CommandHandler("myid",myid))
     app.add_handler(CommandHandler("search",search))
     app.add_handler(CommandHandler("movies",search))
-    app.add_handler(CommandHandler(["admin","addmovie","deletemovie","addvip","removevip","setprice","members","users","broadcast","verifyon","verifyoff","setverify"],admin))
+    app.add_handler(CommandHandler(["admin","addmovie","deletemovie","addvip","removevip","setprice","members","users","broadcast","verifyon","verifyoff","setverify","indexstatus"],admin))
     app.add_handler(CallbackQueryHandler(buttons))
-    app.add_handler(MessageHandler(filters.VIDEO | filters.Document.ALL | filters.PHOTO,upload))
-    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND,text_search))
-    app.run_webhook(listen="0.0.0.0",port=int(os.getenv("PORT","8000")),url_path="telegram",webhook_url=os.environ["WEBHOOK_URL"].rstrip("/")+"/telegram",secret_token=os.environ["WEBHOOK_SECRET"],bootstrap_retries=5)
+    app.add_handler(MessageHandler(filters.UpdateType.CHANNEL_POST & (filters.VIDEO | filters.Document.ALL),channel_index))
+    app.add_handler(MessageHandler(filters.ChatType.PRIVATE & (filters.VIDEO | filters.Document.ALL | filters.PHOTO),upload))
+    app.add_handler(MessageHandler(filters.ChatType.PRIVATE & filters.TEXT & ~filters.COMMAND,text_search))
+    app.run_webhook(listen="0.0.0.0",port=int(os.getenv("PORT","8000")),url_path="telegram",webhook_url=os.environ["WEBHOOK_URL"].rstrip("/")+"/telegram",secret_token=os.environ["WEBHOOK_SECRET"],bootstrap_retries=5,allowed_updates=["message","callback_query","channel_post"])
 
 if __name__=="__main__":
     main()
