@@ -330,7 +330,7 @@ async def buttons(u,c):
         if c.bot_data.get("index_running") and c.bot_data.get("index_progress_id")==q.message.message_id:
             c.bot_data["index_stop"]=True
             sql("UPDATE index_checkpoint SET resume_enabled=FALSE,paused=TRUE WHERE id=1")
-            await q.answer("Pausing after this batch")
+            await q.message.reply_text("Indexer will pause after the current batch.")
     elif d=="ixresume":
         if uid!=ADMIN or str(q.message.chat_id)!=LOG_CHANNEL or c.bot_data.get("index_running"):
             return
@@ -350,7 +350,7 @@ async def buttons(u,c):
         if c.bot_data.get("index_running") and c.bot_data.get("index_progress_id")==q.message.message_id:
             c.bot_data["index_stop"]=True
             sql("UPDATE index_checkpoint SET resume_enabled=FALSE,paused=FALSE WHERE id=1")
-        elif sql("SELECT paused FROM index_checkpoint WHERE id=1"):
+        elif sql("SELECT paused FROM index_checkpoint WHERE id=1 AND paused=TRUE"):
             sql("UPDATE index_checkpoint SET resume_enabled=FALSE,paused=FALSE WHERE id=1")
             await q.message.edit_reply_markup(reply_markup=None)
             await q.message.reply_text("Index cancellation requested.")
