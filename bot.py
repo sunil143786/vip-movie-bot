@@ -14,6 +14,15 @@ logging.getLogger("httpx").setLevel(logging.WARNING)
 ADMIN = int(os.environ["ADMIN_ID"])
 INDEX_CHANNEL = os.getenv("INDEX_CHANNEL_ID","").strip()
 INDEX_ACCESS = "vip"
+LOG_CHANNEL = os.getenv("LOG_CHANNEL_ID","").strip()
+
+async def send_log(c, message):
+    if not LOG_CHANNEL:
+        return
+    try:
+        await c.bot.send_message(chat_id=int(LOG_CHANNEL),text=message[:4000])
+    except Exception:
+        logging.warning("Log channel delivery failed")
 
 def sql(query, args=()):
     with psycopg.connect(os.environ["DATABASE_URL"], sslmode="require") as db:
@@ -153,6 +162,10 @@ async def admin(u,c):
     cmd=m.text.split()[0].split("@")[0].lower()
     a=c.args
     try:
+        if cmd=="/logtest":
+            await send_log(c,"Log channel test")
+            await m.reply_text("Test attempted. Check your log channel.")
+            return
         if cmd=="/indexstatus":
             count=sql("SELECT COUNT(*) FROM catalogue WHERE unique_file_id IS NOT NULL")[0][0]
             await m.reply_text(f"Index channel configured: {bool(INDEX_CHANNEL)}\nIndexed files: {count}\nDefault access: {INDEX_ACCESS}")
@@ -176,7 +189,7 @@ async def admin(u,c):
             await m.reply_text(f"New verifications last {hours} hours.")
             return
         if cmd=="/admin":
-            await m.reply_text("/addmovie Name | Description | free\nUpload owned/licensed media with caption Name | Description | vip\n/deletemovie ID\n/addvip USER_ID month\n/removevip USER_ID\n/setprice week 9\n/members\n/users\n/broadcast Message\n/verifyon\n/verifyoff\n/setverify 12\n/indexstatus")
+            await m.reply_text("/addmovie Name | Description | free\nUpload owned/licensed media with caption Name | Description | vip\n/deletemovie ID\n/addvip USER_ID month\n/removevip USER_ID\n/setprice week 9\n/members\n/users\n/broadcast Message\n/verifyon\n/verifyoff\n/setverify 12\n/indexstatus\n/logtest")
             return
         if cmd=="/addmovie":
             n,d,v=map(str.strip," ".join(a).split("|",2))
@@ -237,7 +250,12 @@ def index_media(m):
 async def channel_index(u,c):
     m=u.channel_post
     if m and INDEX_CHANNEL and str(m.chat_id)==INDEX_CHANNEL:
-        index_media(m)
+        try:
+            rows=index_media(m)
+            await send_log(c, f"Indexed file ID: {rows[0][0]}" if rows else "Duplicate or unnamed file skipped")
+        except Exception:
+            await send_log(c,"Channel indexing error")
+            raise
 
 async def upload(u,c):
     if u.effective_user.id!=ADMIN:
@@ -246,6 +264,7 @@ async def upload(u,c):
     origin=m.forward_origin
     if INDEX_CHANNEL and origin and getattr(origin,"chat",None) and str(origin.chat.id)==INDEX_CHANNEL:
         rows=index_media(m)
+        await send_log(c, f"Imported file ID: {rows[0][0]}" if rows else "Duplicate or unnamed file skipped")
         await m.reply_text("Indexed: "+str(rows[0][0]) if rows else "Already indexed or no named video/document.")
         return
     try:
@@ -267,7 +286,7 @@ def main():
     app.add_handler(CommandHandler("myid",myid))
     app.add_handler(CommandHandler("search",search))
     app.add_handler(CommandHandler("movies",search))
-    app.add_handler(CommandHandler(["admin","addmovie","deletemovie","addvip","removevip","setprice","members","users","broadcast","verifyon","verifyoff","setverify","indexstatus"],admin))
+    app.add_handler(CommandHandler(["admin","addmovie","deletemovie","addvip","removevip","setprice","members","users","broadcast","verifyon","verifyoff","setverify","indexstatus","logtest"],admin))
     app.add_handler(CallbackQueryHandler(buttons))
     app.add_handler(MessageHandler(filters.UpdateType.CHANNEL_POST & (filters.VIDEO | filters.Document.ALL),channel_index))
     app.add_handler(MessageHandler(filters.ChatType.PRIVATE & (filters.VIDEO | filters.Document.ALL | filters.PHOTO),upload))
