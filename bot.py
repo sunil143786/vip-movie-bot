@@ -36,7 +36,7 @@ async def capture_error(u,c):
     logging.error("Unhandled bot error",exc_info=(type(err),err,err.__traceback__) if err else None)
 
 INDEX_CHANNEL = os.getenv("INDEX_CHANNEL_ID","").strip()
-INDEX_ACCESS = "vip"
+INDEX_ACCESS = "free"
 LOG_CHANNEL = os.getenv("LOG_CHANNEL_ID","").strip()
 
 async def send_log(c, message):
@@ -138,7 +138,7 @@ async def verification_link(u,c):
         return
     sql("DELETE FROM verification_tokens WHERE expiry<=%s",(now,))
     sql("INSERT INTO verification_tokens VALUES (%s,%s,%s)",(digest,uid,now+1800))
-    await m.reply_text(f"🔐 VJ • ACCESS VERIFICATION\n\nVerify to unlock free files for {hours} hours.\n\nफ्री फाइल लेने के लिए पहले Verify करें।\n\nPremium members can skip verification for eligible files.\nExternal site may show ads. Never enter passwords or install apps.",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("✅ Verify Now",url=link)],[InlineKeyboardButton("❔ How to Verify",callback_data="verifyhelp")],[InlineKeyboardButton("💎 Go Premium",callback_data="plans")]]))
+    await m.reply_text(f"🔐 VJ • ACCESS VERIFICATION\n\nVerify to unlock eligible files for {hours} hours.\n\nफ्री फाइल लेने के लिए पहले Verify करें।\n\nPremium members can skip verification for eligible files.\nExternal site may show ads. Never enter passwords or install apps.",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("✅ Verify Now",url=link)],[InlineKeyboardButton("❔ How to Verify",callback_data="verifyhelp")],[InlineKeyboardButton("💎 Go Premium",callback_data="plans")]]))
 
 async def start(u,c):
     new=sql("INSERT INTO users(id,joined_at) VALUES (%s,%s) ON CONFLICT DO NOTHING RETURNING id",(u.effective_user.id,int(time.time())))
@@ -466,17 +466,14 @@ async def deliver_file(u,c,movie_id):
     if not await subscription_ok(u,c,movie_id):
         return
     n,desc,fid,kind,access=rows[0]
-    if access=="vip" and uid!=ADMIN and not active(uid):
-        await u.effective_message.reply_text("🔒 PREMIUM ACCESS\nयह फाइल VIP Members के लिए है।\nChoose a membership to unlock eligible files.",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("💎 Go Premium",callback_data="plans")]]))
-        return
-    if access=="free" and uid!=ADMIN and not active(uid) and verification_settings()[0] and not verified(uid):
+    if uid!=ADMIN and not active(uid) and verification_settings()[0] and not verified(uid):
         await verification_link(u,c)
         return
     if fid:
         send={"video":u.effective_message.reply_video,"document":u.effective_message.reply_document,"photo":u.effective_message.reply_photo}.get(kind)
         if send:
             enabled,minutes=sql("SELECT enabled,minutes FROM delete_settings WHERE id=1")[0]
-            caption="📂 VJ • FILE DELIVERY\n\n"+n[:650]+"\n\n"+("💎 VIP File" if access=="vip" else "📁 Free File")
+            caption="📂 VJ • FILE DELIVERY\n\n"+n[:650]+"\n\n"+("💎 Premium Access" if active(uid) else "📁 Catalogue File")
             if enabled:
                 caption+=f"\n⚠️ This message will be deleted after {minutes} minutes."
             sent=await send(fid,caption=caption,reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("💎 Premium",callback_data="plans"),InlineKeyboardButton("🏠 Home",callback_data="home")]]))
