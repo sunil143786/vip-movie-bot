@@ -507,6 +507,9 @@ async def range_worker(c,first,last):
                 sql("UPDATE index_checkpoint SET resume_enabled=FALSE WHERE id=1")
                 break
             except BadRequest as exc:
+                logging.warning("Index message %s: %s",mid,str(exc))
+                if mid==first or "protected" in str(exc).lower() or "can\'t be forwarded" in str(exc).lower():
+                    await send_log(c,f"Index diagnostic at message {mid}: {str(exc)[:300]}")
                 if "protected" in str(exc).lower() or "can't be forwarded" in str(exc).lower():
                     sql("UPDATE index_checkpoint SET resume_enabled=FALSE WHERE id=1")
                     break
