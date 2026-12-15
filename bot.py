@@ -216,10 +216,53 @@ async def search(u,c):
     await listing(u.effective_message,c,name=" ".join(c.args) if c.args else "")
 
 async def text_search(u,c):
-    await listing(u.effective_message,name=u.effective_message.text)
+    await listing(u.effective_message,c,name=u.effective_message.text)
 
 async def myid(u,c):
     await u.effective_message.reply_text(str(u.effective_user.id))
+
+async def range_worker(c,first,last):
+    import asyncio
+    from telegram.error import RetryAfter, BadRequest, Forbidden
+    added=skipped=0
+    next_id=first
+    try:
+        for mid in range(first,last+1):
+            next_id=mid
+            if c.bot_data.get("index_stop"):
+                break
+            try:
+                forwarded=await c.bot.forward_message(chat_id=ADMIN,from_chat_id=int(INDEX_CHANNEL),message_id=mid,disable_notification=True)
+            except RetryAfter as exc:
+                await asyncio.sleep(float(exc.retry_after)+1)
+                break
+            except Forbidden:
+                break
+            except BadRequest as exc:
+                if "protected" in str(exc).lower() or "can't be forwarded" in str(exc).lower():
+                    break
+                skipped+=1
+                next_id=mid+1
+                await asyncio.sleep(1.1)
+                continue
+            try:
+                rows=index_media(forwarded)
+                added+=bool(rows)
+                skipped+=not bool(rows)
+                next_id=mid+1
+            finally:
+                try:
+                    await forwarded.delete()
+                except Exception:
+                    pass
+            if (mid-first+1)%100==0:
+                await send_log(c,f"Index progress: {mid}/{last}; added {added}; skipped {skipped}")
+            await asyncio.sleep(1.1)
+    finally:
+        c.bot_data["index_running"]=False
+        summary=f"Index ended. Added: {added}; skipped: {skipped}; next ID: {next_id}; end ID: {last}"
+        await c.bot.send_message(ADMIN,summary)
+        await send_log(c,summary)
 
 async def admin(u,c):
     if not u.effective_user or u.effective_user.id!=ADMIN:
@@ -228,6 +271,25 @@ async def admin(u,c):
     cmd=m.text.split()[0].split("@")[0].lower()
     a=c.args
     try:
+        if cmd=="/index":
+            if m.chat.type!="private" or not INDEX_CHANNEL:
+                await m.reply_text("Configure index channel and use private chat.")
+                return
+            if c.bot_data.get("index_running"):
+                await m.reply_text("Index already running.")
+                return
+            first,last=map(int,a[:2])
+            if first<1 or last<first or last-first>=10000:
+                raise ValueError()
+            c.bot_data["index_running"]=True
+            c.bot_data["index_stop"]=False
+            c.application.create_task(range_worker(c,first,last))
+            await m.reply_text("Index started. Only import media you have distribution rights to. Use /indexstop to stop.")
+            return
+        if cmd=="/indexstop":
+            c.bot_data["index_stop"]=True
+            await m.reply_text("Stop requested.")
+            return
         if cmd=="/logtest":
             await send_log(c,"Log channel test")
             await m.reply_text("Test attempted. Check your log channel.")
@@ -255,7 +317,7 @@ async def admin(u,c):
             await m.reply_text(f"New verifications last {hours} hours.")
             return
         if cmd=="/admin":
-            await m.reply_text("/addmovie Name | Description | free\nUpload owned/licensed media with caption Name | Description | vip\n/deletemovie ID\n/addvip USER_ID month\n/removevip USER_ID\n/setprice week 9\n/members\n/users\n/broadcast Message\n/verifyon\n/verifyoff\n/setverify 12\n/indexstatus\n/logtest")
+            await m.reply_text("/addmovie Name | Description | free\nUpload owned/licensed media with caption Name | Description | vip\n/deletemovie ID\n/addvip USER_ID month\n/removevip USER_ID\n/setprice week 9\n/members\n/users\n/broadcast Message\n/verifyon\n/verifyoff\n/setverify 12\n/indexstatus\n/logtest\n/index START_ID END_ID\n/indexstop")
             return
         if cmd=="/addmovie":
             n,d,v=map(str.strip," ".join(a).split("|",2))
@@ -352,7 +414,7 @@ def main():
     app.add_handler(CommandHandler("myid",myid))
     app.add_handler(CommandHandler("search",search))
     app.add_handler(CommandHandler("movies",search))
-    app.add_handler(CommandHandler(["admin","addmovie","deletemovie","addvip","removevip","setprice","members","users","broadcast","verifyon","verifyoff","setverify","indexstatus","logtest"],admin))
+    app.add_handler(CommandHandler(["admin","addmovie","deletemovie","addvip","removevip","setprice","members","users","broadcast","verifyon","verifyoff","setverify","indexstatus","logtest","index","indexstop"],admin))
     app.add_handler(CallbackQueryHandler(buttons))
     app.add_handler(MessageHandler(filters.UpdateType.CHANNEL_POST & (filters.VIDEO | filters.Document.ALL),channel_index))
     app.add_handler(MessageHandler(filters.ChatType.PRIVATE & (filters.VIDEO | filters.Document.ALL | filters.PHOTO),upload))
