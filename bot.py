@@ -298,6 +298,13 @@ async def buttons(u,c):
                 return
             sql("UPDATE "+table+" SET enabled=NOT enabled WHERE id=1")
         await admin_panel(q.message,edit=False)
+    elif d=="ixcancel":
+        if uid!=ADMIN or str(q.message.chat_id)!=LOG_CHANNEL:
+            return
+        if c.bot_data.get("index_running") and c.bot_data.get("index_progress_id")==q.message.message_id:
+            c.bot_data["index_stop"]=True
+            sql("UPDATE index_checkpoint SET resume_enabled=FALSE WHERE id=1")
+            await q.message.reply_text("Index cancellation requested.")
     elif d.startswith(("ixyes:","ixno:")):
         if uid!=ADMIN or str(q.message.chat_id)!=LOG_CHANNEL:
             return
@@ -490,9 +497,32 @@ async def range_worker(c,first,last):
         await c.bot.send_message(ADMIN,"Configure a separate private INDEX_STORAGE_ID channel.")
         return
     added=skipped=0
+    fetched=duplicates=missing=nonmedia=errors=0
+    progress=None
+    last_update=0
     next_id=first
+    async def show_progress(final=False):
+        nonlocal progress,last_update
+        if not LOG_CHANNEL:
+            return
+        now=time.monotonic()
+        if not final and now-last_update<10:
+            return
+        last_update=now
+        status=("Completed" if next_id>last else "Stopped") if final else "Running"
+        msg=f"⚡ VJ • SMART INDEXER | {status}\n\nMessage IDs checked: {next_id-first}/{last-first+1}\nTotal messages fetched: {fetched}\nTotal files saved: {added}\nDuplicate files skipped: {duplicates}\nMissing messages skipped: {missing}\nNon-media / unnamed skipped: {nonmedia}\nErrors occurred: {errors}\nNext ID: {next_id}"
+        markup=None if final else InlineKeyboardMarkup([[InlineKeyboardButton("Cancel Indexing",callback_data="ixcancel")]])
+        try:
+            if progress:
+                await progress.edit_text(msg,reply_markup=markup)
+            else:
+                progress=await c.bot.send_message(int(LOG_CHANNEL),msg,reply_markup=markup)
+                c.bot_data["index_progress_id"]=progress.message_id
+        except Exception:
+            logging.warning("Index progress update failed")
     sql("INSERT INTO index_checkpoint(id,channel,next_id,last_id,resume_enabled) VALUES (1,%s,%s,%s,TRUE) ON CONFLICT(id) DO UPDATE SET channel=EXCLUDED.channel,next_id=EXCLUDED.next_id,last_id=EXCLUDED.last_id,resume_enabled=TRUE",(INDEX_CHANNEL,first,last))
     try:
+        await show_progress()
         for mid in range(first,last+1):
             next_id=mid
             if c.bot_data.get("index_stop"):
@@ -500,9 +530,11 @@ async def range_worker(c,first,last):
             try:
                 forwarded=await c.bot.forward_message(chat_id=int(storage),from_chat_id=int(INDEX_CHANNEL),message_id=mid,disable_notification=True)
             except RetryAfter as exc:
+                errors+=1
                 await asyncio.sleep(float(exc.retry_after)+1)
                 break
             except Forbidden:
+                errors+=1
                 await send_log(c,f"Index stopped at {mid}: channel access denied. Check source and storage permissions.")
                 sql("UPDATE index_checkpoint SET resume_enabled=FALSE WHERE id=1")
                 break
@@ -511,15 +543,28 @@ async def range_worker(c,first,last):
                 if mid==first or "protected" in str(exc).lower() or "can\'t be forwarded" in str(exc).lower():
                     await send_log(c,f"Index diagnostic at message {mid}: {str(exc)[:300]}")
                 if "protected" in str(exc).lower() or "can't be forwarded" in str(exc).lower():
+                    errors+=1
                     sql("UPDATE index_checkpoint SET resume_enabled=FALSE WHERE id=1")
                     break
+                if "not found" in str(exc).lower():
+                    missing+=1
+                else:
+                    errors+=1
                 skipped+=1
                 next_id=mid+1
                 sql("UPDATE index_checkpoint SET next_id=%s WHERE id=1",(next_id,))
+                await show_progress()
                 await asyncio.sleep(1.1)
                 continue
             try:
+                fetched+=1
+                media=forwarded.video or forwarded.document
                 rows=index_media(forwarded)
+                if not rows:
+                    if media and (media.file_name or (forwarded.caption or "").strip()):
+                        duplicates+=1
+                    else:
+                        nonmedia+=1
                 added+=bool(rows)
                 skipped+=not bool(rows)
                 next_id=mid+1
@@ -529,10 +574,11 @@ async def range_worker(c,first,last):
                     await forwarded.delete()
                 except Exception:
                     pass
-            if (mid-first+1)%100==0:
-                await send_log(c,f"Index progress: {mid}/{last}; added {added}; skipped {skipped}")
+            await show_progress()
             await asyncio.sleep(1.1)
     finally:
+        await show_progress(final=True)
+        c.bot_data.pop("index_progress_id",None)
         c.bot_data["index_running"]=False
         summary=f"Index ended. Added: {added}; skipped: {skipped}; next ID: {next_id}; end ID: {last}"
         await c.bot.send_message(ADMIN,summary)
