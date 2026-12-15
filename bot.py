@@ -31,6 +31,9 @@ def sql(query, args=()):
             return cur.fetchall() if cur.description else []
 
 def setup():
+    sql("CREATE TABLE IF NOT EXISTS fsub_channels (id BIGINT PRIMARY KEY, link TEXT NOT NULL)")
+    sql("CREATE TABLE IF NOT EXISTS fsub_settings (id INTEGER PRIMARY KEY, enabled BOOLEAN NOT NULL)")
+    sql("INSERT INTO fsub_settings VALUES (1,FALSE) ON CONFLICT DO NOTHING")
     sql("CREATE TABLE IF NOT EXISTS users (id BIGINT PRIMARY KEY)")
     sql("CREATE TABLE IF NOT EXISTS members (id BIGINT PRIMARY KEY, expiry BIGINT)")
     sql("CREATE TABLE IF NOT EXISTS plans (name TEXT PRIMARY KEY, price INTEGER, days INTEGER)")
@@ -188,6 +191,26 @@ async def listing(m,c,mode="all",name="",page=0,edit=False,quality="all",languag
     else:
         await m.reply_text(text,reply_markup=InlineKeyboardMarkup(keys))
 
+async def subscription_ok(u,c,movie_id):
+    uid=u.effective_user.id
+    if uid==ADMIN or not sql("SELECT enabled FROM fsub_settings WHERE id=1")[0][0]:
+        return True
+    missing=[]
+    try:
+        for channel,link in sql("SELECT id,link FROM fsub_channels ORDER BY id"):
+            member=await c.bot.get_chat_member(channel,uid)
+            if member.status not in ("member","administrator","creator") and not (member.status=="restricted" and member.is_member):
+                missing.append(link)
+    except Exception:
+        await u.effective_message.reply_text("Membership check unavailable. Please try later.")
+        return False
+    if missing:
+        keys=[[InlineKeyboardButton(f"📢 Join Channel {i}",url=link)] for i,link in enumerate(missing,1)]
+        keys.append([InlineKeyboardButton("✅ Try Again",callback_data=f"movie:{movie_id}")])
+        await u.effective_message.reply_text("Join the required channels, then tap Try Again.",reply_markup=InlineKeyboardMarkup(keys))
+        return False
+    return True
+
 async def buttons(u,c):
     q=u.callback_query
     await q.answer()
@@ -249,6 +272,8 @@ async def buttons(u,c):
         rows=sql("SELECT name,description,file_id,kind,access FROM catalogue WHERE id=%s",(int(d.split(":")[1]),))
         if not rows:
             await q.message.reply_text("Movie not found")
+            return
+        if not await subscription_ok(u,c,int(d.split(":")[1])):
             return
         n,desc,fid,kind,access=rows[0]
         if access=="vip" and uid!=ADMIN and not active(uid):
@@ -322,6 +347,38 @@ async def admin(u,c):
     cmd=m.text.split()[0].split("@")[0].lower()
     a=c.args
     try:
+        if cmd=="/fsubadd":
+            channel=int(a[0])
+            link=a[1]
+            parsed=urlparse(link)
+            if channel>=0 or parsed.scheme!="https" or parsed.netloc!="t.me" or not parsed.path.strip("/"):
+                raise ValueError()
+            try:
+                chat=await c.bot.get_chat(channel)
+                member=await c.bot.get_chat_member(channel,c.bot.id)
+                if chat.type!="channel" or member.status not in ("administrator","creator"):
+                    raise ValueError()
+            except Exception:
+                await m.reply_text("Make bot admin in the channel and check its ID.")
+                return
+            sql("INSERT INTO fsub_channels VALUES (%s,%s) ON CONFLICT(id) DO UPDATE SET link=EXCLUDED.link",(channel,link))
+            await m.reply_text("Force subscribe channel saved. Ensure the join link matches the channel.")
+            return
+        if cmd=="/fsubremove":
+            sql("DELETE FROM fsub_channels WHERE id=%s",(int(a[0]),))
+            await m.reply_text("Channel removed.")
+            return
+        if cmd in ("/fsubon","/fsuboff"):
+            if cmd=="/fsubon" and not sql("SELECT id FROM fsub_channels LIMIT 1"):
+                await m.reply_text("Add a channel first.")
+                return
+            sql("UPDATE fsub_settings SET enabled=%s WHERE id=1",(cmd=="/fsubon",))
+            await m.reply_text("Force subscribe enabled." if cmd=="/fsubon" else "Force subscribe disabled.")
+            return
+        if cmd=="/fsublist":
+            enabled=sql("SELECT enabled FROM fsub_settings WHERE id=1")[0][0]
+            await m.reply_text(f"Force subscribe: {enabled}\n"+ "\n".join(str(i) for i,link in sql("SELECT id,link FROM fsub_channels")))
+            return
         if cmd=="/index":
             if m.chat.type!="private" or not INDEX_CHANNEL:
                 await m.reply_text("Configure index channel and use private chat.")
@@ -368,7 +425,7 @@ async def admin(u,c):
             await m.reply_text(f"New verifications last {hours} hours.")
             return
         if cmd=="/admin":
-            await m.reply_text("/addmovie Name | Description | free\nUpload owned/licensed media with caption Name | Description | vip\n/deletemovie ID\n/addvip USER_ID month\n/removevip USER_ID\n/setprice week 9\n/members\n/users\n/broadcast Message\n/verifyon\n/verifyoff\n/setverify 12\n/indexstatus\n/logtest\n/index START_ID END_ID\n/indexstop")
+            await m.reply_text("/addmovie Name | Description | free\nUpload owned/licensed media with caption Name | Description | vip\n/deletemovie ID\n/addvip USER_ID month\n/removevip USER_ID\n/setprice week 9\n/members\n/users\n/broadcast Message\n/verifyon\n/verifyoff\n/setverify 12\n/indexstatus\n/logtest\n/index START_ID END_ID\n/indexstop\n/fsubadd CHANNEL_ID JOIN_LINK\n/fsubremove CHANNEL_ID\n/fsubon\n/fsuboff\n/fsublist")
             return
         if cmd=="/addmovie":
             n,d,v=map(str.strip," ".join(a).split("|",2))
@@ -483,7 +540,7 @@ def main():
     app.add_handler(CommandHandler("myid",myid))
     app.add_handler(CommandHandler("search",search))
     app.add_handler(CommandHandler("movies",search))
-    app.add_handler(CommandHandler(["admin","addmovie","deletemovie","addvip","removevip","setprice","members","users","broadcast","verifyon","verifyoff","setverify","indexstatus","logtest","index","indexstop"],admin))
+    app.add_handler(CommandHandler(["admin","addmovie","deletemovie","addvip","removevip","setprice","members","users","broadcast","verifyon","verifyoff","setverify","indexstatus","logtest","index","indexstop","fsubadd","fsubremove","fsubon","fsuboff","fsublist"],admin))
     app.add_handler(CallbackQueryHandler(buttons))
     app.add_handler(MessageHandler(filters.UpdateType.CHANNEL_POST & (filters.VIDEO | filters.Document.ALL),channel_index))
     app.add_handler(MessageHandler(filters.ChatType.PRIVATE & (filters.VIDEO | filters.Document.ALL | filters.PHOTO),upload))
