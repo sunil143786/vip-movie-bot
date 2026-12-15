@@ -31,6 +31,9 @@ def sql(query, args=()):
             return cur.fetchall() if cur.description else []
 
 def setup():
+    sql("CREATE TABLE IF NOT EXISTS delete_settings (id INTEGER PRIMARY KEY, enabled BOOLEAN NOT NULL, minutes INTEGER NOT NULL)")
+    sql("INSERT INTO delete_settings VALUES (1,TRUE,10) ON CONFLICT DO NOTHING")
+    sql("CREATE TABLE IF NOT EXISTS pending_deletes (chat BIGINT, message BIGINT, due BIGINT, PRIMARY KEY(chat,message))")
     sql("CREATE TABLE IF NOT EXISTS fsub_requests (channel BIGINT, uid BIGINT, PRIMARY KEY(channel,uid))")
     sql("CREATE TABLE IF NOT EXISTS fsub_channels (id BIGINT PRIMARY KEY, link TEXT NOT NULL)")
     sql("CREATE TABLE IF NOT EXISTS fsub_settings (id INTEGER PRIMARY KEY, enabled BOOLEAN NOT NULL)")
@@ -299,7 +302,10 @@ async def buttons(u,c):
         if fid:
             send={"video":q.message.reply_video,"document":q.message.reply_document,"photo":q.message.reply_photo}.get(kind)
             if send:
-                await send(fid)
+                enabled,minutes=sql("SELECT enabled,minutes FROM delete_settings WHERE id=1")[0]
+                sent=await send(fid,caption=f"⚠️ This message will be deleted after {minutes} minutes." if enabled else None)
+                if enabled:
+                    sql("INSERT INTO pending_deletes VALUES (%s,%s,%s) ON CONFLICT DO NOTHING",(sent.chat_id,sent.message_id,int(time.time())+minutes*60))
 
 async def search(u,c):
     await listing(u.effective_message,c,name=" ".join(c.args) if c.args else "")
@@ -360,6 +366,17 @@ async def admin(u,c):
     cmd=m.text.split()[0].split("@")[0].lower()
     a=c.args
     try:
+        if cmd in ("/deleteon","/deleteoff","/setdelete"):
+            if cmd=="/setdelete":
+                minutes=int(a[0])
+                if not 1<=minutes<=1440:
+                    raise ValueError()
+                sql("UPDATE delete_settings SET minutes=%s WHERE id=1",(minutes,))
+                await m.reply_text(f"New files expire after {minutes} minutes.")
+            else:
+                sql("UPDATE delete_settings SET enabled=%s WHERE id=1",(cmd=="/deleteon",))
+                await m.reply_text("Auto delete updated for future deliveries.")
+            return
         if cmd=="/fsubadd":
             channel=int(a[0])
             link=a[1]
@@ -439,7 +456,7 @@ async def admin(u,c):
             await m.reply_text(f"New verifications last {hours} hours.")
             return
         if cmd=="/admin":
-            await m.reply_text("/addmovie Name | Description | free\nUpload owned/licensed media with caption Name | Description | vip\n/deletemovie ID\n/addvip USER_ID month\n/removevip USER_ID\n/setprice week 9\n/members\n/users\n/broadcast Message\n/verifyon\n/verifyoff\n/setverify 12\n/indexstatus\n/logtest\n/index START_ID END_ID\n/indexstop\n/fsubadd CHANNEL_ID JOIN_LINK\n/fsubremove CHANNEL_ID\n/fsubon\n/fsuboff\n/fsublist")
+            await m.reply_text("/addmovie Name | Description | free\nUpload owned/licensed media with caption Name | Description | vip\n/deletemovie ID\n/addvip USER_ID month\n/removevip USER_ID\n/setprice week 9\n/members\n/users\n/broadcast Message\n/verifyon\n/verifyoff\n/setverify 12\n/indexstatus\n/logtest\n/index START_ID END_ID\n/indexstop\n/fsubadd CHANNEL_ID JOIN_LINK\n/fsubremove CHANNEL_ID\n/fsubon\n/fsuboff\n/fsublist\n/deleteon\n/deleteoff\n/setdelete MINUTES")
             return
         if cmd=="/addmovie":
             n,d,v=map(str.strip," ".join(a).split("|",2))
@@ -536,7 +553,33 @@ async def upload(u,c):
     i=sql("INSERT INTO catalogue(name,description,file_id,kind,access) VALUES (%s,%s,%s,%s,%s) RETURNING id",(n,d,fid,kind,a))[0][0]
     await m.reply_text(f"Uploaded: {i}")
 
+async def delete_worker(app):
+    import asyncio
+    from telegram.error import BadRequest, Forbidden
+    while True:
+        try:
+            for chat,message in sql("SELECT chat,message FROM pending_deletes WHERE due<=%s ORDER BY due LIMIT 50",(int(time.time()),)):
+                try:
+                    await app.bot.delete_message(chat,message)
+                except (BadRequest,Forbidden):
+                    pass
+                except Exception:
+                    continue
+                sql("DELETE FROM pending_deletes WHERE chat=%s AND message=%s",(chat,message))
+        except Exception:
+            logging.warning("Auto delete worker error")
+        await asyncio.sleep(10)
+
+async def shutdown_delete(app):
+    task=app.bot_data.get("delete_task")
+    if task:
+        task.cancel()
+        import asyncio
+        await asyncio.gather(task,return_exceptions=True)
+
 async def startup(app):
+    import asyncio
+    app.bot_data["delete_task"]=asyncio.create_task(delete_worker(app))
     from datetime import datetime
     from zoneinfo import ZoneInfo
     if LOG_CHANNEL:
@@ -548,13 +591,13 @@ async def startup(app):
 
 def main():
     setup()
-    app=Application.builder().token(os.environ["BOT_TOKEN"]).post_init(startup).build()
+    app=Application.builder().token(os.environ["BOT_TOKEN"]).post_init(startup).post_stop(shutdown_delete).build()
     app.add_handler(CommandHandler("start",start))
     app.add_handler(CommandHandler("verify",verification_link))
     app.add_handler(CommandHandler("myid",myid))
     app.add_handler(CommandHandler("search",search))
     app.add_handler(CommandHandler("movies",search))
-    app.add_handler(CommandHandler(["admin","addmovie","deletemovie","addvip","removevip","setprice","members","users","broadcast","verifyon","verifyoff","setverify","indexstatus","logtest","index","indexstop","fsubadd","fsubremove","fsubon","fsuboff","fsublist"],admin))
+    app.add_handler(CommandHandler(["admin","addmovie","deletemovie","addvip","removevip","setprice","members","users","broadcast","verifyon","verifyoff","setverify","indexstatus","logtest","index","indexstop","fsubadd","fsubremove","fsubon","fsuboff","fsublist","deleteon","deleteoff","setdelete"],admin))
     app.add_handler(ChatJoinRequestHandler(join_request))
     app.add_handler(ChatMemberHandler(membership_changed,ChatMemberHandler.CHAT_MEMBER))
     app.add_handler(CallbackQueryHandler(buttons))
