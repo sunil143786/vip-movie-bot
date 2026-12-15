@@ -105,7 +105,7 @@ async def start(u,c):
             return
     await u.effective_message.reply_text("✦ VJ • SMART FILTER\n\nSend a movie name to search the catalogue.",reply_markup=home())
 
-async def listing(m,c,mode="all",name="",page=0,edit=False,quality="all"):
+async def listing(m,c,mode="all",name="",page=0,edit=False,quality="all",language="all"):
     import re
     terms=re.findall(r"\w+",name.casefold())[:12]
     where="(%s='all' OR access=%s)"
@@ -116,17 +116,21 @@ async def listing(m,c,mode="all",name="",page=0,edit=False,quality="all"):
     if quality!="all":
         where+=" AND (name ILIKE %s OR COALESCE(description,'') ILIKE %s)"
         args.extend(["%"+quality+"%"]*2)
+    if language!="all":
+        where+=" AND (name ILIKE %s OR COALESCE(description,'') ILIKE %s)"
+        args.extend(["%"+language+"%"]*2)
     total=sql("SELECT COUNT(*) FROM catalogue WHERE "+where,args)[0][0]
     pages=max(1,(total+7)//8)
     page=max(0,min(page,pages-1))
     rows=sql("SELECT id,name,access FROM catalogue WHERE "+where+" ORDER BY id DESC LIMIT 8 OFFSET %s",args+[page*8])
     key=secrets.token_hex(6)
     states=c.user_data.setdefault("search_pages",{})
-    states[key]=(mode,name,quality)
+    states[key]=(mode,name,quality,language)
     while len(states)>30:
         states.pop(next(iter(states)))
     keys=[[InlineKeyboardButton(("🔒 " if access=="vip" else "📁 ")+n[:90],callback_data=f"movie:{i}")] for i,n,access in rows]
     keys.append([InlineKeyboardButton(("✓ " if quality==v else "")+v.upper(),callback_data=f"ql:{key}:{v}") for v in ("all","480p","720p","1080p","4k")])
+    keys.append([InlineKeyboardButton(("✓ " if language==v else "")+v.title(),callback_data=f"lg:{key}:{v}") for v in ("all","hindi","english","dual")])
     nav=[]
     if page>0:
         nav.append(InlineKeyboardButton("« Previous",callback_data=f"pg:{key}:{page-1}"))
@@ -136,7 +140,7 @@ async def listing(m,c,mode="all",name="",page=0,edit=False,quality="all"):
         keys.append(nav)
     keys.append([InlineKeyboardButton("🔎 New Search",callback_data="search"),InlineKeyboardButton("🏠 Home",callback_data="home")])
     text=f"✦ VJ • SMART FILTER\n\n🔎 Search: {name[:150] or mode.title()}\n📂 Files found: {total}\n📄 Page: {page+1}/{pages}\n\n"+("Select a file below." if rows else "No matching files. Try fewer words or check spelling.")
-    if not rows and terms and quality=="all":
+    if not rows and terms and quality=="all" and language=="all":
         from difflib import get_close_matches
         candidates=sql("SELECT DISTINCT name FROM catalogue WHERE (%s='all' OR access=%s) LIMIT 1500",(mode,mode))
         lookup={n.casefold():n for (n,) in candidates}
@@ -145,7 +149,7 @@ async def listing(m,c,mode="all",name="",page=0,edit=False,quality="all"):
             text+="\n\nDid you mean?"
             for match in matches:
                 suggestion=secrets.token_hex(6)
-                states[suggestion]=(mode,lookup[match],"all")
+                states[suggestion]=(mode,lookup[match],"all","all")
                 keys.append([InlineKeyboardButton(lookup[match][:90],callback_data=f"pg:{suggestion}:0")])
     if edit:
         await m.edit_text(text,reply_markup=InlineKeyboardMarkup(keys))
@@ -165,14 +169,21 @@ async def buttons(u,c):
         if not state:
             await q.message.reply_text("Search expired. Please search again.")
             return
-        await listing(q.message,c,state[0],state[1],page=int(page),edit=True,quality=state[2] if len(state)>2 else "all")
+        await listing(q.message,c,state[0],state[1],page=int(page),edit=True,quality=state[2] if len(state)>2 else "all",language=state[3] if len(state)>3 else "all")
     elif d.startswith("ql:"):
         _,key,quality=d.split(":")
         state=c.user_data.get("search_pages",{}).get(key)
         if not state or quality not in ("all","480p","720p","1080p","4k"):
             await q.message.reply_text("Search expired. Please search again.")
             return
-        await listing(q.message,c,state[0],state[1],edit=True,quality=quality)
+        await listing(q.message,c,state[0],state[1],edit=True,quality=quality,language=state[3] if len(state)>3 else "all")
+    elif d.startswith("lg:"):
+        _,key,language=d.split(":")
+        state=c.user_data.get("search_pages",{}).get(key)
+        if not state or language not in ("all","hindi","english","dual"):
+            await q.message.reply_text("Search expired. Please search again.")
+            return
+        await listing(q.message,c,state[0],state[1],edit=True,quality=state[2],language=language)
     elif d=="verify":
         await verification_link(u,c)
     elif d=="home":
