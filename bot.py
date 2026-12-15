@@ -114,6 +114,11 @@ async def start(u,c):
     new=sql("INSERT INTO users(id,joined_at) VALUES (%s,%s) ON CONFLICT DO NOTHING RETURNING id",(u.effective_user.id,int(time.time())))
     if new:
         await send_log(c,f"#NewUser\nBot: @{c.bot.username}\nNew registration")
+    if u.message and c.args and c.args[0].startswith("file_"):
+        value=c.args[0][5:]
+        if u.effective_chat.type=="private" and value.isascii() and value.isdigit() and len(value)<=18:
+            await deliver_file(u,c,int(value))
+        return
     if u.message and c.args and c.args[0].startswith("verify_"):
         if u.effective_chat.type!="private":
             return
@@ -206,7 +211,8 @@ async def listing(m,c,mode="all",name="",page=0,edit=False,quality="all",languag
     states[key]=(mode,name,quality,language)
     while len(states)>30:
         states.pop(next(iter(states)))
-    keys=[[InlineKeyboardButton(("🔒 " if access=="vip" else "📁 ")+size_label(size)+n[:75],callback_data=f"movie:{i}")] for i,n,access,size in rows]
+    from html import escape
+    keys=[]
     keys.append([InlineKeyboardButton(("✓ " if quality==v else "")+v.upper(),callback_data=f"ql:{key}:{v}") for v in ("all","480p","720p","1080p","4k")])
     keys.append([InlineKeyboardButton(("✓ " if language==v else "")+v.title(),callback_data=f"lg:{key}:{v}") for v in ("all","hindi","english","dual")])
     nav=[]
@@ -218,12 +224,11 @@ async def listing(m,c,mode="all",name="",page=0,edit=False,quality="all",languag
         keys.append(nav)
     keys.append([InlineKeyboardButton("🔎 New Search",callback_data="search"),InlineKeyboardButton("🏠 Home",callback_data="home")])
     text=f"✦ VJ • SMART FILTER\n\n🔎 Search: {name[:150] or mode.title()}\n📂 Files found: {total}\n📄 Page: {page+1}/{pages}\n\n"+("Select a file below." if rows else "No matching files. Try fewer words or check spelling.")
+    text=escape(text)
     if rows:
-        text+="\n\n"+"\n\n".join(f"{j}. {size_label(size)} {n[:300]}" for j,(i,n,access,size) in enumerate(rows,1))
-        for j,(i,n,access,size) in enumerate(rows):
-            keys[j]=[InlineKeyboardButton(f"📂 Open file {j+1} • {size_label(size)}",callback_data=f"movie:{i}")]
+        text+="\n\n"+"\n\n".join(f'<a href="https://t.me/{c.bot.username}?start=file_{i}">{escape(size_label(size)+" ➤ "+n[:300])}</a>' for i,n,access,size in rows)
     if corrected:
-        text+="\n\n✨ Smart correction: "+corrected[:150]
+        text+="\n\n✨ Smart correction: "+escape(corrected[:150])
     elif not rows and suggestions:
         text+="\n\nDid you mean?"
         for suggestion in suggestions:
@@ -231,9 +236,9 @@ async def listing(m,c,mode="all",name="",page=0,edit=False,quality="all",languag
             states[sid]=(mode,suggestion,quality,language)
             keys.append([InlineKeyboardButton(suggestion[:90],callback_data=f"pg:{sid}:0")])
     if edit:
-        await m.edit_text(text,reply_markup=InlineKeyboardMarkup(keys))
+        await m.edit_text(text,parse_mode="HTML",disable_web_page_preview=True,reply_markup=InlineKeyboardMarkup(keys))
     else:
-        await m.reply_text(text,reply_markup=InlineKeyboardMarkup(keys))
+        await m.reply_text(text,parse_mode="HTML",disable_web_page_preview=True,reply_markup=InlineKeyboardMarkup(keys))
 
 async def join_request(u,c):
     request=u.chat_join_request
@@ -381,31 +386,37 @@ async def buttons(u,c):
     elif d=="requestmovie":
         await q.message.reply_text("Send /request followed by the movie title. Only licensed or authorized content can be added.")
     elif d.startswith("movie:"):
-        rows=sql("SELECT name,description,file_id,kind,access FROM catalogue WHERE id=%s",(int(d.split(":")[1]),))
-        if not rows:
-            await q.message.reply_text("Movie not found")
-            return
-        if not await subscription_ok(u,c,int(d.split(":")[1])):
-            return
-        n,desc,fid,kind,access=rows[0]
-        if access=="vip" and uid!=ADMIN and not active(uid):
-            await q.message.reply_text("🔒 PREMIUM ACCESS\nयह फाइल VIP Members के लिए है।\nChoose a membership to unlock eligible files.",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("💎 Go Premium",callback_data="plans")]]))
-            return
-        if access=="free" and uid!=ADMIN and not active(uid) and verification_settings()[0] and not verified(uid):
-            await verification_link(u,c)
-            return
-        if fid:
-            send={"video":q.message.reply_video,"document":q.message.reply_document,"photo":q.message.reply_photo}.get(kind)
-            if send:
-                enabled,minutes=sql("SELECT enabled,minutes FROM delete_settings WHERE id=1")[0]
-                caption="📂 VJ • FILE DELIVERY\n\n"+n[:650]+"\n\n"+("💎 VIP File" if access=="vip" else "📁 Free File")
-                if enabled:
-                    caption+=f"\n⚠️ This message will be deleted after {minutes} minutes."
-                sent=await send(fid,caption=caption,reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("💎 Premium",callback_data="plans"),InlineKeyboardButton("🏠 Home",callback_data="home")]]))
-                if uid!=ADMIN:
-                    sql("INSERT INTO movie_popularity VALUES (%s,%s,%s) ON CONFLICT DO NOTHING",(int(d.split(":")[1]),uid,int(time.time())//86400))
-                if enabled:
-                    sql("INSERT INTO pending_deletes VALUES (%s,%s,%s) ON CONFLICT DO NOTHING",(sent.chat_id,sent.message_id,int(time.time())+minutes*60))
+        await deliver_file(u,c,int(d.split(":")[1]))
+
+async def deliver_file(u,c,movie_id):
+    if u.effective_chat.type!="private":
+        return
+    uid=u.effective_user.id
+    rows=sql("SELECT name,description,file_id,kind,access FROM catalogue WHERE id=%s",(movie_id,))
+    if not rows:
+        await u.effective_message.reply_text("Movie not found")
+        return
+    if not await subscription_ok(u,c,movie_id):
+        return
+    n,desc,fid,kind,access=rows[0]
+    if access=="vip" and uid!=ADMIN and not active(uid):
+        await u.effective_message.reply_text("🔒 PREMIUM ACCESS\nयह फाइल VIP Members के लिए है।\nChoose a membership to unlock eligible files.",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("💎 Go Premium",callback_data="plans")]]))
+        return
+    if access=="free" and uid!=ADMIN and not active(uid) and verification_settings()[0] and not verified(uid):
+        await verification_link(u,c)
+        return
+    if fid:
+        send={"video":u.effective_message.reply_video,"document":u.effective_message.reply_document,"photo":u.effective_message.reply_photo}.get(kind)
+        if send:
+            enabled,minutes=sql("SELECT enabled,minutes FROM delete_settings WHERE id=1")[0]
+            caption="📂 VJ • FILE DELIVERY\n\n"+n[:650]+"\n\n"+("💎 VIP File" if access=="vip" else "📁 Free File")
+            if enabled:
+                caption+=f"\n⚠️ This message will be deleted after {minutes} minutes."
+            sent=await send(fid,caption=caption,reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("💎 Premium",callback_data="plans"),InlineKeyboardButton("🏠 Home",callback_data="home")]]))
+            if uid!=ADMIN:
+                sql("INSERT INTO movie_popularity VALUES (%s,%s,%s) ON CONFLICT DO NOTHING",(movie_id,uid,int(time.time())//86400))
+            if enabled:
+                sql("INSERT INTO pending_deletes VALUES (%s,%s,%s) ON CONFLICT DO NOTHING",(sent.chat_id,sent.message_id,int(time.time())+minutes*60))
 
 async def search(u,c):
     await listing(u.effective_message,c,name=" ".join(c.args) if c.args else "")
