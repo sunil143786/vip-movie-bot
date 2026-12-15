@@ -1,5 +1,9 @@
 import os
 import time
+import secrets
+import hashlib
+import httpx
+from urllib.parse import urlparse
 import logging
 import psycopg
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
@@ -20,6 +24,10 @@ def setup():
     sql("CREATE TABLE IF NOT EXISTS members (id BIGINT PRIMARY KEY, expiry BIGINT)")
     sql("CREATE TABLE IF NOT EXISTS plans (name TEXT PRIMARY KEY, price INTEGER, days INTEGER)")
     sql("CREATE TABLE IF NOT EXISTS catalogue (id BIGSERIAL PRIMARY KEY, name TEXT, description TEXT, file_id TEXT, kind TEXT, access TEXT)")
+    sql("CREATE TABLE IF NOT EXISTS verification_settings (id INTEGER PRIMARY KEY, enabled BOOLEAN NOT NULL, hours INTEGER NOT NULL)")
+    sql("INSERT INTO verification_settings VALUES (1,FALSE,%s) ON CONFLICT DO NOTHING",(max(1,min(168,int(os.getenv("VERIFY_HOURS","12")))),))
+    sql("CREATE TABLE IF NOT EXISTS verified_users (uid BIGINT PRIMARY KEY, expiry BIGINT NOT NULL)")
+    sql("CREATE TABLE IF NOT EXISTS verification_tokens (digest TEXT PRIMARY KEY, uid BIGINT NOT NULL, expiry BIGINT NOT NULL)")
     for plan in [('week',9,7),('month',29,30),('quarter',79,90),('year',299,365)]:
         sql("INSERT INTO plans VALUES (%s,%s,%s) ON CONFLICT DO NOTHING", plan)
 
@@ -29,8 +37,59 @@ def active(uid):
 def home():
     return InlineKeyboardMarkup([[InlineKeyboardButton("🎬 Latest Movies",callback_data="all")],[InlineKeyboardButton("Free Movies",callback_data="free"),InlineKeyboardButton("VIP Movies",callback_data="vip")],[InlineKeyboardButton("Search",callback_data="search"),InlineKeyboardButton("Membership",callback_data="plans")],[InlineKeyboardButton("Profile",callback_data="profile")]])
 
+def verification_settings():
+    return sql("SELECT enabled,hours FROM verification_settings WHERE id=1")[0]
+
+def verified(uid):
+    return bool(sql("SELECT uid FROM verified_users WHERE uid=%s AND expiry>%s",(uid,int(time.time()))))
+
+async def verification_link(u,c):
+    uid=u.effective_user.id
+    m=u.effective_message
+    if u.effective_chat.type!="private":
+        await m.reply_text("Please open the bot in private chat.")
+        return
+    enabled,hours=verification_settings()
+    if not enabled or uid==ADMIN or active(uid) or verified(uid):
+        await m.reply_text("Verification not required or already active.",reply_markup=home())
+        return
+    api=os.getenv("SOFTURL_API","").strip()
+    if not api:
+        await m.reply_text("Verification temporarily unavailable. Contact admin.")
+        return
+    token=secrets.token_urlsafe(24)
+    digest=hashlib.sha256(token.encode()).hexdigest()
+    now=int(time.time())
+    destination=f"https://t.me/{c.bot.username}?start=verify_{token}"
+    try:
+        async with httpx.AsyncClient(timeout=15) as client:
+            response=await client.get("https://softurl.in/api",params={"api":api,"url":destination})
+            response.raise_for_status()
+            data=response.json()
+        link=data.get("shortenedUrl","")
+        parsed=urlparse(link)
+        if data.get("status")!="success" or parsed.scheme!="https" or parsed.hostname not in ("softurl.in","www.softurl.in"):
+            raise ValueError("Unexpected shortlink response")
+    except Exception:
+        await m.reply_text("Shortlink unavailable. Please try again later.")
+        return
+    sql("DELETE FROM verification_tokens WHERE expiry<=%s",(now,))
+    sql("INSERT INTO verification_tokens VALUES (%s,%s,%s)",(digest,uid,now+1800))
+    await m.reply_text(f"Open the shortlink and return to this bot to unlock access for {hours} hours. External site may show ads; never enter passwords or install apps.",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Verify Now",url=link)]]))
+
 async def start(u,c):
     sql("INSERT INTO users VALUES (%s) ON CONFLICT DO NOTHING",(u.effective_user.id,))
+    if c.args and c.args[0].startswith("verify_"):
+        if u.effective_chat.type!="private":
+            return
+        uid=u.effective_user.id
+        digest=hashlib.sha256(c.args[0][7:].encode()).hexdigest()
+        now=int(time.time())
+        enabled,hours=verification_settings()
+        if enabled:
+            rows=sql("WITH consumed AS (DELETE FROM verification_tokens WHERE digest=%s AND uid=%s AND expiry>%s RETURNING uid) INSERT INTO verified_users(uid,expiry) SELECT uid,%s FROM consumed ON CONFLICT(uid) DO UPDATE SET expiry=EXCLUDED.expiry RETURNING uid",(digest,uid,now,now+hours*3600))
+            await u.effective_message.reply_text(f"Verification successful for {hours} hours." if rows else "Invalid or expired link. Use /verify to try again.",reply_markup=home())
+            return
     await u.effective_message.reply_text("Welcome to VIP Movie Bot",reply_markup=home())
 
 async def listing(m,mode="all",name=""):
@@ -46,6 +105,8 @@ async def buttons(u,c):
     d=q.data
     if d in ("all","free","vip"):
         await listing(q.message,d)
+    elif d=="verify":
+        await verification_link(u,c)
     elif d=="home":
         await start(u,c)
     elif d=="search":
@@ -62,6 +123,9 @@ async def buttons(u,c):
         n,desc,fid,kind,access=rows[0]
         if access=="vip" and uid!=ADMIN and not active(uid):
             await q.message.reply_text("VIP membership required.")
+            return
+        if access=="free" and uid!=ADMIN and not active(uid) and verification_settings()[0] and not verified(uid):
+            await q.message.reply_text("Free access requires verification.",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Verify Now",callback_data="verify")]]))
             return
         await q.message.reply_text(n+"\n"+(desc or ""))
         if fid:
@@ -85,8 +149,26 @@ async def admin(u,c):
     cmd=m.text.split()[0].split("@")[0].lower()
     a=c.args
     try:
+        if cmd=="/verifyon":
+            if not os.getenv("SOFTURL_API","").strip():
+                await m.reply_text("Set SOFTURL_API first.")
+                return
+            sql("UPDATE verification_settings SET enabled=TRUE WHERE id=1")
+            await m.reply_text("Verification enabled.")
+            return
+        if cmd=="/verifyoff":
+            sql("UPDATE verification_settings SET enabled=FALSE WHERE id=1")
+            await m.reply_text("Verification disabled.")
+            return
+        if cmd=="/setverify":
+            hours=int(a[0])
+            if not 1<=hours<=168:
+                raise ValueError()
+            sql("UPDATE verification_settings SET hours=%s WHERE id=1",(hours,))
+            await m.reply_text(f"New verifications last {hours} hours.")
+            return
         if cmd=="/admin":
-            await m.reply_text("/addmovie Name | Description | free\nUpload owned/licensed media with caption Name | Description | vip\n/deletemovie ID\n/addvip USER_ID month\n/removevip USER_ID\n/setprice week 9\n/members\n/users\n/broadcast Message")
+            await m.reply_text("/addmovie Name | Description | free\nUpload owned/licensed media with caption Name | Description | vip\n/deletemovie ID\n/addvip USER_ID month\n/removevip USER_ID\n/setprice week 9\n/members\n/users\n/broadcast Message\n/verifyon\n/verifyoff\n/setverify 12")
             return
         if cmd=="/addmovie":
             n,d,v=map(str.strip," ".join(a).split("|",2))
@@ -151,10 +233,11 @@ def main():
     setup()
     app=Application.builder().token(os.environ["BOT_TOKEN"]).build()
     app.add_handler(CommandHandler("start",start))
+    app.add_handler(CommandHandler("verify",verification_link))
     app.add_handler(CommandHandler("myid",myid))
     app.add_handler(CommandHandler("search",search))
     app.add_handler(CommandHandler("movies",search))
-    app.add_handler(CommandHandler(["admin","addmovie","deletemovie","addvip","removevip","setprice","members","users","broadcast"],admin))
+    app.add_handler(CommandHandler(["admin","addmovie","deletemovie","addvip","removevip","setprice","members","users","broadcast","verifyon","verifyoff","setverify"],admin))
     app.add_handler(CallbackQueryHandler(buttons))
     app.add_handler(MessageHandler(filters.VIDEO | filters.Document.ALL | filters.PHOTO,upload))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND,text_search))
