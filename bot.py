@@ -7,7 +7,7 @@ from urllib.parse import urlparse
 import logging
 import psycopg
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
-from telegram.ext import Application, CommandHandler, CallbackQueryHandler, MessageHandler, filters
+from telegram.ext import ChatJoinRequestHandler, ChatMemberHandler, Application, CommandHandler, CallbackQueryHandler, MessageHandler, filters
 
 logging.basicConfig(level=logging.INFO)
 logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -31,6 +31,7 @@ def sql(query, args=()):
             return cur.fetchall() if cur.description else []
 
 def setup():
+    sql("CREATE TABLE IF NOT EXISTS fsub_requests (channel BIGINT, uid BIGINT, PRIMARY KEY(channel,uid))")
     sql("CREATE TABLE IF NOT EXISTS fsub_channels (id BIGINT PRIMARY KEY, link TEXT NOT NULL)")
     sql("CREATE TABLE IF NOT EXISTS fsub_settings (id INTEGER PRIMARY KEY, enabled BOOLEAN NOT NULL)")
     sql("INSERT INTO fsub_settings VALUES (1,FALSE) ON CONFLICT DO NOTHING")
@@ -191,6 +192,16 @@ async def listing(m,c,mode="all",name="",page=0,edit=False,quality="all",languag
     else:
         await m.reply_text(text,reply_markup=InlineKeyboardMarkup(keys))
 
+async def join_request(u,c):
+    request=u.chat_join_request
+    if request and sql("SELECT id FROM fsub_channels WHERE id=%s",(request.chat.id,)):
+        sql("INSERT INTO fsub_requests VALUES (%s,%s) ON CONFLICT DO NOTHING",(request.chat.id,request.from_user.id))
+
+async def membership_changed(u,c):
+    change=u.chat_member
+    if change:
+        sql("DELETE FROM fsub_requests WHERE channel=%s AND uid=%s",(change.chat.id,change.new_chat_member.user.id))
+
 async def subscription_ok(u,c,movie_id):
     uid=u.effective_user.id
     if uid==ADMIN or not sql("SELECT enabled FROM fsub_settings WHERE id=1")[0][0]:
@@ -199,6 +210,8 @@ async def subscription_ok(u,c,movie_id):
     try:
         for channel,link in sql("SELECT id,link FROM fsub_channels ORDER BY id"):
             member=await c.bot.get_chat_member(channel,uid)
+            if sql("SELECT uid FROM fsub_requests WHERE channel=%s AND uid=%s",(channel,uid)) and member.status=="left":
+                continue
             if member.status not in ("member","administrator","creator") and not (member.status=="restricted" and member.is_member):
                 missing.append(link)
     except Exception:
@@ -365,6 +378,7 @@ async def admin(u,c):
             await m.reply_text("Force subscribe channel saved. Ensure the join link matches the channel.")
             return
         if cmd=="/fsubremove":
+            sql("DELETE FROM fsub_requests WHERE channel=%s",(int(a[0]),))
             sql("DELETE FROM fsub_channels WHERE id=%s",(int(a[0]),))
             await m.reply_text("Channel removed.")
             return
@@ -541,11 +555,13 @@ def main():
     app.add_handler(CommandHandler("search",search))
     app.add_handler(CommandHandler("movies",search))
     app.add_handler(CommandHandler(["admin","addmovie","deletemovie","addvip","removevip","setprice","members","users","broadcast","verifyon","verifyoff","setverify","indexstatus","logtest","index","indexstop","fsubadd","fsubremove","fsubon","fsuboff","fsublist"],admin))
+    app.add_handler(ChatJoinRequestHandler(join_request))
+    app.add_handler(ChatMemberHandler(membership_changed,ChatMemberHandler.CHAT_MEMBER))
     app.add_handler(CallbackQueryHandler(buttons))
     app.add_handler(MessageHandler(filters.UpdateType.CHANNEL_POST & (filters.VIDEO | filters.Document.ALL),channel_index))
     app.add_handler(MessageHandler(filters.ChatType.PRIVATE & (filters.VIDEO | filters.Document.ALL | filters.PHOTO),upload))
     app.add_handler(MessageHandler(filters.ChatType.PRIVATE & filters.TEXT & ~filters.COMMAND,text_search))
-    app.run_webhook(listen="0.0.0.0",port=int(os.getenv("PORT","8000")),url_path="telegram",webhook_url=os.environ["WEBHOOK_URL"].rstrip("/")+"/telegram",secret_token=os.environ["WEBHOOK_SECRET"],bootstrap_retries=5,allowed_updates=["message","callback_query","channel_post"])
+    app.run_webhook(listen="0.0.0.0",port=int(os.getenv("PORT","8000")),url_path="telegram",webhook_url=os.environ["WEBHOOK_URL"].rstrip("/")+"/telegram",secret_token=os.environ["WEBHOOK_SECRET"],bootstrap_retries=5,allowed_updates=["message","callback_query","channel_post","chat_join_request","chat_member"])
 
 if __name__=="__main__":
     main()
