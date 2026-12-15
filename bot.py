@@ -31,6 +31,7 @@ def sql(query, args=()):
             return cur.fetchall() if cur.description else []
 
 def setup():
+    sql("CREATE TABLE IF NOT EXISTS selected_payment_plan (uid BIGINT PRIMARY KEY, plan TEXT NOT NULL)")
     sql("CREATE TABLE IF NOT EXISTS bot_preferences (id INTEGER PRIMARY KEY, maintenance BOOLEAN NOT NULL DEFAULT FALSE, welcome TEXT NOT NULL)")
     sql("INSERT INTO bot_preferences VALUES (1,FALSE,%s) ON CONFLICT DO NOTHING",("✦ VJ • SMART FILTER\n\nSend a movie name to search the catalogue.",))
     sql("CREATE TABLE IF NOT EXISTS banned_users (uid BIGINT PRIMARY KEY)")
@@ -370,7 +371,8 @@ async def buttons(u,c):
         if not rows:
             return
         price,days=rows[0]
-        await q.message.reply_photo(qr,caption=f"Pay ₹{price} for {days} days. After payment send /utr {plan} YOUR_12_DIGIT_UTR. Admin verifies before activation.")
+        sql("INSERT INTO selected_payment_plan(uid,plan) VALUES (%s,%s) ON CONFLICT(uid) DO UPDATE SET plan=EXCLUDED.plan",(uid,plan))
+        await q.message.reply_photo(qr,caption=f"💎 PREMIUM MEMBERSHIP\n\nPay ₹{price} for {days} days.\nAfter payment, send only your 12-digit UTR number. No command needed.\nPremium activates after payment verification.")
     elif d=="verifyhelp":
         await q.message.reply_text("1. Tap Verify Now.\n2. Follow the shortlink instructions safely.\n3. Return to this bot using the final Telegram link.\n4. Open your file again.\nNever share passwords or install unknown apps.",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Verify Now",callback_data="verify")],[InlineKeyboardButton("Go Premium",callback_data="plans")]]))
     elif d=="plans":
@@ -428,10 +430,17 @@ async def submit_utr(u,c):
     if not LOG_CHANNEL or not os.getenv("BHARATPE_QR_FILE_ID","").strip():
         await m.reply_text("Payment setup pending.")
         return
-    if len(c.args)!=2 or len(c.args[1])!=12 or not c.args[1].isascii() or not c.args[1].isdigit():
+    args=list(c.args or [])
+    if len(args)==1:
+        selected=sql("SELECT plan FROM selected_payment_plan WHERE uid=%s",(u.effective_user.id,))
+        if not selected:
+            await m.reply_text("Choose your membership plan first using /plans.")
+            return
+        args=[selected[0][0],args[0]]
+    if len(args)!=2 or len(args[1])!=12 or not args[1].isascii() or not args[1].isdigit():
         await m.reply_text("Use /utr month 123456789012 with your actual plan and UTR.")
         return
-    plan,utr=c.args
+    plan,utr=args
     rows=sql("SELECT price,days FROM plans WHERE name=%s",(plan,))
     if not rows:
         await m.reply_text("Invalid plan.")
@@ -453,7 +462,16 @@ async def submit_utr(u,c):
     await m.reply_text("UTR submitted. Awaiting admin verification.")
 
 async def text_search(u,c):
-    await listing(u.effective_message,c,name=u.effective_message.text)
+    value=u.effective_message.text.strip()
+    if len(value)==12 and value.isascii() and value.isdigit():
+        old_args=c.args
+        try:
+            c.args=[value]
+            await submit_utr(u,c)
+        finally:
+            c.args=old_args
+        return
+    await listing(u.effective_message,c,name=value)
 
 async def myid(u,c):
     await u.effective_message.reply_text(str(u.effective_user.id))
