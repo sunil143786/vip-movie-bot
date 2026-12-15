@@ -435,6 +435,11 @@ async def myid(u,c):
 async def range_worker(c,first,last):
     import asyncio
     from telegram.error import RetryAfter, BadRequest, Forbidden
+    storage=os.getenv("INDEX_STORAGE_ID","").strip()
+    if not storage or not storage.startswith("-100") or not storage[1:].isdigit() or storage in (INDEX_CHANNEL,LOG_CHANNEL):
+        c.bot_data["index_running"]=False
+        await c.bot.send_message(ADMIN,"Configure a separate private INDEX_STORAGE_ID channel.")
+        return
     added=skipped=0
     next_id=first
     sql("INSERT INTO index_checkpoint(id,channel,next_id,last_id,resume_enabled) VALUES (1,%s,%s,%s,TRUE) ON CONFLICT(id) DO UPDATE SET channel=EXCLUDED.channel,next_id=EXCLUDED.next_id,last_id=EXCLUDED.last_id,resume_enabled=TRUE",(INDEX_CHANNEL,first,last))
@@ -444,11 +449,12 @@ async def range_worker(c,first,last):
             if c.bot_data.get("index_stop"):
                 break
             try:
-                forwarded=await c.bot.forward_message(chat_id=ADMIN,from_chat_id=int(INDEX_CHANNEL),message_id=mid,disable_notification=True)
+                forwarded=await c.bot.forward_message(chat_id=int(storage),from_chat_id=int(INDEX_CHANNEL),message_id=mid,disable_notification=True)
             except RetryAfter as exc:
                 await asyncio.sleep(float(exc.retry_after)+1)
                 break
             except Forbidden:
+                await send_log(c,f"Index stopped at {mid}: channel access denied. Check source and storage permissions.")
                 sql("UPDATE index_checkpoint SET resume_enabled=FALSE WHERE id=1")
                 break
             except BadRequest as exc:
