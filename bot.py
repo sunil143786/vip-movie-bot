@@ -122,6 +122,39 @@ async def listing(m,c,mode="all",name="",page=0,edit=False,quality="all",languag
         where+=" AND (name ILIKE %s OR COALESCE(description,'') ILIKE %s)"
         args.extend(["%"+language+"%"]*2)
     total=sql("SELECT COUNT(*) FROM catalogue WHERE "+where,args)[0][0]
+    corrected=""
+    suggestions=[]
+    if not total and terms and len("".join(terms))>=3:
+        from difflib import SequenceMatcher
+        # Compare title prefixes, not full filenames with release metadata.
+        candidates=sql("SELECT DISTINCT name FROM catalogue WHERE (%s='all' OR access=%s) AND name IS NOT NULL ORDER BY name LIMIT 20000",(mode,mode))
+        query=" ".join(terms)
+        scores={}
+        for (candidate,) in candidates:
+            words=re.findall(r"\w+",candidate.casefold())
+            for start in range(min(3,len(words))):
+                for length in range(max(1,len(terms)-1),len(terms)+2):
+                    phrase=" ".join(words[start:start+length])
+                    if not phrase:
+                        continue
+                    score=SequenceMatcher(None,query,phrase,autojunk=False).ratio()
+                    score=max(score,SequenceMatcher(None,query.replace(" ",""),phrase.replace(" ",""),autojunk=False).ratio())
+                    if score>=0.65:
+                        scores[phrase]=max(score,scores.get(phrase,0))
+        ranked=sorted(scores,key=lambda p:(-scores[p],p))
+        suggestions=ranked[:3]
+        if ranked and scores[ranked[0]]>=0.75 and (len(ranked)==1 or scores[ranked[0]]-scores[ranked[1]]>=0.06):
+            corrected=ranked[0]
+            fixed_where="(%s='all' OR access=%s)"
+            fixed_args=[mode,mode]
+            for value in corrected.split()+[v for v in (quality,language) if v!="all"]:
+                fixed_where+=" AND (name ILIKE %s OR COALESCE(description,'') ILIKE %s)"
+                fixed_args.extend(["%"+value+"%"]*2)
+            fixed_total=sql("SELECT COUNT(*) FROM catalogue WHERE "+fixed_where,fixed_args)[0][0]
+            if fixed_total:
+                where,args,total=fixed_where,fixed_args,fixed_total
+            else:
+                corrected=""
     pages=max(1,(total+7)//8)
     page=max(0,min(page,pages-1))
     rows=sql("SELECT id,name,access FROM catalogue WHERE "+where+" ORDER BY id DESC LIMIT 8 OFFSET %s",args+[page*8])
@@ -142,17 +175,14 @@ async def listing(m,c,mode="all",name="",page=0,edit=False,quality="all",languag
         keys.append(nav)
     keys.append([InlineKeyboardButton("🔎 New Search",callback_data="search"),InlineKeyboardButton("🏠 Home",callback_data="home")])
     text=f"✦ VJ • SMART FILTER\n\n🔎 Search: {name[:150] or mode.title()}\n📂 Files found: {total}\n📄 Page: {page+1}/{pages}\n\n"+("Select a file below." if rows else "No matching files. Try fewer words or check spelling.")
-    if not rows and terms and quality=="all" and language=="all":
-        from difflib import get_close_matches
-        candidates=sql("SELECT DISTINCT name FROM catalogue WHERE (%s='all' OR access=%s) LIMIT 1500",(mode,mode))
-        lookup={n.casefold():n for (n,) in candidates}
-        matches=get_close_matches(name.casefold(),list(lookup),n=3,cutoff=0.45)
-        if matches:
-            text+="\n\nDid you mean?"
-            for match in matches:
-                suggestion=secrets.token_hex(6)
-                states[suggestion]=(mode,lookup[match],"all","all")
-                keys.append([InlineKeyboardButton(lookup[match][:90],callback_data=f"pg:{suggestion}:0")])
+    if corrected:
+        text+="\n\n✨ Smart correction: "+corrected[:150]
+    elif not rows and suggestions:
+        text+="\n\nDid you mean?"
+        for suggestion in suggestions:
+            sid=secrets.token_hex(6)
+            states[sid]=(mode,suggestion,quality,language)
+            keys.append([InlineKeyboardButton(suggestion[:90],callback_data=f"pg:{sid}:0")])
     if edit:
         await m.edit_text(text,reply_markup=InlineKeyboardMarkup(keys))
     else:
