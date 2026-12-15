@@ -7,7 +7,7 @@ from urllib.parse import urlparse
 import logging
 import psycopg
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
-from telegram.ext import ChatJoinRequestHandler, ChatMemberHandler, Application, CommandHandler, CallbackQueryHandler, MessageHandler, filters
+from telegram.ext import ApplicationHandlerStop, ChatJoinRequestHandler, ChatMemberHandler, Application, CommandHandler, CallbackQueryHandler, MessageHandler, filters
 
 logging.basicConfig(level=logging.INFO)
 logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -31,6 +31,12 @@ def sql(query, args=()):
             return cur.fetchall() if cur.description else []
 
 def setup():
+    sql("CREATE TABLE IF NOT EXISTS bot_preferences (id INTEGER PRIMARY KEY, maintenance BOOLEAN NOT NULL DEFAULT FALSE, welcome TEXT NOT NULL)")
+    sql("INSERT INTO bot_preferences VALUES (1,FALSE,%s) ON CONFLICT DO NOTHING",("✦ VJ • SMART FILTER\n\nSend a movie name to search the catalogue.",))
+    sql("CREATE TABLE IF NOT EXISTS banned_users (uid BIGINT PRIMARY KEY)")
+    sql("CREATE TABLE IF NOT EXISTS movie_requests (id BIGSERIAL PRIMARY KEY, uid BIGINT NOT NULL, title TEXT NOT NULL, created BIGINT NOT NULL)")
+    sql("CREATE TABLE IF NOT EXISTS movie_popularity (movie_id BIGINT, uid BIGINT, day BIGINT, PRIMARY KEY(movie_id,uid,day))")
+    sql("CREATE INDEX IF NOT EXISTS movie_popularity_day ON movie_popularity(day)")
     sql("CREATE TABLE IF NOT EXISTS payment_requests (id BIGSERIAL PRIMARY KEY, uid BIGINT NOT NULL, plan TEXT NOT NULL, price INTEGER NOT NULL, days INTEGER NOT NULL, utr TEXT UNIQUE NOT NULL, status TEXT NOT NULL DEFAULT 'pending')")
     sql("CREATE TABLE IF NOT EXISTS delete_settings (id INTEGER PRIMARY KEY, enabled BOOLEAN NOT NULL, minutes INTEGER NOT NULL)")
     sql("INSERT INTO delete_settings VALUES (1,TRUE,10) ON CONFLICT DO NOTHING")
@@ -62,7 +68,7 @@ def active(uid):
     return bool(sql("SELECT id FROM members WHERE id=%s AND expiry>%s",(uid,int(time.time()))))
 
 def home():
-    return InlineKeyboardMarkup([[InlineKeyboardButton("🎬 Latest Movies",callback_data="all")],[InlineKeyboardButton("Free Movies",callback_data="free"),InlineKeyboardButton("VIP Movies",callback_data="vip")],[InlineKeyboardButton("Search",callback_data="search"),InlineKeyboardButton("Membership",callback_data="plans")],[InlineKeyboardButton("Profile",callback_data="profile")]])
+    return InlineKeyboardMarkup([[InlineKeyboardButton("🆕 Recently Added",callback_data="all"),InlineKeyboardButton("🔥 Trending",callback_data="trending")],[InlineKeyboardButton("Free Movies",callback_data="free"),InlineKeyboardButton("VIP Movies",callback_data="vip")],[InlineKeyboardButton("Search",callback_data="search"),InlineKeyboardButton("Membership",callback_data="plans")],[InlineKeyboardButton("Profile",callback_data="profile"),InlineKeyboardButton("Request Movie",callback_data="requestmovie")]])
 
 def verification_settings():
     return sql("SELECT enabled,hours FROM verification_settings WHERE id=1")[0]
@@ -119,7 +125,7 @@ async def start(u,c):
             rows=sql("WITH consumed AS (DELETE FROM verification_tokens WHERE digest=%s AND uid=%s AND expiry>%s RETURNING uid) INSERT INTO verified_users(uid,expiry) SELECT uid,%s FROM consumed ON CONFLICT(uid) DO UPDATE SET expiry=EXCLUDED.expiry RETURNING uid",(digest,uid,now,now+hours*3600))
             await u.effective_message.reply_text(f"Verification successful for {hours} hours." if rows else "Invalid or expired link. Use /verify to try again.",reply_markup=home())
             return
-    await u.effective_message.reply_text("✦ VJ • SMART FILTER\n\nSend a movie name to search the catalogue.",reply_markup=home())
+    await u.effective_message.reply_text(sql("SELECT welcome FROM bot_preferences WHERE id=1")[0][0],reply_markup=home())
 
 def size_label(size):
     if size is None:
@@ -345,6 +351,14 @@ async def buttons(u,c):
         await q.message.reply_text("Choose VIP membership:",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(f"{n} • ₹{p} / {days} days",callback_data="payplan:"+n)] for n,p,days in sql("SELECT * FROM plans ORDER BY days")]))
     elif d=="profile":
         await q.message.reply_text(f"ID: {uid}\nVIP: {'Active' if active(uid) else 'Inactive'}")
+    elif d=="trending":
+        rows=sql("SELECT c.id,c.name,COUNT(*) FROM movie_popularity p JOIN catalogue c ON c.id=p.movie_id WHERE p.day>=%s GROUP BY c.id,c.name ORDER BY COUNT(*) DESC,c.id DESC LIMIT 10",(int(time.time())//86400-6,))
+        if not rows:
+            await q.message.reply_text("No trending files yet.",reply_markup=home())
+        else:
+            await q.message.reply_text("Trending files • last 7 days",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(n[:65]+f" ({count})",callback_data=f"movie:{i}")] for i,n,count in rows]+[[InlineKeyboardButton("Home",callback_data="home")]]))
+    elif d=="requestmovie":
+        await q.message.reply_text("Send /request followed by the movie title. Only licensed or authorized content can be added.")
     elif d.startswith("movie:"):
         rows=sql("SELECT name,description,file_id,kind,access FROM catalogue WHERE id=%s",(int(d.split(":")[1]),))
         if not rows:
@@ -365,6 +379,8 @@ async def buttons(u,c):
             if send:
                 enabled,minutes=sql("SELECT enabled,minutes FROM delete_settings WHERE id=1")[0]
                 sent=await send(fid,caption=f"⚠️ This message will be deleted after {minutes} minutes." if enabled else None)
+                if uid!=ADMIN:
+                    sql("INSERT INTO movie_popularity VALUES (%s,%s,%s) ON CONFLICT DO NOTHING",(int(d.split(":")[1]),uid,int(time.time())//86400))
                 if enabled:
                     sql("INSERT INTO pending_deletes VALUES (%s,%s,%s) ON CONFLICT DO NOTHING",(sent.chat_id,sent.message_id,int(time.time())+minutes*60))
 
@@ -467,6 +483,37 @@ async def admin_panel(m,edit=False):
     keys.append([InlineKeyboardButton("Refresh Stats",callback_data="adm:refresh")])
     await m.reply_text(f"⚙️ ADMIN CONTROL PANEL\nUsers: {users[0]}\nNew users (24h): {users[1]}\nActive VIP: {members}\nCatalogue: {files}\nUse /commands for advanced controls.",reply_markup=InlineKeyboardMarkup(keys))
 
+async def access_guard(u,c):
+    if not u.effective_user or u.effective_user.id==ADMIN or not u.effective_chat or u.effective_chat.type!="private":
+        return
+    if not (u.message or u.callback_query):
+        return
+    banned=sql("SELECT uid FROM banned_users WHERE uid=%s",(u.effective_user.id,))
+    maintenance=sql("SELECT maintenance FROM bot_preferences WHERE id=1")[0][0]
+    if banned or maintenance:
+        msg="Access restricted. Contact admin." if banned else "Bot is under maintenance. Please try later."
+        if u.callback_query:
+            await u.callback_query.answer(msg,show_alert=True)
+        else:
+            await u.effective_message.reply_text(msg)
+        raise ApplicationHandlerStop
+
+async def request_movie(u,c):
+    if u.effective_chat.type!="private":
+        return
+    title=" ".join(c.args).strip()
+    if not title or len(title)>200:
+        await u.effective_message.reply_text("Use /request Movie Name (max 200 characters).")
+        return
+    uid=u.effective_user.id
+    now=int(time.time())
+    if sql("SELECT id FROM movie_requests WHERE uid=%s AND created>%s LIMIT 1",(uid,now-300)):
+        await u.effective_message.reply_text("Please wait 5 minutes before another request.")
+        return
+    rid=sql("INSERT INTO movie_requests(uid,title,created) VALUES (%s,%s,%s) RETURNING id",(uid,title,now))[0][0]
+    await send_log(c,f"#MovieRequest {rid}\nTitle: {title}")
+    await u.effective_message.reply_text(f"Request #{rid} saved.")
+
 async def admin(u,c):
     if not u.effective_user or u.effective_user.id!=ADMIN:
         return
@@ -474,6 +521,30 @@ async def admin(u,c):
     cmd=m.text.split()[0].split("@")[0].lower()
     a=c.args
     try:
+        if cmd in ("/ban","/unban","/maintenanceon","/maintenanceoff","/setwelcome","/requests"):
+            if m.chat.type!="private":
+                return
+            if cmd in ("/ban","/unban"):
+                target=int(a[0])
+                if target==ADMIN:
+                    raise ValueError()
+                if cmd=="/ban":
+                    sql("INSERT INTO banned_users VALUES (%s) ON CONFLICT DO NOTHING",(target,))
+                else:
+                    sql("DELETE FROM banned_users WHERE uid=%s",(target,))
+            elif cmd in ("/maintenanceon","/maintenanceoff"):
+                sql("UPDATE bot_preferences SET maintenance=%s WHERE id=1",(cmd=="/maintenanceon",))
+            elif cmd=="/setwelcome":
+                welcome=" ".join(a).strip()
+                if not welcome or len(welcome)>2000:
+                    raise ValueError()
+                sql("UPDATE bot_preferences SET welcome=%s WHERE id=1",(welcome,))
+            else:
+                rows=sql("SELECT id,title FROM movie_requests ORDER BY id DESC LIMIT 15")
+                await m.reply_text("\n".join(f"{i}: {title}" for i,title in rows) or "No requests.")
+                return
+            await m.reply_text("Updated.")
+            return
         if cmd in ("/deleteon","/deleteoff","/setdelete"):
             if cmd=="/setdelete":
                 minutes=int(a[0])
@@ -709,7 +780,7 @@ async def delete_worker(app):
 
 async def backup_data(bot):
     import io,json,gzip
-    tables=("users","members","plans","catalogue","payment_requests","fsub_channels","fsub_settings","delete_settings","pending_deletes","verification_settings","index_checkpoint","vip_reminders")
+    tables=("users","members","plans","catalogue","payment_requests","fsub_channels","fsub_settings","delete_settings","pending_deletes","verification_settings","index_checkpoint","vip_reminders","bot_preferences","banned_users","movie_requests","movie_popularity")
     with psycopg.connect(os.environ["DATABASE_URL"],sslmode="require") as db:
         with db.cursor() as cur:
             cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
@@ -789,6 +860,9 @@ async def startup(app):
 def main():
     setup()
     app=Application.builder().token(os.environ["BOT_TOKEN"]).post_init(startup).post_stop(shutdown_delete).build()
+    app.add_handler(MessageHandler(filters.ChatType.PRIVATE,access_guard),group=-1)
+    app.add_handler(CallbackQueryHandler(access_guard),group=-1)
+    app.add_handler(CommandHandler("request",request_movie))
     app.add_handler(CommandHandler("utr",submit_utr))
     app.add_handler(CommandHandler("backup",backup_command))
     app.add_handler(CommandHandler("start",start))
@@ -796,7 +870,7 @@ def main():
     app.add_handler(CommandHandler("myid",myid))
     app.add_handler(CommandHandler("search",search))
     app.add_handler(CommandHandler("movies",search))
-    app.add_handler(CommandHandler(["admin","commands","addmovie","deletemovie","addvip","removevip","setprice","members","users","broadcast","verifyon","verifyoff","setverify","indexstatus","logtest","index","indexstop","indexresume","fsubadd","fsubremove","fsubon","fsuboff","fsublist","deleteon","deleteoff","setdelete"],admin))
+    app.add_handler(CommandHandler(["ban","unban","maintenanceon","maintenanceoff","setwelcome","requests","admin","commands","addmovie","deletemovie","addvip","removevip","setprice","members","users","broadcast","verifyon","verifyoff","setverify","indexstatus","logtest","index","indexstop","indexresume","fsubadd","fsubremove","fsubon","fsuboff","fsublist","deleteon","deleteoff","setdelete"],admin))
     app.add_handler(ChatJoinRequestHandler(join_request))
     app.add_handler(ChatMemberHandler(membership_changed,ChatMemberHandler.CHAT_MEMBER))
     app.add_handler(CallbackQueryHandler(buttons))
