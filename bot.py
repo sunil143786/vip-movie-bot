@@ -814,7 +814,10 @@ async def admin(u,c):
             return
         if cmd=="/indexstatus":
             count=sql("SELECT COUNT(*) FROM catalogue WHERE unique_file_id IS NOT NULL")[0][0]
-            await m.reply_text(f"Index channel configured: {bool(INDEX_CHANNEL)}\nIndexed files: {count}\nDefault access: {INDEX_ACCESS}")
+            checkpoint=sql("SELECT next_id,last_id,paused,resume_enabled FROM index_checkpoint WHERE id=1")
+            state=("none" if not checkpoint else f"{checkpoint[0][0]} / {checkpoint[0][1]} (paused={checkpoint[0][2]}, auto_resume={checkpoint[0][3]})")
+            configured=bool(os.getenv("API_ID") and os.getenv("API_HASH"))
+            await m.reply_text(f"Index channel configured: {bool(INDEX_CHANNEL)}\nMTProto credentials configured: {configured}\nIndexed files: {count}\nCheckpoint: {state}\nRunning: {bool(c.bot_data.get('index_running'))}\nDefault access: {INDEX_ACCESS}")
             return
         if cmd=="/verifyon":
             if not os.getenv("SOFTURL_API","").strip():
@@ -839,7 +842,7 @@ async def admin(u,c):
                 await admin_panel(m)
             return
         if cmd=="/commands":
-            await m.reply_text("/addmovie Name | Description | free\nUpload owned/licensed media with caption Name | Description | vip\n/deletemovie ID\n/addvip USER_ID month\n/removevip USER_ID\n/setprice week 9\n/members\n/users\n/broadcast Message\n/verifyon\n/verifyoff\n/setverify 12\n/indexstatus\n/logtest\n/index START_ID END_ID\n/indexstop\n/fsubadd CHANNEL_ID JOIN_LINK\n/fsubremove CHANNEL_ID\n/fsubon\n/fsuboff\n/fsublist\n/deleteon\n/deleteoff\n/setdelete MINUTES")
+            await m.reply_text("/addmovie Name | Description | free\nUpload owned/licensed media with caption Name | Description | vip\n/deletemovie ID\n/addvip USER_ID month\n/removevip USER_ID\n/setprice week 9\n/members\n/users\n/broadcast Message\n/verifyon\n/verifyoff\n/setverify 12\n/indexstatus\n/logtest\n/index START_ID END_ID\n/indexpause\n/indexresume\n/setskip 0\n/indexstop\n/fsubadd CHANNEL_ID JOIN_LINK\n/fsubremove CHANNEL_ID\n/fsubon\n/fsuboff\n/fsublist\n/deleteon\n/deleteoff\n/setdelete MINUTES")
             return
         if cmd=="/addmovie":
             n,d,v=map(str.strip," ".join(a).split("|",2))
