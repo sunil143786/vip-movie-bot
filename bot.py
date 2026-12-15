@@ -31,6 +31,7 @@ def sql(query, args=()):
             return cur.fetchall() if cur.description else []
 
 def setup():
+    sql("CREATE TABLE IF NOT EXISTS payment_requests (id BIGSERIAL PRIMARY KEY, uid BIGINT NOT NULL, plan TEXT NOT NULL, price INTEGER NOT NULL, days INTEGER NOT NULL, utr TEXT UNIQUE NOT NULL, status TEXT NOT NULL DEFAULT 'pending')")
     sql("CREATE TABLE IF NOT EXISTS delete_settings (id INTEGER PRIMARY KEY, enabled BOOLEAN NOT NULL, minutes INTEGER NOT NULL)")
     sql("INSERT INTO delete_settings VALUES (1,TRUE,10) ON CONFLICT DO NOTHING")
     sql("CREATE TABLE IF NOT EXISTS pending_deletes (chat BIGINT, message BIGINT, due BIGINT, PRIMARY KEY(chat,message))")
@@ -306,8 +307,39 @@ async def buttons(u,c):
         await start(u,c)
     elif d=="search":
         await q.message.reply_text("Send movie name or /search Name")
+    elif d.startswith("payreview:"):
+        if uid!=ADMIN or str(q.message.chat_id)!=LOG_CHANNEL:
+            return
+        _,action,rid=d.split(":")
+        if action=="yes":
+            now=int(time.time())
+            rows=sql("WITH approved AS (UPDATE payment_requests SET status='approved' WHERE id=%s AND status='pending' RETURNING uid,days), grant_vip AS (INSERT INTO members(id,expiry) SELECT uid,%s+days*86400::bigint FROM approved ON CONFLICT(id) DO UPDATE SET expiry=GREATEST(members.expiry,%s)+(EXCLUDED.expiry-%s) RETURNING id) SELECT id FROM grant_vip",(int(rid),now,now,now))
+        else:
+            rows=sql("UPDATE payment_requests SET status='rejected' WHERE id=%s AND status='pending' RETURNING uid",(int(rid),))
+        if not rows:
+            await q.message.reply_text("Already processed.")
+            return
+        await q.edit_message_reply_markup(reply_markup=None)
+        await q.message.reply_text("Payment "+("approved" if action=="yes" else "rejected"))
+        try:
+            await c.bot.send_message(rows[0][0],"VIP activated!" if action=="yes" else "Payment rejected. Contact admin if paid.")
+        except Exception:
+            logging.warning("Payment notification failed")
+    elif d.startswith("payplan:"):
+        if q.message.chat.type!="private":
+            return
+        qr=os.getenv("BHARATPE_QR_FILE_ID","").strip()
+        if not qr or not LOG_CHANNEL:
+            await q.message.reply_text("Payment setup pending. Contact admin.")
+            return
+        plan=d.split(":")[1]
+        rows=sql("SELECT price,days FROM plans WHERE name=%s",(plan,))
+        if not rows:
+            return
+        price,days=rows[0]
+        await q.message.reply_photo(qr,caption=f"Pay ₹{price} for {days} days. After payment send /utr {plan} YOUR_12_DIGIT_UTR. Admin verifies before activation.")
     elif d=="plans":
-        await q.message.reply_text("Membership plans (manual activation; no online payment):\n"+"\n".join(f"{n}: ₹{p} / {days} days" for n,p,days in sql("SELECT * FROM plans ORDER BY days")))
+        await q.message.reply_text("Choose VIP membership:",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(f"{n} • ₹{p} / {days} days",callback_data="payplan:"+n)] for n,p,days in sql("SELECT * FROM plans ORDER BY days")]))
     elif d=="profile":
         await q.message.reply_text(f"ID: {uid}\nVIP: {'Active' if active(uid) else 'Inactive'}")
     elif d.startswith("movie:"):
@@ -335,6 +367,37 @@ async def buttons(u,c):
 
 async def search(u,c):
     await listing(u.effective_message,c,name=" ".join(c.args) if c.args else "")
+
+async def submit_utr(u,c):
+    m=u.effective_message
+    if m.chat.type!="private":
+        return
+    if not LOG_CHANNEL or not os.getenv("BHARATPE_QR_FILE_ID","").strip():
+        await m.reply_text("Payment setup pending.")
+        return
+    if len(c.args)!=2 or len(c.args[1])!=12 or not c.args[1].isascii() or not c.args[1].isdigit():
+        await m.reply_text("Use /utr month 123456789012 with your actual plan and UTR.")
+        return
+    plan,utr=c.args
+    rows=sql("SELECT price,days FROM plans WHERE name=%s",(plan,))
+    if not rows:
+        await m.reply_text("Invalid plan.")
+        return
+    price,days=rows[0]
+    uid=u.effective_user.id
+    saved=sql("INSERT INTO payment_requests(uid,plan,price,days,utr) VALUES (%s,%s,%s,%s,%s) ON CONFLICT(utr) DO NOTHING RETURNING id",(uid,plan,price,days,utr))
+    if not saved:
+        saved=sql("SELECT id FROM payment_requests WHERE utr=%s AND uid=%s AND plan=%s AND status='pending'",(utr,uid,plan))
+        if not saved:
+            await m.reply_text("UTR already submitted. Contact admin.")
+            return
+    rid=saved[0][0]
+    try:
+        await c.bot.send_message(int(LOG_CHANNEL),f"#PaymentRequest\nUser: {uid}\nPlan: {plan}\nAmount: ₹{price}\nUTR: {utr}\nVerify actual received payment in BharatPe before approving.",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Accept",callback_data=f"payreview:yes:{rid}"),InlineKeyboardButton("Reject",callback_data=f"payreview:no:{rid}")]]))
+    except Exception:
+        await m.reply_text("Request saved but log delivery failed. Retry the same command.")
+        return
+    await m.reply_text("UTR submitted. Awaiting admin verification.")
 
 async def text_search(u,c):
     await listing(u.effective_message,c,name=u.effective_message.text)
@@ -585,6 +648,9 @@ async def upload(u,c):
     if u.effective_user.id!=ADMIN:
         return
     m=u.effective_message
+    if m.photo and (m.caption or "").strip()=="/paymentqr":
+        await m.reply_text("Set BHARATPE_QR_FILE_ID in Koyeb to:\n"+m.photo[-1].file_id)
+        return
     origin=m.forward_origin
     if INDEX_CHANNEL and origin and getattr(origin,"chat",None) and str(origin.chat.id)==INDEX_CHANNEL:
         if LOG_CHANNEL and getattr(origin,"message_id",None):
@@ -650,6 +716,7 @@ async def startup(app):
 def main():
     setup()
     app=Application.builder().token(os.environ["BOT_TOKEN"]).post_init(startup).post_stop(shutdown_delete).build()
+    app.add_handler(CommandHandler("utr",submit_utr))
     app.add_handler(CommandHandler("start",start))
     app.add_handler(CommandHandler("verify",verification_link))
     app.add_handler(CommandHandler("myid",myid))
