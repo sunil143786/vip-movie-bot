@@ -670,12 +670,19 @@ async def upload(u,c):
         if not n or a not in ("free","vip"):
             raise ValueError()
     except ValueError:
-        await m.reply_text("Caption: Name | Description | free (or vip). Upload only media you have rights to distribute.")
-        return
+        if m.photo:
+            await m.reply_text("Photo received. For payment QR, send with /paymentqr caption.")
+            return
+        media=m.video or m.document
+        if not media:
+            return
+        d=(m.caption or "").strip()
+        n=media.file_name or (d.splitlines()[0] if d else "Video "+media.file_unique_id)
+        a="vip"
     kind,fid=("video",m.video.file_id) if m.video else ("document",m.document.file_id) if m.document else ("photo",m.photo[-1].file_id)
     media=m.video or m.document or m.photo[-1]
-    i=sql("INSERT INTO catalogue(name,description,file_id,kind,access,file_size) VALUES (%s,%s,%s,%s,%s,%s) RETURNING id",(n,d,fid,kind,a,media.file_size))[0][0]
-    await m.reply_text(f"Uploaded: {i}")
+    rows=sql("INSERT INTO catalogue(name,description,file_id,kind,access,file_size,unique_file_id) VALUES (%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(unique_file_id) DO NOTHING RETURNING id",(n,d,fid,kind,a,media.file_size,media.file_unique_id))
+    await m.reply_text(f"Uploaded: {rows[0][0]} | {n} | {a.upper()}" if rows else "Already indexed.")
 
 async def delete_worker(app):
     import asyncio
