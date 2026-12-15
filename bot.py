@@ -243,15 +243,9 @@ async def listing(m,c,mode="all",name="",page=0,edit=False,quality="all",languag
         states.pop(next(iter(states)))
     from html import escape
     keys=[]
-    keys.append([InlineKeyboardButton(("✓ " if quality==v else "")+v.upper(),callback_data=f"ql:{key}:{v}") for v in ("all","480p","720p","1080p","4k")])
-    keys.append([InlineKeyboardButton(("✓ " if language==v else "")+v.title(),callback_data=f"lg:{key}:{v}") for v in ("all","hindi","english","dual")])
-    nav=[]
-    if page>0:
-        nav.append(InlineKeyboardButton("« Previous",callback_data=f"pg:{key}:{page-1}"))
-    if page+1<pages:
-        nav.append(InlineKeyboardButton("Next »",callback_data=f"pg:{key}:{page+1}"))
-    if nav:
-        keys.append(nav)
+    keys.append([InlineKeyboardButton("📚 Languages",callback_data=f"fm:{key}:lg"),InlineKeyboardButton("🎬 Qualities",callback_data=f"fm:{key}:ql")])
+    nav=[InlineKeyboardButton("« PREV",callback_data=f"pg:{key}:{page-1}" if page>0 else "noop"),InlineKeyboardButton(f"{page+1}/{pages}",callback_data="noop"),InlineKeyboardButton("NEXT »",callback_data=f"pg:{key}:{page+1}" if page+1<pages else "noop")]
+    keys.append(nav)
     keys.append([InlineKeyboardButton("🔎 New Search",callback_data="search"),InlineKeyboardButton("🏠 Home",callback_data="home")])
     text=f"✦ VJ • SMART FILTER\n\n🔎 Search: {name[:150] or mode.title()}\n📂 Files found: {total}\n📄 Page: {page+1}/{pages}\n\n"+("Select a file below." if rows else "No matching files. Try fewer words or check spelling.")
     text=escape(text)
@@ -383,6 +377,19 @@ async def buttons(u,c):
         await q.message.reply_text("Index approved. MTProto history scan started.")
     elif d in ("all","free","vip"):
         await listing(q.message,c,d)
+    elif d=="noop":
+        return
+    elif d.startswith("fm:"):
+        _,key,kind=d.split(":")
+        state=c.user_data.get("search_pages",{}).get(key)
+        if not state or kind not in ("lg","ql"):
+            await q.message.reply_text("Search expired. Please search again.")
+            return
+        values=("all","hindi","english","dual") if kind=="lg" else ("all","480p","720p","1080p","4k")
+        selected=state[3] if kind=="lg" else state[2]
+        keys=[[InlineKeyboardButton(("✓ " if selected==v else "")+v.title(),callback_data=f"{kind}:{key}:{v}") for v in values[i:i+2]] for i in range(0,len(values),2)]
+        keys.append([InlineKeyboardButton("« Back",callback_data=f"pg:{key}:0")])
+        await q.edit_message_reply_markup(reply_markup=InlineKeyboardMarkup(keys))
     elif d.startswith("pg:"):
         _,key,page=d.split(":")
         state=c.user_data.get("search_pages",{}).get(key)
