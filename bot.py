@@ -39,6 +39,8 @@ def setup():
     sql("CREATE TABLE IF NOT EXISTS fsub_settings (id INTEGER PRIMARY KEY, enabled BOOLEAN NOT NULL)")
     sql("INSERT INTO fsub_settings VALUES (1,FALSE) ON CONFLICT DO NOTHING")
     sql("CREATE TABLE IF NOT EXISTS users (id BIGINT PRIMARY KEY)")
+    sql("ALTER TABLE users ADD COLUMN IF NOT EXISTS joined_at BIGINT")
+    sql("CREATE TABLE IF NOT EXISTS index_checkpoint (id INTEGER PRIMARY KEY, channel TEXT, next_id BIGINT, last_id BIGINT)")
     sql("CREATE TABLE IF NOT EXISTS members (id BIGINT PRIMARY KEY, expiry BIGINT)")
     sql("CREATE TABLE IF NOT EXISTS plans (name TEXT PRIMARY KEY, price INTEGER, days INTEGER)")
     sql("CREATE TABLE IF NOT EXISTS catalogue (id BIGSERIAL PRIMARY KEY, name TEXT, description TEXT, file_id TEXT, kind TEXT, access TEXT)")
@@ -99,7 +101,7 @@ async def verification_link(u,c):
     await m.reply_text(f"Open the shortlink and return to this bot to unlock access for {hours} hours. External site may show ads; never enter passwords or install apps.",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Verify Now",url=link)]]))
 
 async def start(u,c):
-    new=sql("INSERT INTO users VALUES (%s) ON CONFLICT DO NOTHING RETURNING id",(u.effective_user.id,))
+    new=sql("INSERT INTO users(id,joined_at) VALUES (%s,%s) ON CONFLICT DO NOTHING RETURNING id",(u.effective_user.id,int(time.time())))
     if new:
         await send_log(c,f"#NewUser\nBot: @{c.bot.username}\nNew registration")
     if u.message and c.args and c.args[0].startswith("verify_"):
@@ -241,7 +243,22 @@ async def buttons(u,c):
     await q.answer()
     uid=u.effective_user.id
     d=q.data
-    if d.startswith(("ixyes:","ixno:")):
+    if d.startswith("adm:"):
+        if uid!=ADMIN or q.message.chat.type!="private":
+            return
+        action=d[4:]
+        toggles={"fsub":("fsub_settings",),"verify":("verification_settings",),"delete":("delete_settings",)}
+        if action in toggles:
+            table=toggles[action][0]
+            if action=="fsub" and not sql("SELECT id FROM fsub_channels LIMIT 1"):
+                await q.message.reply_text("Add channels using /fsubadd first.")
+                return
+            if action=="verify" and not os.getenv("SOFTURL_API","").strip():
+                await q.message.reply_text("Configure SOFTURL_API first.")
+                return
+            sql("UPDATE "+table+" SET enabled=NOT enabled WHERE id=1")
+        await admin_panel(q.message,edit=False)
+    elif d.startswith(("ixyes:","ixno:")):
         if uid!=ADMIN or str(q.message.chat_id)!=LOG_CHANNEL:
             return
         action,end=d.split(":")
@@ -330,6 +347,7 @@ async def range_worker(c,first,last):
     from telegram.error import RetryAfter, BadRequest, Forbidden
     added=skipped=0
     next_id=first
+    sql("INSERT INTO index_checkpoint VALUES (1,%s,%s,%s) ON CONFLICT(id) DO UPDATE SET channel=EXCLUDED.channel,next_id=EXCLUDED.next_id,last_id=EXCLUDED.last_id",(INDEX_CHANNEL,first,last))
     try:
         for mid in range(first,last+1):
             next_id=mid
@@ -347,6 +365,7 @@ async def range_worker(c,first,last):
                     break
                 skipped+=1
                 next_id=mid+1
+                sql("UPDATE index_checkpoint SET next_id=%s WHERE id=1",(next_id,))
                 await asyncio.sleep(1.1)
                 continue
             try:
@@ -354,6 +373,7 @@ async def range_worker(c,first,last):
                 added+=bool(rows)
                 skipped+=not bool(rows)
                 next_id=mid+1
+                sql("UPDATE index_checkpoint SET next_id=%s WHERE id=1",(next_id,))
             finally:
                 try:
                     await forwarded.delete()
@@ -367,6 +387,17 @@ async def range_worker(c,first,last):
         summary=f"Index ended. Added: {added}; skipped: {skipped}; next ID: {next_id}; end ID: {last}"
         await c.bot.send_message(ADMIN,summary)
         await send_log(c,summary)
+
+async def admin_panel(m,edit=False):
+    users=sql("SELECT COUNT(*),COUNT(*) FILTER (WHERE joined_at>%s) FROM users",(int(time.time())-86400,))[0]
+    members=sql("SELECT COUNT(*) FROM members WHERE expiry>%s",(int(time.time()),))[0][0]
+    files=sql("SELECT COUNT(*) FROM catalogue")[0][0]
+    keys=[]
+    for label,action,table in (("Force Subscribe","fsub","fsub_settings"),("Verification","verify","verification_settings"),("Auto Delete","delete","delete_settings")):
+        enabled=sql("SELECT enabled FROM "+table+" WHERE id=1")[0][0]
+        keys.append([InlineKeyboardButton(label+": "+("ON" if enabled else "OFF"),callback_data="adm:"+action)])
+    keys.append([InlineKeyboardButton("Refresh Stats",callback_data="adm:refresh")])
+    await m.reply_text(f"⚙️ ADMIN CONTROL PANEL\nUsers: {users[0]}\nNew users (24h): {users[1]}\nActive VIP: {members}\nCatalogue: {files}\nUse /commands for advanced controls.",reply_markup=InlineKeyboardMarkup(keys))
 
 async def admin(u,c):
     if not u.effective_user or u.effective_user.id!=ADMIN:
@@ -419,6 +450,18 @@ async def admin(u,c):
             enabled=sql("SELECT enabled FROM fsub_settings WHERE id=1")[0][0]
             await m.reply_text(f"Force subscribe: {enabled}\n"+ "\n".join(str(i) for i,link in sql("SELECT id,link FROM fsub_channels")))
             return
+        if cmd=="/indexresume":
+            if m.chat.type!="private" or c.bot_data.get("index_running"):
+                return
+            rows=sql("SELECT next_id,last_id FROM index_checkpoint WHERE id=1 AND channel=%s AND next_id<=last_id",(INDEX_CHANNEL,))
+            if not rows:
+                await m.reply_text("No unfinished index.")
+                return
+            c.bot_data["index_running"]=True
+            c.bot_data["index_stop"]=False
+            c.application.create_task(range_worker(c,*rows[0]))
+            await m.reply_text("Index resumed.")
+            return
         if cmd=="/index":
             if m.chat.type!="private" or not INDEX_CHANNEL:
                 await m.reply_text("Configure index channel and use private chat.")
@@ -465,6 +508,10 @@ async def admin(u,c):
             await m.reply_text(f"New verifications last {hours} hours.")
             return
         if cmd=="/admin":
+            if m.chat.type=="private":
+                await admin_panel(m)
+            return
+        if cmd=="/commands":
             await m.reply_text("/addmovie Name | Description | free\nUpload owned/licensed media with caption Name | Description | vip\n/deletemovie ID\n/addvip USER_ID month\n/removevip USER_ID\n/setprice week 9\n/members\n/users\n/broadcast Message\n/verifyon\n/verifyoff\n/setverify 12\n/indexstatus\n/logtest\n/index START_ID END_ID\n/indexstop\n/fsubadd CHANNEL_ID JOIN_LINK\n/fsubremove CHANNEL_ID\n/fsubon\n/fsuboff\n/fsublist\n/deleteon\n/deleteoff\n/setdelete MINUTES")
             return
         if cmd=="/addmovie":
@@ -608,7 +655,7 @@ def main():
     app.add_handler(CommandHandler("myid",myid))
     app.add_handler(CommandHandler("search",search))
     app.add_handler(CommandHandler("movies",search))
-    app.add_handler(CommandHandler(["admin","addmovie","deletemovie","addvip","removevip","setprice","members","users","broadcast","verifyon","verifyoff","setverify","indexstatus","logtest","index","indexstop","fsubadd","fsubremove","fsubon","fsuboff","fsublist","deleteon","deleteoff","setdelete"],admin))
+    app.add_handler(CommandHandler(["admin","commands","addmovie","deletemovie","addvip","removevip","setprice","members","users","broadcast","verifyon","verifyoff","setverify","indexstatus","logtest","index","indexstop","indexresume","fsubadd","fsubremove","fsubon","fsuboff","fsublist","deleteon","deleteoff","setdelete"],admin))
     app.add_handler(ChatJoinRequestHandler(join_request))
     app.add_handler(ChatMemberHandler(membership_changed,ChatMemberHandler.CHAT_MEMBER))
     app.add_handler(CallbackQueryHandler(buttons))
