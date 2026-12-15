@@ -239,7 +239,12 @@ async def listing(m,c,mode="all",name="",page=0,edit=False,quality="all",languag
     if edit:
         await m.edit_text(text,parse_mode="HTML",disable_web_page_preview=True,reply_markup=InlineKeyboardMarkup(keys))
     else:
-        await m.reply_text(text,parse_mode="HTML",disable_web_page_preview=True,reply_markup=InlineKeyboardMarkup(keys))
+        sent=await m.reply_text(text,parse_mode="HTML",disable_web_page_preview=True,reply_markup=InlineKeyboardMarkup(keys))
+        if m.chat.type=="private":
+            due=int(time.time())+600
+            sql("INSERT INTO pending_deletes VALUES (%s,%s,%s) ON CONFLICT DO NOTHING",(sent.chat_id,sent.message_id,due))
+            if m.from_user and not m.from_user.is_bot and m.text:
+                sql("INSERT INTO pending_deletes VALUES (%s,%s,%s) ON CONFLICT DO NOTHING",(m.chat_id,m.message_id,due))
 
 async def join_request(u,c):
     request=u.chat_join_request
