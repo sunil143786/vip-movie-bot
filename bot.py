@@ -6,8 +6,8 @@ import httpx
 from urllib.parse import urlparse
 import logging
 import psycopg
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
-from telegram.ext import ApplicationHandlerStop, ChatJoinRequestHandler, ChatMemberHandler, Application, CommandHandler, CallbackQueryHandler, MessageHandler, filters
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update, LabeledPrice
+from telegram.ext import PreCheckoutQueryHandler, ApplicationHandlerStop, ChatJoinRequestHandler, ChatMemberHandler, Application, CommandHandler, CallbackQueryHandler, MessageHandler, filters
 
 logging.basicConfig(level=logging.INFO)
 logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -53,7 +53,10 @@ def sql(query, args=()):
             cur.execute(query, args)
             return cur.fetchall() if cur.description else []
 
+STARS_PLANS = {'week': (10,7), 'month': (30,30), 'quarter': (80,90), 'year': (300,365)}
+
 def setup():
+    sql("CREATE TABLE IF NOT EXISTS stars_orders (payload TEXT PRIMARY KEY, uid BIGINT NOT NULL, price INTEGER NOT NULL, days INTEGER NOT NULL, charge TEXT UNIQUE)")
     sql("CREATE TABLE IF NOT EXISTS selected_payment_plan (uid BIGINT PRIMARY KEY, plan TEXT NOT NULL)")
     sql("CREATE TABLE IF NOT EXISTS bot_preferences (id INTEGER PRIMARY KEY, maintenance BOOLEAN NOT NULL DEFAULT FALSE, welcome TEXT NOT NULL)")
     sql("INSERT INTO bot_preferences VALUES (1,FALSE,%s) ON CONFLICT DO NOTHING",("✦ VJ • SMART FILTER\n\nSend a movie name to search the catalogue.",))
@@ -428,21 +431,17 @@ async def buttons(u,c):
     elif d.startswith("payplan:"):
         if q.message.chat.type!="private":
             return
-        qr=os.getenv("BHARATPE_QR_FILE_ID","").strip()
-        if not qr or not LOG_CHANNEL:
-            await q.message.reply_text("Payment setup pending. Contact admin.")
-            return
         plan=d.split(":")[1]
-        rows=sql("SELECT price,days FROM plans WHERE name=%s",(plan,))
-        if not rows:
+        if plan not in STARS_PLANS:
             return
-        price,days=rows[0]
-        sql("INSERT INTO selected_payment_plan(uid,plan) VALUES (%s,%s) ON CONFLICT(uid) DO UPDATE SET plan=EXCLUDED.plan",(uid,plan))
-        await q.message.reply_photo(qr,caption=f"💎 PREMIUM MEMBERSHIP\n\nPay ₹{price} for {days} days.\nAfter payment, send only your 12-digit UTR number. No command needed.\nPremium activates after payment verification.")
+        price,days=STARS_PLANS[plan]
+        payload=secrets.token_urlsafe(24)
+        sql("INSERT INTO stars_orders(payload,uid,price,days) VALUES (%s,%s,%s,%s)",(payload,uid,price,days))
+        await c.bot.send_invoice(chat_id=uid,title=f"VIP membership • {days} days",description=f"One-time VIP membership for {days} days. No automatic renewal.",payload=payload,provider_token="",currency="XTR",prices=[LabeledPrice("VIP membership",price)])
     elif d=="verifyhelp":
         await q.message.reply_text("1. Tap Verify Now.\n2. Follow the shortlink instructions safely.\n3. Return to this bot using the final Telegram link.\n4. Open your file again.\nNever share passwords or install unknown apps.",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Verify Now",callback_data="verify")],[InlineKeyboardButton("Go Premium",callback_data="plans")]]))
     elif d=="plans":
-        await q.message.reply_text("💎 VJ • PREMIUM CLUB\n\n✨ Access VIP catalogue\n⚡ Skip shortlink verification\n🔐 Secure manual payment review\n\nChoose your membership duration:",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(f"{n} • ₹{p} / {days} days",callback_data="payplan:"+n)] for n,p,days in sql("SELECT * FROM plans ORDER BY days")]))
+        await q.message.reply_text("💎 VJ • PREMIUM CLUB\n\n✨ VIP access\n⚡ Skip verification\n⭐ Automatic activation after Telegram Stars payment\n\nChoose your membership duration:",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(f"{days} days • ⭐ {price}",callback_data="payplan:"+n)] for n,(price,days) in STARS_PLANS.items()]))
     elif d=="profile":
         await q.message.reply_text(f"ID: {uid}\nVIP: {'Active' if active(uid) else 'Inactive'}")
     elif d=="trending":
@@ -973,7 +972,7 @@ async def delete_worker(app):
 
 async def backup_data(bot):
     import io,json,gzip
-    tables=("users","members","plans","catalogue","payment_requests","fsub_channels","fsub_settings","delete_settings","pending_deletes","verification_settings","index_checkpoint","vip_reminders","bot_preferences","banned_users","movie_requests","movie_popularity")
+    tables=("users","members","plans","catalogue","stars_orders","payment_requests","fsub_channels","fsub_settings","delete_settings","pending_deletes","verification_settings","index_checkpoint","vip_reminders","bot_preferences","banned_users","movie_requests","movie_popularity")
     with psycopg.connect(os.environ["DATABASE_URL"],sslmode="require") as db:
         with db.cursor() as cur:
             cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
@@ -1050,9 +1049,39 @@ async def startup(app):
         except Exception:
             logging.warning("Startup log failed")
 
+async def stars_checkout(u,c):
+    q=u.pre_checkout_query
+    try:
+        rows=sql("SELECT uid,price FROM stars_orders WHERE payload=%s AND charge IS NULL",(q.invoice_payload,))
+        ok=bool(rows and rows[0]==(q.from_user.id,q.total_amount) and q.currency=="XTR")
+    except Exception:
+        ok=False
+    await q.answer(ok=ok,error_message=None if ok else "Invalid or unavailable order. Please create a new invoice.")
+
+async def stars_paid(u,c):
+    p=u.effective_message.successful_payment
+    uid=u.effective_user.id
+    if p.currency!="XTR":
+        return
+    now=int(time.time())
+    rows=sql("WITH paid AS (UPDATE stars_orders SET charge=%s WHERE payload=%s AND uid=%s AND price=%s AND charge IS NULL RETURNING uid,days), grant_vip AS (INSERT INTO members(id,expiry) SELECT uid,%s+days*86400::bigint FROM paid ON CONFLICT(id) DO UPDATE SET expiry=GREATEST(members.expiry,%s)+(EXCLUDED.expiry-%s) RETURNING expiry) SELECT expiry FROM grant_vip",(p.telegram_payment_charge_id,p.invoice_payload,uid,p.total_amount,now,now,now))
+    if rows:
+        await u.effective_message.reply_text("✅ Payment successful! Your VIP membership is active.")
+        await send_log(c,f"#StarsPayment\\nUser: {uid}\\nStars: {p.total_amount}\\nVIP activated automatically")
+    else:
+        await u.effective_message.reply_text("Payment already processed or needs review. Use /paysupport if VIP is not active.")
+    raise ApplicationHandlerStop
+
+async def paysupport(u,c):
+    await u.effective_message.reply_text("For payment support, contact the bot administrator. Keep your Telegram Stars receipt.")
+    await send_log(c,f"#PaymentSupport User: {u.effective_user.id}")
+
 def main():
     setup()
     app=Application.builder().token(os.environ["BOT_TOKEN"]).post_init(startup).post_stop(shutdown_delete).build()
+    app.add_handler(PreCheckoutQueryHandler(stars_checkout),group=-2)
+    app.add_handler(MessageHandler(filters.SUCCESSFUL_PAYMENT,stars_paid),group=-2)
+    app.add_handler(CommandHandler("paysupport",paysupport),group=-2)
     app.add_handler(MessageHandler(filters.ChatType.PRIVATE,access_guard),group=-1)
     app.add_handler(CallbackQueryHandler(access_guard),group=-1)
     app.add_handler(CommandHandler("request",request_movie))
@@ -1072,7 +1101,7 @@ def main():
     app.add_handler(MessageHandler(filters.UpdateType.CHANNEL_POST & (filters.VIDEO | filters.Document.ALL),channel_index))
     app.add_handler(MessageHandler(filters.ChatType.PRIVATE & (filters.VIDEO | filters.Document.ALL | filters.PHOTO),upload))
     app.add_handler(MessageHandler(filters.ChatType.PRIVATE & filters.TEXT & ~filters.COMMAND,text_search))
-    app.run_webhook(listen="0.0.0.0",port=int(os.getenv("PORT","8000")),url_path="telegram",webhook_url=os.environ["WEBHOOK_URL"].rstrip("/")+"/telegram",secret_token=os.environ["WEBHOOK_SECRET"],bootstrap_retries=5,allowed_updates=["message","callback_query","channel_post","chat_join_request","chat_member"])
+    app.run_webhook(listen="0.0.0.0",port=int(os.getenv("PORT","8000")),url_path="telegram",webhook_url=os.environ["WEBHOOK_URL"].rstrip("/")+"/telegram",secret_token=os.environ["WEBHOOK_SECRET"],bootstrap_retries=5,allowed_updates=["message","callback_query","channel_post","chat_join_request","chat_member","pre_checkout_query"])
 
 if __name__=="__main__":
     main()
