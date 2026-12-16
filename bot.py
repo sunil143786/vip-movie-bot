@@ -7,6 +7,7 @@ from urllib.parse import urlparse
 import logging
 import psycopg
 import asyncio
+import media_stream
 from search_filters import FILTERS, PAGE_SIZE, build_where, filter_label
 from font_styles import generate_styles, MAX_FONT_TEXT, FONT_TTL
 from ai_photo import edit_photo, PRESETS as AI_PHOTO_PRESETS, MAX_PHOTO_BYTES, PHOTO_TTL, PER_USER_DAILY, TOTAL_DAILY, PhotoError
@@ -103,6 +104,10 @@ class UserUpdateProcessor(BaseUpdateProcessor):
 STARS_PLANS = {'week': (10,7), 'month': (30,30), 'quarter': (80,90), 'year': (300,365)}
 
 def setup():
+    sql("CREATE TABLE IF NOT EXISTS stream_settings (id INTEGER PRIMARY KEY, enabled BOOLEAN NOT NULL DEFAULT TRUE)")
+    sql("INSERT INTO stream_settings VALUES (1,TRUE) ON CONFLICT DO NOTHING")
+    sql("CREATE TABLE IF NOT EXISTS stream_grants (digest TEXT PRIMARY KEY, uid BIGINT NOT NULL, movie_id BIGINT NOT NULL, expiry BIGINT NOT NULL, file_digest TEXT NOT NULL)")
+    sql("CREATE INDEX IF NOT EXISTS stream_grants_expiry ON stream_grants(expiry)")
     sql("CREATE TABLE IF NOT EXISTS ai_photo_usage (day DATE PRIMARY KEY, total INTEGER NOT NULL, user_counts JSONB NOT NULL)")
     sql("CREATE TABLE IF NOT EXISTS stars_orders (payload TEXT PRIMARY KEY, uid BIGINT NOT NULL, price INTEGER NOT NULL, days INTEGER NOT NULL, charge TEXT UNIQUE)")
     sql("CREATE TABLE IF NOT EXISTS selected_payment_plan (uid BIGINT PRIMARY KEY, plan TEXT NOT NULL)")
@@ -827,18 +832,40 @@ async def buttons(u,c):
     elif d.startswith("movie:"):
         await deliver_file(u,c,int(d.split(":")[1]))
 
+async def browser_buttons(c,uid,movie_id,name,fid,kind,size,protected,delete_enabled,minutes):
+    if (protected or not getattr(c,"bot_data",{}).get("stream_server")
+            or not media_stream.configured() or not media_stream.eligible(name,kind,size)):
+        return []
+    token=secrets.token_urlsafe(32)
+    expiry=int(time.time())+min(media_stream.LINK_TTL,minutes*60 if delete_enabled else media_stream.LINK_TTL)
+    try:
+        rows=await db_query(
+            "INSERT INTO stream_grants(digest,uid,movie_id,expiry,file_digest) "
+            "SELECT %s,%s,%s,%s,%s WHERE EXISTS(SELECT 1 FROM stream_settings WHERE id=1 AND enabled) RETURNING digest",
+            (media_stream.digest(token),uid,movie_id,expiry,media_stream.digest(fid)))
+    except Exception:
+        logging.warning("Browser link creation failed")
+        return []
+    if not rows:
+        return []
+    base=os.environ["WEBHOOK_URL"].strip().rstrip("/")
+    return [[InlineKeyboardButton("▶️ Watch Online",url=base+"/watch/"+token),
+             InlineKeyboardButton("⬇️ Download",url=base+"/download/"+token)]]
+
+
 async def deliver_file(u,c,movie_id,batch_key=None):
     if u.effective_chat.type!="private":
         return
     uid=u.effective_user.id
-    rows=(await db_query("SELECT name,description,file_id,kind,access FROM catalogue WHERE id=%s",(movie_id,)))
+    rows=(await db_query("SELECT name,description,file_id,kind,access,file_size FROM catalogue WHERE id=%s",(movie_id,)))
     if not rows:
         await u.effective_message.reply_text("Movie not found")
         return False
     subscribed=await subscription_ok(u,c,movie_id,batch_key=batch_key) if batch_key else await subscription_ok(u,c,movie_id)
     if not subscribed:
         return
-    n,desc,fid,kind,access=rows[0]
+    n,desc,fid,kind,access=rows[0][:5]
+    file_size=rows[0][5] if len(rows[0])>5 else None
     is_premium=await asyncio.to_thread(active,uid)
     if not is_premium and (await asyncio.to_thread(verification_settings))[0] and not (await asyncio.to_thread(verified, uid)):
         if batch_key:
@@ -853,7 +880,12 @@ async def deliver_file(u,c,movie_id,batch_key=None):
             caption="📂 VJ • FILE DELIVERY\n\n"+(n or "Untitled")[:650]+"\n\n"+("💎 Premium Access" if is_premium else "📁 Catalogue File")
             if enabled:
                 caption+=f"\n⚠️ This message will be deleted after {minutes} minutes."
-            sent=await send(fid,caption=caption,protect_content=(await db_query("SELECT protect FROM search_preferences WHERE id=1"))[0][0],reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("💎 Premium",callback_data="plans"),InlineKeyboardButton("🏠 Home",callback_data="home")]]))
+            protected=(await db_query("SELECT protect FROM search_preferences WHERE id=1"))[0][0]
+            keys=await browser_buttons(c,uid,movie_id,n,fid,kind,file_size,protected,enabled,minutes)
+            if keys:
+                caption+="\n🔗 Private browser links expire; do not share them."
+            keys.append([InlineKeyboardButton("💎 Premium",callback_data="plans"),InlineKeyboardButton("🏠 Home",callback_data="home")])
+            sent=await send(fid,caption=caption,protect_content=protected,reply_markup=InlineKeyboardMarkup(keys))
             if uid!=ADMIN:
                 (await db_query("INSERT INTO movie_popularity VALUES (%s,%s,%s) ON CONFLICT DO NOTHING",(movie_id,uid,int(time.time())//86400)))
             if enabled:
@@ -1501,6 +1533,17 @@ async def admin(u,c):
             sql("INSERT INTO filter_groups VALUES (%s,%s) ON CONFLICT(id) DO UPDATE SET enabled=EXCLUDED.enabled",(m.chat_id,cmd=="/groupfilteron"))
             await m.reply_text("Group filter "+("enabled" if cmd=="/groupfilteron" else "disabled")+". Make bot admin for text auto-filter.")
             return
+        if cmd in ("/streamon","/streamoff","/streamstatus"):
+            if m.chat.type!="private":
+                return
+            if cmd!="/streamstatus":
+                await db_query("UPDATE stream_settings SET enabled=%s WHERE id=1",(cmd=="/streamon",))
+                if cmd=="/streamoff":
+                    await db_query("DELETE FROM stream_grants")
+            enabled,protected=(await db_query("SELECT ss.enabled,sp.protect FROM stream_settings ss JOIN search_preferences sp ON sp.id=1 WHERE ss.id=1"))[0]
+            server=bool(c.bot_data.get("stream_server")) and media_stream.configured()
+            await m.reply_text(f"Browser streaming: {'ON' if enabled else 'OFF'}\nServer configured: {'YES' if server else 'NO (API_ID, API_HASH and HTTPS WEBHOOK_URL required)'}\nFile protection: {'ON (browser links blocked)' if protected else 'OFF'}\nConcurrent transfers: {media_stream.MAX_STREAMS}\nRequest a fresh file to receive browser links.")
+            return
         if cmd in ("/pmsearchon","/pmsearchoff","/protecton","/protectoff"):
             if m.chat.type!="private":
                 return
@@ -1630,7 +1673,7 @@ async def admin(u,c):
                 await admin_panel(m)
             return
         if cmd=="/commands":
-            await m.reply_text("/addmovie Name | Description | free\nUpload owned/licensed media with caption Name | Description | vip\n/deletemovie ID\n/addvip USER_ID month\n/removevip USER_ID\n/setprice week 9\n/members\n/users\n/broadcast Message\n/verifyon\n/verifyoff\n/setverify 12\n/indexstatus\n/logtest\n/index (forward last message or link)\n/channel\n/indexpause\n/indexresume\n/indexstop\n/fsubadd CHANNEL_ID JOIN_LINK\n/fsubremove CHANNEL_ID\n/fsubon\n/fsuboff\n/fsublist\n/deleteon\n/deleteoff\n/setdelete MINUTES\n/verifystages 1\n/verifystatus\n/verifyresetme\n/groupfilteron (in group)\n/groupfilteroff\n/pmsearchon | /pmsearchoff\n/protecton | /protectoff")
+            await m.reply_text("/addmovie Name | Description | free\nUpload owned/licensed media with caption Name | Description | vip\n/deletemovie ID\n/addvip USER_ID month\n/removevip USER_ID\n/setprice week 9\n/members\n/users\n/broadcast Message\n/verifyon\n/verifyoff\n/setverify 12\n/indexstatus\n/logtest\n/index (forward last message or link)\n/channel\n/indexpause\n/indexresume\n/indexstop\n/fsubadd CHANNEL_ID JOIN_LINK\n/fsubremove CHANNEL_ID\n/fsubon\n/fsuboff\n/fsublist\n/deleteon\n/deleteoff\n/setdelete MINUTES\n/verifystages 1\n/verifystatus\n/verifyresetme\n/groupfilteron (in group)\n/groupfilteroff\n/pmsearchon | /pmsearchoff\n/protecton | /protectoff\n/streamon | /streamoff | /streamstatus")
             return
         if cmd=="/addmovie":
             n,d,v=map(str.strip," ".join(a).split("|",2))
@@ -1885,7 +1928,7 @@ async def delete_worker(app):
 
 def backup_payload():
     import json,gzip
-    tables=("users","members","plans","catalogue","stars_orders","payment_requests","fsub_channels","fsub_settings","delete_settings","pending_deletes","verification_settings","verified_users","filter_groups","search_preferences","selected_payment_plan","index_checkpoint","index_channels","vip_reminders","bot_preferences","banned_users","movie_requests","movie_popularity","ai_photo_usage")
+    tables=("users","members","plans","catalogue","stars_orders","payment_requests","fsub_channels","fsub_settings","delete_settings","pending_deletes","verification_settings","verified_users","filter_groups","search_preferences","selected_payment_plan","index_checkpoint","index_channels","vip_reminders","bot_preferences","banned_users","movie_requests","movie_popularity","ai_photo_usage","stream_settings")
     with psycopg.connect(os.environ["DATABASE_URL"],sslmode="require") as db:
         with db.cursor() as cur:
             cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
@@ -1916,6 +1959,10 @@ async def maintenance_worker(app):
                     (await db_query("INSERT INTO maintenance_jobs VALUES ('backup',%s) ON CONFLICT(name) DO UPDATE SET last_run=EXCLUDED.last_run",(now,)))
         except Exception:
             logging.warning("Automatic backup failed")
+        try:
+            await db_query("DELETE FROM stream_grants WHERE expiry<=%s",(now,))
+        except Exception:
+            logging.warning("Expired browser link cleanup failed")
         try:
             for uid,expiry in (await db_query("SELECT id,expiry FROM members WHERE expiry>%s AND expiry<=%s AND NOT EXISTS (SELECT 1 FROM vip_reminders WHERE vip_reminders.uid=members.id AND vip_reminders.expiry=members.expiry) LIMIT 100",(now,now+86400))):
                 try:
@@ -2037,7 +2084,9 @@ def main():
 
 def run_bot():
     setup()
-    app=Application.builder().token(os.environ["BOT_TOKEN"]).concurrent_updates(UserUpdateProcessor()).post_init(startup).post_stop(shutdown_delete).build()
+    use_stream=media_stream.configured()
+    builder=Application.builder().token(os.environ["BOT_TOKEN"]).concurrent_updates(UserUpdateProcessor()).post_init(startup).post_stop(shutdown_delete)
+    app=(builder.updater(None) if use_stream else builder).build()
     app.add_handler(MessageHandler(filters.ChatType.PRIVATE & filters.User(ADMIN) & ~filters.COMMAND & ~filters.SUCCESSFUL_PAYMENT,index_wizard_input),group=-3)
     app.add_handler(PreCheckoutQueryHandler(stars_checkout),group=-2)
     app.add_handler(MessageHandler(filters.SUCCESSFUL_PAYMENT,stars_paid),group=-2)
@@ -2064,7 +2113,7 @@ def run_bot():
     app.add_handler(CommandHandler("aiphotocancel",ai_photo_cancel))
     app.add_handler(CommandHandler("search",search))
     app.add_handler(CommandHandler("movies",search))
-    app.add_handler(CommandHandler(["ban","unban","maintenanceon","maintenanceoff","setwelcome","requests","admin","commands","addmovie","deletemovie","addvip","removevip","setprice","members","users","broadcast","verifyon","verifyoff","setverify","indexstatus","logtest","index","indexstop","indexpause","indexresume","indexcancel","channel","setskip","fsubadd","fsubremove","fsubon","fsuboff","fsublist","deleteon","deleteoff","setdelete","verifystages","verifystatus","verifyresetme","groupfilteron","groupfilteroff","pmsearchon","pmsearchoff","protecton","protectoff"],admin))
+    app.add_handler(CommandHandler(["ban","unban","maintenanceon","maintenanceoff","setwelcome","requests","admin","commands","addmovie","deletemovie","addvip","removevip","setprice","members","users","broadcast","verifyon","verifyoff","setverify","indexstatus","logtest","index","indexstop","indexpause","indexresume","indexcancel","channel","setskip","fsubadd","fsubremove","fsubon","fsuboff","fsublist","deleteon","deleteoff","setdelete","verifystages","verifystatus","verifyresetme","groupfilteron","groupfilteroff","pmsearchon","pmsearchoff","protecton","protectoff","streamon","streamoff","streamstatus"],admin))
     app.add_handler(ChatJoinRequestHandler(join_request))
     app.add_handler(ChatMemberHandler(membership_changed,ChatMemberHandler.CHAT_MEMBER))
     app.add_handler(CallbackQueryHandler(buttons))
@@ -2072,6 +2121,9 @@ def run_bot():
     app.add_handler(MessageHandler(filters.ChatType.PRIVATE & (filters.VIDEO | filters.Document.ALL | filters.PHOTO),upload))
     app.add_handler(MessageHandler(filters.ChatType.PRIVATE & filters.TEXT & ~filters.COMMAND,text_search))
     app.add_handler(MessageHandler(filters.ChatType.GROUPS & filters.TEXT & ~filters.COMMAND,group_search))
+    if use_stream:
+        asyncio.run(media_stream.run_webhook_and_media(app,db_query,ADMIN,startup,shutdown_delete))
+        return
     app.run_webhook(listen="0.0.0.0",port=int(os.getenv("PORT","8000")),url_path="telegram",webhook_url=os.environ["WEBHOOK_URL"].rstrip("/")+"/telegram",secret_token=os.environ["WEBHOOK_SECRET"],bootstrap_retries=5,allowed_updates=["message","callback_query","channel_post","chat_join_request","chat_member","pre_checkout_query"])
 
 if __name__=="__main__":

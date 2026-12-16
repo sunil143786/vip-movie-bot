@@ -3,7 +3,7 @@ WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends espeak-ng ffmpeg && rm -rf /var/lib/apt/lists/*
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
-COPY bot.py history_index.py search_filters.py index_wizard.py font_styles.py voice_generator.py ai_photo.py .
+COPY bot.py history_index.py search_filters.py index_wizard.py font_styles.py voice_generator.py ai_photo.py media_stream.py .
 EXPOSE 8000
 CMD ["python", "bot.py"]
 

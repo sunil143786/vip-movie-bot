@@ -140,6 +140,22 @@ from requirements.txt automatically; no new environment variables are needed.
   The former auto-forward approval workflow and legacy worker have been removed.
   The configured INDEX_CHANNEL_ID still handles future channel posts; choosing a
   different historical channel does not alter that variable.
+- **Browser player/download:** /streamstatus reports configuration and protection
+  status. /streamon enables browser links; /streamoff revokes existing grants.
+  When existing API_ID, API_HASH, HTTPS WEBHOOK_URL and WEBHOOK_SECRET are
+  configured, eligible authorized video deliveries gain Watch Online and Download
+  buttons. No new variables or service are required. Protected file mode disables
+  browser links. Links are private, bearer-style URLs valid for at most three hours
+  (or the file auto-delete duration, whichever is shorter); do not share them.
+  Every new request checks current verification, membership, bans, force-subscribe,
+  protection and grant expiry. Existing in-flight transfers can finish.
+  Playback depends on browser codec/container support, so MKV and HEVC may need
+  Download and a compatible player. No transcoding or copying to public storage.
+  Only media with known file sizes and supported video types is eligible. The
+  service proxies byte ranges through the bot's MTProto session in small pieces,
+  with two concurrent transfers per instance. Koyeb network bandwidth, request
+  timeouts and Telegram limits determine actual performance. If browser access
+  fails, normal Telegram delivery remains available.
 - /backup — send admin a private compressed database snapshot; keep it secure.
 - Existing force-subscribe, membership, broadcast, UTR approval/rejection, delete,
   request, maintenance and ban commands remain.
@@ -150,5 +166,5 @@ Run `python -m unittest discover -s tests -v` and `python -m py_compile bot.py h
 Tests use local doubles for Telegram and PostgreSQL when dependencies are not available;
 they do not confirm live Telegram, payment, shortlink, or Neon connectivity.
 The update does not include every upstream feature (such as AI TTS, referrals, separate
-shortener provider credentials, streaming or IMDb integrations). No upstream credentials,
+shortener provider credentials or IMDb integrations). No upstream credentials,
 external channel IDs, or promotional branding have been copied.
