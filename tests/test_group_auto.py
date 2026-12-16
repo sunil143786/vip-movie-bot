@@ -61,7 +61,7 @@ class TestAutoGroup(unittest.IsolatedAsyncioTestCase):
         for matched in (True,False):
             with patch.object(bot,"group_filter_enabled",return_value=True),patch.object(bot.extras,"spam_check",return_value=(True,False)),patch.object(bot,"db_query",AsyncMock(return_value=[(False,False)])),patch.object(bot,"listing",AsyncMock(return_value=matched)) as listing,patch.object(chat_cleanup,"queue_message",AsyncMock()) as queue:
                 await bot.group_search(u,c)
-                listing.assert_awaited_once_with(m,c,name="Example Film",quiet=True)
+                listing.assert_awaited_once_with(m,c,name="Example Film",quiet=True,requester=(202,"Member"))
                 self.assertEqual(queue.await_count,int(matched))
 
     async def test_quiet_no_match_no_reply_no_state(self):

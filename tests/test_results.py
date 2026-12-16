@@ -153,3 +153,39 @@ class TestBatch(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(keys[0][0].callback_data,"verifybatch:"+KEY)
         self.assertEqual(keys[1][0].callback_data,"verifybatchhelp:"+KEY)
         self.assertEqual(keys[2][0].callback_data,"plans")
+
+
+class TestGroupResultHeader(unittest.IsolatedAsyncioTestCase):
+    async def test_group_header_mention_and_filter_pagination(self):
+        u,c,m=TestResultMenus().context(-1001234)
+        u.effective_user.full_name="A <B> & C"
+        requester=bot.result_requester(u.effective_user)
+        with patch.object(bot,"sql",side_effect=TestResultMenus().query()),patch.object(bot,"group_filter_enabled",return_value=True):
+            await bot.listing(m,c,name="Rrr",requester=requester)
+            first=m.reply_text.await_args.args[0]
+            self.assertIn("🎬 <b>Movie / Series:</b> RRR",first)
+            expected='<a href="tg://user?id=202">A &lt;B&gt; &amp; C</a>'
+            self.assertIn(expected,first)
+            self.assertIn("Files found:</b> 18",first)
+            key=next(iter(c.user_data["search_pages"]))
+            u.callback_query=NS(message=m)
+            # Telegram callback messages are authored by the bot, not by the searcher.
+            m.from_user=NS(id=999,is_bot=True,full_name="Bot")
+            await bot.search_callback(u,c,f"fm:{key}:lg:0")
+            self.assertIn(expected,m.edit_text.await_args.args[0])
+            await bot.search_callback(u,c,f"pg:{key}:1")
+            self.assertIn(expected,m.edit_text.await_args.args[0])
+            self.assertIn("Movie / Series:</b> RRR",m.edit_text.await_args.args[0])
+            self.assertNotIn("tg://user?id=999",m.edit_text.await_args.args[0])
+
+    async def test_private_result_unchanged(self):
+        u,c,m=TestResultMenus().context()
+        with patch.object(bot,"sql",side_effect=TestResultMenus().query()):
+            await bot.listing(m,c,name="Sample",requester=(202,"Member"))
+        text=m.reply_text.await_args.args[0]
+        self.assertIn("Results for Sample",text)
+        self.assertNotIn("Requested by",text)
+
+    def test_bot_or_invalid_user_not_mentioned(self):
+        self.assertIsNone(bot.result_requester(NS(id=999,is_bot=True,full_name="Bot")))
+        self.assertIsNone(bot.result_requester(NS(id=-1002,is_bot=False,full_name="Group")))

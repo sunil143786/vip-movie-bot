@@ -594,7 +594,28 @@ def search_result_data(mode,name,page,selections,strict=False,suggest=True):
     return total,pages,page,rows,corrected,suggestions,links_mode
 
 
-async def listing(m,c,mode="all",name="",page=0,edit=False,quality="all",language="all",season="all",episode="all",year="all",strict=False,quiet=False):
+def result_requester(user):
+    """Capture the actual requester, not the bot that authored edited results."""
+    uid=getattr(user,"id",None)
+    if not isinstance(uid,int) or isinstance(uid,bool) or uid<=0 or getattr(user,"is_bot",False):
+        return None
+    name=getattr(user,"full_name",None) or " ".join(
+        str(value) for value in (getattr(user,"first_name",None),getattr(user,"last_name",None)) if value)
+    name=" ".join((name or getattr(user,"username",None) or "Member").split())[:100]
+    return (uid,name or "Member")
+
+
+def requester_line(requester):
+    from html import escape
+    if not requester:
+        return ""
+    uid,name=requester
+    if not isinstance(uid,int) or isinstance(uid,bool) or uid<=0:
+        return ""
+    return f'👤 <b>Requested by:</b> <a href="tg://user?id={uid}">{escape(name)}</a>'
+
+
+async def listing(m,c,mode="all",name="",page=0,edit=False,quality="all",language="all",season="all",episode="all",year="all",strict=False,quiet=False,requester=None):
     from html import escape
     selections=dict(quality=quality,language=language,season=season,episode=episode,year=year)
     name=name.strip()[:150]
@@ -604,9 +625,11 @@ async def listing(m,c,mode="all",name="",page=0,edit=False,quality="all",languag
     if name and not edit:
         try: await vip_features.record_search(db_query)
         except Exception: logging.warning("Search counter unavailable")
+    group=m.chat.type in ("group","supergroup")
+    requester=requester if group else None
     key=secrets.token_hex(6)
     states=c.user_data.setdefault("search_pages",{})
-    state=dict(mode=mode,name=corrected or name,selections=selections,page=page,chat=m.chat_id,ids=[r[0] for r in rows],created=int(time.time()),strict=strict)
+    state=dict(mode=mode,name=corrected or name,selections=selections,page=page,chat=m.chat_id,ids=[r[0] for r in rows],created=int(time.time()),strict=strict,requester=requester)
     states[key]=state
     while len(states)>30:
         states.pop(next(iter(states)))
@@ -624,7 +647,14 @@ async def listing(m,c,mode="all",name="",page=0,edit=False,quality="all",languag
     ]
     if rows:
         keys.append([InlineKeyboardButton("♻️ sᴇɴᴅ ᴀʟʟ",url=f"https://t.me/{c.bot.username}?start=batch_{key}")])
-    text=f"<b>📂 Results for {escape(name or mode.title())}</b>\n\n<b>Files found:</b> {total}"
+    if group:
+        # Display the searched (or corrected) title; do not invent external metadata.
+        title=escape((corrected or name or (mode.title()+" files")).upper()[:150])
+        header=f"🎬 <b>Movie / Series:</b> {title}"
+        mention=requester_line(requester)
+        text=header+("\n"+mention if mention else "")+f"\n📁 <b>Files found:</b> {total}"
+    else:
+        text=f"<b>📂 Results for {escape(name or mode.title())}</b>\n\n<b>Files found:</b> {total}"
     labels=[FILTERS[k][1]+": "+filter_label(k,selections[FILTERS[k][0]]) for k in FILTERS if selections[FILTERS[k][0]]!="all"]
     if labels:
         text+="\n"+escape(" | ".join(labels))
@@ -681,6 +711,8 @@ async def search_callback(u,c,d):
     if q.message.chat.type=="private" and not is_admin(u.effective_user.id) and not (await db_query("SELECT private_enabled FROM search_preferences WHERE id=1"))[0][0]:
         await q.message.reply_text("Private searching is disabled.")
         return
+    requester=state.get("requester") if "requester" in state else (
+        result_requester(u.effective_user) if q.message.chat.type in ("group","supergroup") else None)
     if action=="fm":
         kind=parts[2]
         if kind not in FILTERS:
@@ -701,7 +733,11 @@ async def search_callback(u,c,d):
             keys.append(nav)
         keys.append([InlineKeyboardButton("⪻ ʙᴀᴄᴋ ᴛᴏ ᴍᴀɪɴ ᴘᴀɢᴇ",callback_data=f"pg:{key}:{state['page']}")])
         from html import escape
-        await q.message.edit_text(f"<b>Choose {escape(field.title())} ↓</b>\n\nSearch: {escape(state['name'] or state['mode'].title())}",parse_mode="HTML",reply_markup=InlineKeyboardMarkup(keys))
+        filter_text=f"<b>Choose {escape(field.title())} ↓</b>\n\nSearch: {escape(state['name'] or state['mode'].title())}"
+        mention=requester_line(requester)
+        if q.message.chat.type in ("group","supergroup") and mention:
+            filter_text+="\n"+mention
+        await q.message.edit_text(filter_text,parse_mode="HTML",reply_markup=InlineKeyboardMarkup(keys))
         return
     # Older result keyboards still work until their cached search expires.
     if action in ("batch","batchyes"):
@@ -723,7 +759,7 @@ async def search_callback(u,c,d):
     elif action=="reset":
         selections={k:"all" for k in selections}
         page=0
-    await listing(q.message,c,state["mode"],state["name"],page=page,edit=True,strict=state.get("strict",False),**selections)
+    await listing(q.message,c,state["mode"],state["name"],page=page,edit=True,strict=state.get("strict",False),requester=requester,**selections)
 
 
 def get_batch_state(c,key):
@@ -1490,7 +1526,7 @@ async def group_search(u,c):
         if banned or maintenance:
             return
     # Ordinary conversation should not cause 'no results' spam or be deleted.
-    if await listing(m,c,name=name,quiet=True):
+    if await listing(m,c,name=name,quiet=True,requester=result_requester(u.effective_user)):
         await chat_cleanup.queue_message(db_query,m,CLEANUP_EXCLUDED)
 
 
@@ -1531,8 +1567,10 @@ async def search(u,c):
         return
     if u.effective_chat.type!="private" and not (await asyncio.to_thread(group_filter_enabled, u.effective_chat.id)):
         return
-    await listing(u.effective_message,c,name=" ".join(c.args) if c.args else "")
-    if u.effective_chat.type in ("group","supergroup"):
+    group=u.effective_chat.type in ("group","supergroup")
+    requester=result_requester(u.effective_user) if group and not getattr(u.effective_message,"sender_chat",None) else None
+    await listing(u.effective_message,c,name=" ".join(c.args) if c.args else "",requester=requester)
+    if group:
         await chat_cleanup.queue_message(db_query,u.effective_message,CLEANUP_EXCLUDED)
 
 async def submit_utr(u,c):
