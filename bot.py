@@ -165,8 +165,7 @@ def home(username):
         [InlineKeyboardButton("⇆ ᴀᴅᴅ ᴍᴇ ᴛᴏ ʏᴏᴜʀ ɢʀᴏᴜᴘ ⇆",url=f"https://t.me/{username}?startgroup=start")],
         [InlineKeyboardButton("⚙️ ꜰᴇᴀᴛᴜʀᴇs",callback_data="features"),InlineKeyboardButton("💎 ʙᴜʏ ᴘʀᴇᴍɪᴜᴍ",callback_data="plans")],
         [InlineKeyboardButton("✍️ sᴛʏʟɪsʜ ꜰᴏɴᴛs",callback_data="font"),InlineKeyboardButton("🔊 ᴠᴏɪᴄᴇ",callback_data="voice")],
-        [InlineKeyboardButton("👤 ʏᴏᴜʀ ᴘʀᴏꜰɪʟᴇ",callback_data="profile"),InlineKeyboardButton("ℹ️ ᴀʙᴏᴜᴛ",callback_data="about")],
-        [InlineKeyboardButton("🔎 sᴇᴀʀᴄʜ",callback_data="search"),InlineKeyboardButton("📮 ʀᴇǫᴜᴇsᴛ",callback_data="requestmovie")],
+        [InlineKeyboardButton("ℹ️ ᴀʙᴏᴜᴛ",callback_data="about"),InlineKeyboardButton("📮 ʀᴇǫᴜᴇsᴛ",callback_data="requestmovie")],
         [InlineKeyboardButton("🆕 ʀᴇᴄᴇɴᴛ",callback_data="all"),InlineKeyboardButton("🔥 ᴛʀᴇɴᴅɪɴɢ",callback_data="trending")],
     ])
 

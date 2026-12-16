@@ -89,8 +89,9 @@ class TestResultMenus(unittest.IsolatedAsyncioTestCase):
         markup=kwargs["reply_markup"]
         self.assertTrue(markup.inline_keyboard[0][0].url.endswith("?startgroup=start"))
         actions={getattr(b,"callback_data",None) for row in markup.inline_keyboard for b in row}
-        self.assertTrue({"features","plans","font","voice","profile","about","search","requestmovie","all","trending"}.issubset(actions))
-        self.assertNotIn("verify",actions)
+        self.assertTrue({"features","plans","font","voice","about","requestmovie","all","trending"}.issubset(actions))
+        self.assertTrue({"verify","profile","search"}.isdisjoint(actions))
+        self.assertEqual([b.callback_data for b in markup.inline_keyboard[3]],["about","requestmovie"])
         self.assertEqual([b.callback_data for b in markup.inline_keyboard[2]],["font","voice"])
         self.assertNotIn("with the buttons below",kwargs["caption"])
         self.assertIn("Verification appears when a file requires it.",kwargs["caption"])
