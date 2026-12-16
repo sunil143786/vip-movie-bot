@@ -21,6 +21,7 @@ Existing variables are unchanged:
 - SOFTURL_API, VERIFY_HOURS (used for initial setup; existing settings remain)
 - WELCOME_PHOTO_ID, BHARATPE_QR_FILE_ID, AUTO_BACKUP, INDEX_STORAGE_ID (legacy)
 
+Optional OPENAI_API_KEY enables AI Photo for active Premium users.
 Never commit their values. Docker installs the PostgreSQL connection pool dependency
 from requirements.txt automatically; no new environment variables are needed.
 
@@ -36,20 +37,32 @@ from requirements.txt automatically; no new environment variables are needed.
 
 ## Users
 
-- /font NAME — free stylish Unicode names and bios. Use /font or Stylish Fonts
+- /font NAME — Premium-only stylish Unicode names and bios. Use /font or Stylish Fonts
   on the start menu to style the next text; /fontcancel closes the one-shot mode.
   Copy buttons copy the displayed text. English letters/digits receive alternate
   Unicode styles; other scripts are preserved with decorative options. No API key
   or database changes needed.
-- /voice TEXT (or /voice hi TEXT, /voice en TEXT) — offline text-to-speech voice
+- /voice TEXT (or /voice hi TEXT, /voice en TEXT) — Premium-only offline text-to-speech voice
   generation in Hindi/English. /voice opens language selection; /voicecancel
   exits. The bot creates short Ogg/Opus notes using eSpeak NG and FFmpeg installed
   by Docker. Voices are synthetic and may sound robotic; Hindi Devanagari text is
   recommended. No external paid API or new environment variables. Text limited
   to 300 characters; two concurrent conversions and a brief per-user cooldown.
+- /aiphoto — AI Photo on the start menu, for active Premium users only (including admins).
+  Configure OPENAI_API_KEY in Koyeb (optional; never include it in GitHub). Upload a
+  fully clothed, permissioned photo, select a safe preset (outfit, colour, traditional
+  clothing, studio/nature background, or enhance), and confirm third-party processing.
+  No custom prompts, nudity or undressing. Input and output are safety checked.
+  Limits: 2 billable edit attempts per user per India calendar day, 10 total per bot
+  per day, maximum 2 simultaneous edits. These are durable PostgreSQL counters.
+  All three tools require an active membership at entry and execution; ordinary
+  search and free file verification remain available. Existing payment, verification
+  and indexing rules are unchanged. The bot does not
+  store photos in the database; OpenAI processing incurs separate API charges.
+  /aiphotocancel closes an outstanding request.
 
 - /start — Biisal-style welcome with your existing welcome photo, greeting, Add to
-  Group, Features, Premium, Stylish Fonts, Voice, About, Request,
+  Group, Features, Premium, Stylish Fonts, Voice, AI Photo, About, Request,
   Recently Added and Trending. /help and /about open functional submenus. The
   bot's own VJ branding and configured welcome text are retained. Free Access is
   not a separate start-menu button: file delivery still offers free verification

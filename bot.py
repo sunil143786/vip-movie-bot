@@ -9,6 +9,7 @@ import psycopg
 import asyncio
 from search_filters import FILTERS, PAGE_SIZE, build_where, filter_label
 from font_styles import generate_styles, MAX_FONT_TEXT, FONT_TTL
+from ai_photo import edit_photo, PRESETS as AI_PHOTO_PRESETS, MAX_PHOTO_BYTES, PHOTO_TTL, PER_USER_DAILY, TOTAL_DAILY, PhotoError
 from voice_generator import synthesize_voice, detect_language, validate_voice, VoiceError, VoiceBusy, MAX_VOICE_TEXT, VOICE_TTL, VOICE_LANGUAGES
 from index_wizard import WIZARD_TTL, message_id, parse_reference, first_after_skip, classify_message
 from telegram import CopyTextButton, InlineKeyboardButton, InlineKeyboardMarkup, Update, LabeledPrice
@@ -102,6 +103,7 @@ class UserUpdateProcessor(BaseUpdateProcessor):
 STARS_PLANS = {'week': (10,7), 'month': (30,30), 'quarter': (80,90), 'year': (300,365)}
 
 def setup():
+    sql("CREATE TABLE IF NOT EXISTS ai_photo_usage (day DATE PRIMARY KEY, total INTEGER NOT NULL, user_counts JSONB NOT NULL)")
     sql("CREATE TABLE IF NOT EXISTS stars_orders (payload TEXT PRIMARY KEY, uid BIGINT NOT NULL, price INTEGER NOT NULL, days INTEGER NOT NULL, charge TEXT UNIQUE)")
     sql("CREATE TABLE IF NOT EXISTS selected_payment_plan (uid BIGINT PRIMARY KEY, plan TEXT NOT NULL)")
     sql("CREATE TABLE IF NOT EXISTS bot_preferences (id INTEGER PRIMARY KEY, maintenance BOOLEAN NOT NULL DEFAULT FALSE, welcome TEXT NOT NULL)")
@@ -165,6 +167,7 @@ def home(username):
         [InlineKeyboardButton("⇆ ᴀᴅᴅ ᴍᴇ ᴛᴏ ʏᴏᴜʀ ɢʀᴏᴜᴘ ⇆",url=f"https://t.me/{username}?startgroup=start")],
         [InlineKeyboardButton("⚙️ ꜰᴇᴀᴛᴜʀᴇs",callback_data="features"),InlineKeyboardButton("💎 ʙᴜʏ ᴘʀᴇᴍɪᴜᴍ",callback_data="plans")],
         [InlineKeyboardButton("✍️ sᴛʏʟɪsʜ ꜰᴏɴᴛs",callback_data="font"),InlineKeyboardButton("🔊 ᴠᴏɪᴄᴇ",callback_data="voice")],
+        [InlineKeyboardButton("🤖 ᴀɪ ᴘʜᴏᴛᴏ",callback_data="aiphoto")],
         [InlineKeyboardButton("ℹ️ ᴀʙᴏᴜᴛ",callback_data="about"),InlineKeyboardButton("📮 ʀᴇǫᴜᴇsᴛ",callback_data="requestmovie")],
         [InlineKeyboardButton("🆕 ʀᴇᴄᴇɴᴛ",callback_data="all"),InlineKeyboardButton("🔥 ᴛʀᴇɴᴅɪɴɢ",callback_data="trending")],
     ])
@@ -180,8 +183,8 @@ async def features_page(u,c):
         "📂 Tap a file or Send All to receive the current page.\n"
         "♻️ Verify for free access, or use Premium to skip verification.\n"
         "👥 Add the bot to your group; the bot owner must enable group filtering.\n"
-        "✍️ Make stylish names and bios with /font.\n"
-        "🔊 Generate Hindi or English voice notes with /voice.",
+        "💎 Premium tools: Stylish Fonts (/font), Hindi/English Voice (/voice), "
+        "and AI Photo (/aiphoto) for safe outfit, colour, background and enhancement edits.",
         reply_markup=InlineKeyboardMarkup([
             [InlineKeyboardButton("🔎 Search",callback_data="search"),InlineKeyboardButton("♻️ Verify",callback_data="verify")],
             [InlineKeyboardButton("💎 Premium",callback_data="plans"),InlineKeyboardButton("🏠 Back",callback_data="home")],
@@ -374,6 +377,7 @@ async def start(u,c):
         c.user_data.pop("font_until",None)
         c.user_data.pop("voice_until",None)
         c.user_data.pop("voice_lang",None)
+        c.user_data.pop("ai_photo",None)
     new=(await db_query("INSERT INTO users(id,joined_at) VALUES (%s,%s) ON CONFLICT DO NOTHING RETURNING id",(u.effective_user.id,int(time.time()))))
     if new:
         await send_log(c,f"#NewUser\nBot: @{c.bot.username}\nNew registration")
@@ -401,7 +405,7 @@ async def start(u,c):
         f"<b>🎭 Jai Shree Krishna, {name} — {greeting}!</b>\n\n"
         "<blockquote><b>✦ VJ • AUTO FILTER BOT ✦</b>\n"
         "Send a movie or series name to find files in the catalogue.</blockquote>\n"
-        "<blockquote>Create stylish text or voice notes. Verification appears when a file requires it.</blockquote>"
+        "<blockquote>Premium members can use Fonts, Voice and AI Photo. Verification appears when a file requires it.</blockquote>"
     )
     if welcome.strip() and welcome.strip()!="✦ VJ • SMART FILTER\n\nSend a movie name to search the catalogue.":
         caption+="\n\n"+escape(welcome[:220])
@@ -745,6 +749,7 @@ async def buttons(u,c):
         c.user_data.pop("font_until",None)
         c.user_data.pop("voice_until",None)
         c.user_data.pop("voice_lang",None)
+        c.user_data.pop("ai_photo",None)
         await q.message.reply_text("Send movie name or /search Name")
     elif d=="font":
         await font_begin(u,c)
@@ -756,6 +761,12 @@ async def buttons(u,c):
         await voice_choose(u,c,d.split(":",1)[1])
     elif d=="voicecancel":
         await voice_cancel(u,c)
+    elif d=="aiphoto":
+        await ai_photo_begin(u,c)
+    elif d=="aiphoto:cancel":
+        await ai_photo_cancel(u,c)
+    elif d.startswith("aiphoto:"):
+        await ai_photo_callback(u,c,d)
     elif d.startswith("payreview:"):
         if uid!=ADMIN or str(q.message.chat_id)!=LOG_CHANNEL:
             return
@@ -963,15 +974,31 @@ async def text_search(u,c):
     await listing(u.effective_message,c,name=value)
 
 
-async def font_begin(u,c):
+async def premium_tool_access(u,c,tool):
     if u.effective_chat.type!="private":
-        await u.effective_message.reply_text("Open the private bot and use /font.")
+        await u.effective_message.reply_text("Open the private bot to use "+tool+".")
+        return False
+    if await asyncio.to_thread(active,u.effective_user.id):
+        return True
+    c.user_data.pop("font_until",None)
+    c.user_data.pop("voice_until",None)
+    c.user_data.pop("voice_lang",None)
+    c.user_data.pop("ai_photo",None)
+    await u.effective_message.reply_text(
+        f"💎 {tool} is available only to active Premium members.",
+        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("💎 Buy Premium",callback_data="plans")]]))
+    return False
+
+
+async def font_begin(u,c):
+    if not await premium_tool_access(u,c,"Stylish Fonts"):
         return
     if c.user_data.get("index_wizard"):
         await u.effective_message.reply_text("Finish the index request or use /indexcancel first.")
         return
     c.user_data.pop("voice_until",None)
     c.user_data.pop("voice_lang",None)
+    c.user_data.pop("ai_photo",None)
     c.user_data["font_until"]=time.time()+FONT_TTL
     await u.effective_message.reply_text(
         f"✍️ STYLISH FONT GENERATOR\n\nSend your name or text (up to {MAX_FONT_TEXT} characters).\nFor example: Jaynath VIP\nUse /fontcancel to go back.",
@@ -986,6 +1013,8 @@ async def font_cancel(u,c):
 
 
 async def font_result(u,c,value):
+    if not await premium_tool_access(u,c,"Stylish Fonts"):
+        return
     from html import escape
     try:
         styles=generate_styles(value)
@@ -1020,8 +1049,7 @@ async def font_command(u,c):
 
 
 async def voice_begin(u,c):
-    if u.effective_chat.type!="private":
-        await u.effective_message.reply_text("Open the private bot and use /voice.")
+    if not await premium_tool_access(u,c,"Voice Generator"):
         return
     if c.user_data.get("index_wizard"):
         await u.effective_message.reply_text("Finish the index request or use /indexcancel first.")
@@ -1029,6 +1057,7 @@ async def voice_begin(u,c):
     c.user_data.pop("font_until",None)
     c.user_data.pop("voice_until",None)
     c.user_data.pop("voice_lang",None)
+    c.user_data.pop("ai_photo",None)
     await u.effective_message.reply_text(
         "🔊 TEXT TO VOICE\n\nChoose your voice language.",
         reply_markup=InlineKeyboardMarkup([
@@ -1037,12 +1066,13 @@ async def voice_begin(u,c):
 
 
 async def voice_choose(u,c,language):
-    if u.effective_chat.type!="private" or language not in VOICE_LANGUAGES:
+    if language not in VOICE_LANGUAGES or not await premium_tool_access(u,c,"Voice Generator"):
         return
     if c.user_data.get("index_wizard"):
         await u.effective_message.reply_text("Finish the index request or use /indexcancel first.")
         return
     c.user_data.pop("font_until",None)
+    c.user_data.pop("ai_photo",None)
     c.user_data["voice_until"]=time.time()+VOICE_TTL
     c.user_data["voice_lang"]=language
     await u.effective_message.reply_text(
@@ -1059,6 +1089,8 @@ async def voice_cancel(u,c):
 
 
 async def voice_result(u,c,value,language):
+    if not await premium_tool_access(u,c,"Voice Generator"):
+        return
     import io
     try:
         value=validate_voice(value,language)
@@ -1178,6 +1210,7 @@ async def index_command(u,c):
     c.user_data.pop("font_until",None)
     c.user_data.pop("voice_until",None)
     c.user_data.pop("voice_lang",None)
+    c.user_data.pop("ai_photo",None)
     if c.args:
         # Keep the old optional numeric syntax for the configured channel.
         try:
@@ -1665,10 +1698,145 @@ async def channel_index(u,c):
             await send_log(c,"Channel indexing error")
             raise
 
-async def upload(u,c):
-    if u.effective_user.id!=ADMIN:
+def ai_photo_state(c):
+    data=getattr(c,"user_data",None)
+    if data is None:
+        return None
+    state=data.get("ai_photo")
+    if state and state["expires"]>time.monotonic():
+        return state
+    data.pop("ai_photo",None)
+    return None
+
+
+async def ai_photo_access(u,c):
+    if not await premium_tool_access(u,c,"AI Photo"):
+        return False
+    if c.user_data.get("index_wizard"):
+        await u.effective_message.reply_text("Finish the index request or use /indexcancel first.")
+        return False
+    if not os.getenv("OPENAI_API_KEY","").strip():
+        await u.effective_message.reply_text("AI Photo is unavailable until the administrator configures the API.")
+        return False
+    return True
+
+
+async def reserve_photo_edit(uid):
+    from zoneinfo import ZoneInfo
+    today=datetime.now(ZoneInfo("Asia/Kolkata")).date()
+    user=str(uid)
+    # Atomic reservation across all users and concurrent requests; counts survive restart.
+    rows=await db_query(
+        "INSERT INTO ai_photo_usage(day,total,user_counts) VALUES (%s,1,jsonb_build_object(%s::text,1)) "
+        "ON CONFLICT(day) DO UPDATE SET total=ai_photo_usage.total+1,"
+        "user_counts=jsonb_set(ai_photo_usage.user_counts,ARRAY[%s::text],"
+        "to_jsonb(COALESCE((ai_photo_usage.user_counts->>%s)::integer,0)+1),true) "
+        "WHERE ai_photo_usage.total<%s AND COALESCE((ai_photo_usage.user_counts->>%s)::integer,0)<%s "
+        "RETURNING total",
+        (today,user,user,user,TOTAL_DAILY,user,PER_USER_DAILY))
+    return bool(rows)
+
+
+async def ai_photo_begin(u,c):
+    if not await ai_photo_access(u,c):
+        return
+    c.user_data.pop("font_until",None)
+    c.user_data.pop("voice_until",None)
+    c.user_data.pop("voice_lang",None)
+    c.user_data["ai_photo"]={"stage":"photo","expires":time.monotonic()+PHOTO_TTL}
+    await u.effective_message.reply_text(
+        "🤖 AI PHOTO EDITOR\n\nSend a photo you own or have permission to edit, without a caption. "
+        "Use only fully clothed, non-intimate photos. No minors or sexual images.\n"
+        "Choose a safe outfit, colour, background or enhancement preset. "
+        f"Limits: {PER_USER_DAILY} edit attempts per user/day, {TOTAL_DAILY} for the bot.",
+        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Cancel",callback_data="aiphoto:cancel")]]))
+
+
+async def ai_photo_cancel(u,c):
+    if u.effective_chat.type!="private":
+        return
+    c.user_data.pop("ai_photo",None)
+    await u.effective_message.reply_text("AI Photo request closed.")
+
+
+async def ai_photo_receive(u,c,state):
+    if not await ai_photo_access(u,c):
+        c.user_data.pop("ai_photo",None)
         return
     m=u.effective_message
+    if getattr(m,"forward_origin",None) or getattr(m,"has_protected_content",False) or (m.caption or "").strip():
+        await m.reply_text("Send an original photo you have permission to edit, with no caption.")
+        return
+    photo=m.photo[-1]
+    if getattr(photo,"file_size",0) and photo.file_size>MAX_PHOTO_BYTES:
+        await m.reply_text("Send a photo under 8 MB.")
+        return
+    nonce=secrets.token_hex(6)
+    c.user_data["ai_photo"]={"stage":"select","expires":time.monotonic()+PHOTO_TTL,"file_id":photo.file_id,"nonce":nonce}
+    buttons=[InlineKeyboardButton(label,callback_data=f"aiphoto:pick:{nonce}:{preset}") for preset,(label,_) in AI_PHOTO_PRESETS.items()]
+    rows=[buttons[i:i+2] for i in range(0,len(buttons),2)]
+    rows.append([InlineKeyboardButton("Cancel",callback_data="aiphoto:cancel")])
+    await m.reply_text("Choose a photo edit:",reply_markup=InlineKeyboardMarkup(rows))
+
+
+async def ai_photo_callback(u,c,data):
+    if not await ai_photo_access(u,c):
+        return
+    m=u.effective_message
+    state=ai_photo_state(c)
+    parts=data.split(":")
+    if len(parts)!=4 or not state:
+        await m.reply_text("Photo request expired. Open AI Photo again.")
+        return
+    _,action,nonce,preset=parts
+    if state.get("nonce")!=nonce or preset not in AI_PHOTO_PRESETS:
+        await m.reply_text("Photo request expired. Open AI Photo again.")
+        return
+    if action=="pick" and state.get("stage")=="select":
+        state.update(stage="confirm",preset=preset)
+        await m.reply_text(
+            "Your photo will be sent to OpenAI for safety checking and processing. "
+            "An edit attempt may incur API charges and counts against the daily limit. "
+            "Confirm that you have permission to edit the photo.",
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("✅ Confirm AI edit",callback_data=f"aiphoto:confirm:{nonce}:{preset}")],
+                [InlineKeyboardButton("Cancel",callback_data="aiphoto:cancel")]]))
+        return
+    if action!="confirm" or state.get("stage")!="confirm" or state.get("preset")!=preset:
+        return
+    # Consume this confirmation before any network activity; retries require fresh consent.
+    c.user_data.pop("ai_photo",None)
+    await m.reply_text("🤖 Editing your photo. Please wait…")
+    try:
+        photo=await c.bot.get_file(state["file_id"])
+        if getattr(photo,"file_size",0) and photo.file_size>MAX_PHOTO_BYTES:
+            raise PhotoError("Send a photo under 8 MB.")
+        raw=bytes(await photo.download_as_bytearray())
+        result=await edit_photo(raw,preset,os.getenv("OPENAI_API_KEY","").strip(),
+                                lambda:reserve_photo_edit(u.effective_user.id))
+    except PhotoError as exc:
+        await m.reply_text(str(exc))
+        return
+    except Exception:
+        await m.reply_text("AI Photo could not process the image. Try again later.")
+        return
+    import io
+    image=io.BytesIO(result)
+    image.name="ai-photo.jpg"
+    await m.reply_photo(photo=image,caption="🤖 AI Photo • "+AI_PHOTO_PRESETS[preset][0],
+        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🤖 Edit another photo",callback_data="aiphoto")]]))
+
+
+async def upload(u,c):
+    m=u.effective_message
+    caption=(getattr(m,"caption",None) or "").strip()
+    if getattr(m,"photo",None) and not (u.effective_user.id==ADMIN and caption in ("/welcomephoto","/paymentqr")):
+        state=ai_photo_state(c)
+        if state:
+            await ai_photo_receive(u,c,state)
+            return
+    if u.effective_user.id!=ADMIN:
+        return
     if m.photo and (m.caption or "").strip()=="/welcomephoto":
         await m.reply_text("Set WELCOME_PHOTO_ID in Koyeb to:\n"+m.photo[-1].file_id)
         return
@@ -1717,7 +1885,7 @@ async def delete_worker(app):
 
 def backup_payload():
     import json,gzip
-    tables=("users","members","plans","catalogue","stars_orders","payment_requests","fsub_channels","fsub_settings","delete_settings","pending_deletes","verification_settings","verified_users","filter_groups","search_preferences","selected_payment_plan","index_checkpoint","index_channels","vip_reminders","bot_preferences","banned_users","movie_requests","movie_popularity")
+    tables=("users","members","plans","catalogue","stars_orders","payment_requests","fsub_channels","fsub_settings","delete_settings","pending_deletes","verification_settings","verified_users","filter_groups","search_preferences","selected_payment_plan","index_checkpoint","index_channels","vip_reminders","bot_preferences","banned_users","movie_requests","movie_popularity","ai_photo_usage")
     with psycopg.connect(os.environ["DATABASE_URL"],sslmode="require") as db:
         with db.cursor() as cur:
             cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
@@ -1892,6 +2060,8 @@ def run_bot():
     app.add_handler(CommandHandler("fontcancel",font_cancel))
     app.add_handler(CommandHandler("voice",voice_command))
     app.add_handler(CommandHandler("voicecancel",voice_cancel))
+    app.add_handler(CommandHandler("aiphoto",ai_photo_begin))
+    app.add_handler(CommandHandler("aiphotocancel",ai_photo_cancel))
     app.add_handler(CommandHandler("search",search))
     app.add_handler(CommandHandler("movies",search))
     app.add_handler(CommandHandler(["ban","unban","maintenanceon","maintenanceoff","setwelcome","requests","admin","commands","addmovie","deletemovie","addvip","removevip","setprice","members","users","broadcast","verifyon","verifyoff","setverify","indexstatus","logtest","index","indexstop","indexpause","indexresume","indexcancel","channel","setskip","fsubadd","fsubremove","fsubon","fsuboff","fsublist","deleteon","deleteoff","setdelete","verifystages","verifystatus","verifyresetme","groupfilteron","groupfilteroff","pmsearchon","pmsearchoff","protecton","protectoff"],admin))

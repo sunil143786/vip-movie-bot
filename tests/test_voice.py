@@ -65,6 +65,11 @@ class TestVoiceEngine(unittest.TestCase):
 
 
 class TestVoiceMenu(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.premium=patch.object(bot,"active",return_value=True)
+        self.premium.start()
+        self.addCleanup(self.premium.stop)
+
     def context(self):
         m=NS(text="",reply_text=AsyncMock(),reply_voice=AsyncMock())
         u=NS(effective_user=NS(id=bot.ADMIN+100),effective_chat=NS(type="private"),effective_message=m)
