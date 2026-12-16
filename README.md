@@ -25,11 +25,21 @@ Never commit their values. The app uses the existing requirements.txt unchanged.
 
 ## Users
 
-- /start — home, search, recently added, popular files, profile, Premium
-- /search TITLE — search by filename or caption; ordinary text also searches
-- Results have tappable file names, file size, page-wise Send All, Language, Quality,
-  Season, Episode, Year, pagination, and reset. Results are bound to their searching user
-  for filter/batch callbacks. Filters rely on the indexed file's name or caption.
+- /start — Biisal-style welcome with your existing welcome photo, greeting, Add to
+  Group, Features, Premium, Free Access/Verify, Profile, About, Search, Request,
+  Recently Added and Trending. /help and /about open functional submenus. The
+  bot's own VJ branding and configured welcome text are retained. Free Access
+  uses existing verification; it does not promise free paid membership or earnings.
+- /search TITLE — search by filename or caption; ordinary text also searches.
+- Results have a full-width Choose Language row, Quality/Year, Season/Episode,
+  and Send All, with page navigation. The files show names, sizes and clickable
+  Telegram links (default) or individual file buttons. Filter buttons open a
+  focused choice menu with Back to Main Page. Filters are combined and can be reset.
+- Send All opens the private bot with the exact page's files (up to eight).
+  Group and private batches are tied to the original searcher and expire after
+  an hour or on bot restart. Normal force-subscribe and verification checks apply;
+  verification success offers Get All Files and continues the remaining batch.
+  Premium bypasses verification. No additional secrets are needed.
 - /verify — request a verification link, when required. The verification confirmation
   offers the original requested file. Active Premium skips all verification stages.
 - /plans — Premium durations and Telegram Stars checkout, plus a previous-payment receipt
@@ -44,7 +54,7 @@ Never commit their values. The app uses the existing requirements.txt unchanged.
 
 ## Admin
 
-- /admin — settings and counters; /commands — advanced commands; /logs — recent errors
+- /admin — settings and counters; Result mode switches between clickable file links and individual file buttons. /commands — advanced commands; /logs — recent errors
 - /verifyon and /verifyoff — keep existing global toggle
 - /verifystatus — show verification policy; /setverify HOURS — validity window
 - /verifystages 3 4 4 — up to three challenges, second and third after four
@@ -57,7 +67,7 @@ Never commit their values. The app uses the existing requirements.txt unchanged.
 - /groupfilteron in an authorized group enables text auto-filter for that group.
   Make the bot an admin so it receives group messages; /groupfilteroff disables it.
   Files are delivered in private chat; Send All sends at most eight current-page files
-  per confirmed action in private chat.
+  when the original searcher opens the private batch link.
 - /pmsearchon and /pmsearchoff — private text search toggle
 - /protecton and /protectoff — Telegram file forward protection
 - **Biisal-style indexing:** in private chat, send /index, forward the channel's

@@ -1,0 +1,145 @@
+import os
+import time
+import types
+import unittest
+from unittest.mock import AsyncMock,patch
+
+from test_compat import bot
+from search_filters import FILTERS
+
+NS=types.SimpleNamespace
+KEY="abcdef012345"
+
+
+class TestResultMenus(unittest.IsolatedAsyncioTestCase):
+    def context(self,chat_id=202):
+        m=NS(chat=NS(type="private" if chat_id>0 else "supergroup"),chat_id=chat_id,
+             reply_text=AsyncMock(return_value=NS(chat_id=chat_id,message_id=1)),
+             edit_text=AsyncMock(),reply_photo=AsyncMock(),from_user=NS(is_bot=False),text="Title")
+        c=NS(bot=NS(username="test_catalogue_bot"),user_data={},args=[])
+        u=NS(effective_user=NS(id=202,first_name="A & B"),effective_chat=m.chat,effective_message=m,message=m)
+        return u,c,m
+
+    def query(self, links=True):
+        def sql(q,args=()):
+            if q.startswith("SELECT COUNT(*) FROM catalogue"):return [(18,)]
+            if q.startswith("SELECT id,name,file_size FROM catalogue"):return [(101,"Sample <Test>.mkv",1024**3),(102,"Sample2.mkv",512)]
+            if q.startswith("SELECT result_links"):return [(links,)]
+            if q.startswith("SELECT enabled,minutes"):return [(False,10)]
+            if q.startswith("SELECT private_enabled"):return [(True,)]
+            return []
+        return sql
+
+    async def test_link_result_rows_and_next(self):
+        u,c,m=self.context()
+        with patch.object(bot,"sql",side_effect=self.query()):
+            await bot.listing(m,c,name="Sample")
+        text=m.reply_text.await_args.args[0]
+        markup=m.reply_text.await_args.kwargs["reply_markup"]
+        rows=markup.inline_keyboard
+        self.assertEqual([len(r) for r in rows[:4]],[1,2,2,1])
+        self.assertIn("ʟᴀɴɢᴜᴀɢᴇ",rows[0][0].text)
+        self.assertIn("ǫᴜᴀʟɪᴛʏ",rows[1][0].text)
+        self.assertIn("ʏᴇᴀʀ",rows[1][1].text)
+        key=next(iter(c.user_data["search_pages"]))
+        self.assertTrue(rows[3][0].url.endswith("batch_"+key))
+        self.assertIn("Sample &lt;Test&gt;.mkv",text)
+        self.assertIn("start=file_101",text)
+        self.assertEqual(len(rows[4]),2)
+        self.assertEqual(rows[4][1].callback_data,f"pg:{key}:1")
+
+    async def test_individual_file_buttons_and_middle_navigation(self):
+        u,c,m=self.context()
+        with patch.object(bot,"sql",side_effect=self.query(False)):
+            await bot.listing(m,c,name="Sample",page=1)
+        text=m.reply_text.await_args.args[0]
+        rows=m.reply_text.await_args.kwargs["reply_markup"].inline_keyboard
+        self.assertNotIn("start=file_",text)
+        self.assertTrue(rows[4][0].url.endswith("file_101"))
+        self.assertTrue(rows[5][0].url.endswith("file_102"))
+        self.assertEqual(len(rows[6]),3)
+
+    async def test_filter_opens_full_choice_menu(self):
+        u,c,m=self.context()
+        with patch.object(bot,"sql",side_effect=self.query()):
+            await bot.listing(m,c,name="Sample",page=1)
+            key=next(iter(c.user_data["search_pages"]))
+            u.callback_query=NS(message=m)
+            await bot.search_callback(u,c,f"fm:{key}:lg:0")
+        text=m.edit_text.await_args.args[0]
+        rows=m.edit_text.await_args.kwargs["reply_markup"].inline_keyboard
+        self.assertIn("Choose Language",text)
+        self.assertEqual(len(rows[0]),2)
+        self.assertEqual(rows[-1][0].callback_data,f"pg:{key}:1")
+        self.assertIn("gujarati",FILTERS["lg"][2])
+
+    async def test_start_photo_and_real_home_actions(self):
+        u,c,m=self.context()
+        def sql(q,args=()):
+            return [("Welcome custom!",)] if q.startswith("SELECT welcome") else []
+        with patch.dict(os.environ,{"WELCOME_PHOTO_ID":"existing-photo-id"}),patch.object(bot,"sql",side_effect=sql):
+            await bot.start(u,c)
+        m.reply_photo.assert_awaited_once()
+        kwargs=m.reply_photo.await_args.kwargs
+        self.assertIn("Jai Shree Krishna",kwargs["caption"])
+        self.assertIn("A &amp; B",kwargs["caption"])
+        self.assertIn("Welcome custom!",kwargs["caption"])
+        markup=kwargs["reply_markup"]
+        self.assertTrue(markup.inline_keyboard[0][0].url.endswith("?startgroup=start"))
+        actions={getattr(b,"callback_data",None) for row in markup.inline_keyboard for b in row}
+        self.assertTrue({"features","plans","verify","profile","about","search","requestmovie","all","trending"}.issubset(actions))
+
+
+class TestBatch(unittest.IsolatedAsyncioTestCase):
+    def context(self,chat=-1001234):
+        m=NS(reply_text=AsyncMock())
+        u=NS(effective_chat=NS(type="private"),effective_user=NS(id=202),effective_message=m,message=m)
+        state={"created":int(time.time()),"chat":chat,"ids":[1,2]}
+        c=NS(args=[],user_data={"search_pages":{KEY:state}},bot=NS(username="test_catalogue_bot"))
+        return u,c,state
+
+    async def test_batch_resumes_without_resending_completed_file(self):
+        u,c,state=self.context()
+        with patch.object(bot,"group_filter_enabled",return_value=True),patch.object(bot,"deliver_file",AsyncMock(side_effect=[True,None,True])) as send,patch.object(bot.asyncio,"sleep",AsyncMock()):
+            await bot.deliver_batch(u,c,KEY)
+            self.assertEqual(state["batch_cursor"],1)
+            self.assertFalse(state["batch_busy"])
+            await bot.deliver_batch(u,c,KEY)
+            self.assertEqual(state["batch_cursor"],2)
+            self.assertEqual(state["batch_sent"],2)
+            self.assertEqual([call.args[2] for call in send.await_args_list],[1,2,2])
+            self.assertTrue(all(call.kwargs["batch_key"]==KEY for call in send.await_args_list))
+            await bot.deliver_batch(u,c,KEY)
+            self.assertEqual(send.await_count,3)
+
+    async def test_expired_or_foreign_page_cannot_send(self):
+        u,c,state=self.context()
+        c.user_data={}
+        with patch.object(bot,"deliver_file",AsyncMock()) as deliver:
+            await bot.deliver_batch(u,c,KEY)
+            deliver.assert_not_awaited()
+        self.assertIn("expired",u.effective_message.reply_text.await_args.args[0])
+
+    async def test_start_batch_link(self):
+        u,c,state=self.context()
+        c.args=["batch_"+KEY]
+        with patch.object(bot,"sql",return_value=[]),patch.object(bot,"deliver_batch",AsyncMock()) as send:
+            await bot.start(u,c)
+        send.assert_awaited_once_with(u,c,KEY)
+
+    async def test_verification_returns_to_same_batch(self):
+        u,c,state=self.context()
+        def query(q,args=()):
+            if q.startswith("SELECT stage,movie_id"):return [(1,1,KEY)]
+            if q.startswith("WITH consumed"):return [(202,)]
+            return []
+        with patch.object(bot,"sql",side_effect=query),patch.object(bot,"verification_policy",return_value=(True,12,3,4,4)),patch.object(bot,"active",return_value=False),patch.object(bot,"next_verification",return_value=1):
+            await bot.complete_verification(u,c,"test-token")
+        markup=u.effective_message.reply_text.await_args.kwargs["reply_markup"]
+        self.assertEqual(markup.inline_keyboard[0][0].callback_data,"batchget:"+KEY)
+
+    async def test_batch_verification_buttons(self):
+        keys=bot.verification_buttons(batch_key=KEY)
+        self.assertEqual(keys[0][0].callback_data,"verifybatch:"+KEY)
+        self.assertEqual(keys[1][0].callback_data,"verifybatchhelp:"+KEY)
+        self.assertEqual(keys[2][0].callback_data,"plans")

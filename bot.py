@@ -102,9 +102,11 @@ def setup():
     sql("ALTER TABLE verified_users ADD COLUMN IF NOT EXISTS checked_at BIGINT")
     sql("ALTER TABLE verification_tokens ADD COLUMN IF NOT EXISTS stage INTEGER NOT NULL DEFAULT 1")
     sql("ALTER TABLE verification_tokens ADD COLUMN IF NOT EXISTS movie_id BIGINT")
+    sql("ALTER TABLE verification_tokens ADD COLUMN IF NOT EXISTS batch_key TEXT")
     sql("CREATE TABLE IF NOT EXISTS filter_groups (id BIGINT PRIMARY KEY, enabled BOOLEAN NOT NULL DEFAULT TRUE)")
     sql("CREATE TABLE IF NOT EXISTS search_preferences (id INTEGER PRIMARY KEY, private_enabled BOOLEAN NOT NULL DEFAULT TRUE, protect BOOLEAN NOT NULL DEFAULT FALSE)")
     sql("INSERT INTO search_preferences(id) VALUES (1) ON CONFLICT DO NOTHING")
+    sql("ALTER TABLE search_preferences ADD COLUMN IF NOT EXISTS result_links BOOLEAN NOT NULL DEFAULT TRUE")
     sql("ALTER TABLE catalogue ADD COLUMN IF NOT EXISTS file_size BIGINT")
     sql("ALTER TABLE catalogue ADD COLUMN IF NOT EXISTS unique_file_id TEXT")
     sql("CREATE UNIQUE INDEX IF NOT EXISTS catalogue_unique_file ON catalogue(unique_file_id)")
@@ -114,8 +116,42 @@ def setup():
 def active(uid):
     return bool(sql("SELECT id FROM members WHERE id=%s AND expiry>%s",(uid,int(time.time()))))
 
-def home():
-    return InlineKeyboardMarkup([[InlineKeyboardButton("🆕 Recently Added",callback_data="all"),InlineKeyboardButton("🔥 Trending",callback_data="trending")],[InlineKeyboardButton("Search",callback_data="search"),InlineKeyboardButton("💎 Unlock VIP Access",callback_data="plans")],[InlineKeyboardButton("Profile",callback_data="profile"),InlineKeyboardButton("Request Movie",callback_data="requestmovie")]])
+def home(username):
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("⇆ ᴀᴅᴅ ᴍᴇ ᴛᴏ ʏᴏᴜʀ ɢʀᴏᴜᴘ ⇆",url=f"https://t.me/{username}?startgroup=start")],
+        [InlineKeyboardButton("⚙️ ꜰᴇᴀᴛᴜʀᴇs",callback_data="features"),InlineKeyboardButton("💎 ʙᴜʏ ᴘʀᴇᴍɪᴜᴍ",callback_data="plans")],
+        [InlineKeyboardButton("🎁 ꜰʀᴇᴇ ᴀᴄᴄᴇss • ᴠᴇʀɪꜰʏ",callback_data="verify")],
+        [InlineKeyboardButton("👤 ʏᴏᴜʀ ᴘʀᴏꜰɪʟᴇ",callback_data="profile"),InlineKeyboardButton("ℹ️ ᴀʙᴏᴜᴛ",callback_data="about")],
+        [InlineKeyboardButton("🔎 sᴇᴀʀᴄʜ",callback_data="search"),InlineKeyboardButton("📮 ʀᴇǫᴜᴇsᴛ",callback_data="requestmovie")],
+        [InlineKeyboardButton("🆕 ʀᴇᴄᴇɴᴛ",callback_data="all"),InlineKeyboardButton("🔥 ᴛʀᴇɴᴅɪɴɢ",callback_data="trending")],
+    ])
+
+
+async def features_page(u,c):
+    if u.effective_chat.type!="private":
+        return
+    await u.effective_message.reply_text(
+        "⚙️ VJ • FEATURES\n\n"
+        "🔎 Send a movie or series title to search.\n"
+        "🎭 Filter by language, quality, year, season or episode.\n"
+        "📂 Tap a file or Send All to receive the current page.\n"
+        "♻️ Verify for free access, or use Premium to skip verification.\n"
+        "👥 Add the bot to your group; the bot owner must enable group filtering.",
+        reply_markup=InlineKeyboardMarkup([
+            [InlineKeyboardButton("🔎 Search",callback_data="search"),InlineKeyboardButton("♻️ Verify",callback_data="verify")],
+            [InlineKeyboardButton("💎 Premium",callback_data="plans"),InlineKeyboardButton("🏠 Back",callback_data="home")],
+        ]))
+
+
+async def about_page(u,c):
+    if u.effective_chat.type!="private":
+        return
+    await u.effective_message.reply_text(
+        f"ℹ️ VJ • ABOUT\n\nBot: @{c.bot.username}\n"
+        "Auto-filter and authorized media catalogue.\n"
+        "Secure verification, membership and channel indexing.",
+        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("⚙️ Features",callback_data="features"),InlineKeyboardButton("🏠 Back",callback_data="home")]]))
+
 
 def verification_settings():
     return sql("SELECT enabled,hours FROM verification_settings WHERE id=1")[0]
@@ -139,16 +175,18 @@ def verified(uid):
     return next_verification(uid)==0
 
 
-def verification_buttons(movie_id=None):
+def verification_buttons(movie_id=None,batch_key=None):
     suffix=f":{movie_id}" if movie_id else ""
+    verify_data=f"verifybatch:{batch_key}" if batch_key else "verify"+suffix
+    help_data=f"verifybatchhelp:{batch_key}" if batch_key else "verifyhelp"+suffix
     return [
-        [InlineKeyboardButton("♻️ Verify Now",callback_data="verify"+suffix)],
-        [InlineKeyboardButton("❓ How to Verify",callback_data="verifyhelp"+suffix)],
+        [InlineKeyboardButton("♻️ Verify Now",callback_data=verify_data)],
+        [InlineKeyboardButton("❓ How to Verify",callback_data=help_data)],
         [InlineKeyboardButton("💎 Get Premium",callback_data="plans")],
     ]
 
 
-async def verification_link(u,c,movie_id=None):
+async def verification_link(u,c,movie_id=None,batch_key=None):
     uid=u.effective_user.id
     m=u.effective_message
     if u.effective_chat.type!="private":
@@ -157,14 +195,20 @@ async def verification_link(u,c,movie_id=None):
     policy=verification_policy()
     stage=next_verification(uid,policy) if uid!=ADMIN and not active(uid) else 0
     if not stage:
-        if movie_id:
+        if batch_key:
+            state=get_batch_state(c,batch_key)
+            if state and state.get("batch_busy"):
+                await m.reply_text("Verification is not required. Tap Get All Files to continue.",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("♻️ Get All Files",callback_data=f"batchget:{batch_key}")]]))
+            else:
+                await deliver_batch(u,c,batch_key)
+        elif movie_id:
             await deliver_file(u,c,movie_id)
         else:
-            await m.reply_text("Verification not required or already active.",reply_markup=home())
+            await m.reply_text("Verification not required or already active.",reply_markup=home(c.bot.username))
         return
     api=os.getenv("SOFTURL_API","").strip()
     if not api:
-        await m.reply_text("Verification temporarily unavailable. Contact admin or choose Premium.",reply_markup=InlineKeyboardMarkup(verification_buttons(movie_id)))
+        await m.reply_text("Verification temporarily unavailable. Contact admin or choose Premium.",reply_markup=InlineKeyboardMarkup(verification_buttons(movie_id,batch_key)))
         return
     token=secrets.token_urlsafe(24)
     digest=hashlib.sha256(token.encode()).hexdigest()
@@ -180,12 +224,12 @@ async def verification_link(u,c,movie_id=None):
         if data.get("status")!="success" or parsed.scheme!="https" or parsed.hostname not in ("softurl.in","www.softurl.in"):
             raise ValueError("Unexpected shortlink response")
     except Exception:
-        await m.reply_text("Verification link unavailable. Try again or use Premium.",reply_markup=InlineKeyboardMarkup(verification_buttons(movie_id)))
+        await m.reply_text("Verification link unavailable. Try again or use Premium.",reply_markup=InlineKeyboardMarkup(verification_buttons(movie_id,batch_key)))
         return
     # Retain a single outstanding token per user, limited to 30 minutes.
     sql("DELETE FROM verification_tokens WHERE expiry<=%s OR uid=%s",(now,uid))
-    sql("INSERT INTO verification_tokens(digest,uid,expiry,stage,movie_id) VALUES (%s,%s,%s,%s,%s)",(digest,uid,now+1800,stage,movie_id))
-    keys=verification_buttons(movie_id)
+    sql("INSERT INTO verification_tokens(digest,uid,expiry,stage,movie_id,batch_key) VALUES (%s,%s,%s,%s,%s,%s)",(digest,uid,now+1800,stage,movie_id,batch_key))
+    keys=verification_buttons(movie_id,batch_key)
     keys[0]=[InlineKeyboardButton("♻️ Verify Now",url=link)]
     await m.reply_text(
         f"🔐 Verification {stage}/{policy[2]}\n\n"
@@ -202,12 +246,17 @@ async def complete_verification(u,c,token):
     digest=hashlib.sha256(token.encode()).hexdigest()
     now=int(time.time())
     policy=verification_policy()
-    rows=sql("SELECT stage,movie_id FROM verification_tokens WHERE digest=%s AND uid=%s AND expiry>%s",(digest,uid,now))
+    rows=sql("SELECT stage,movie_id,batch_key FROM verification_tokens WHERE digest=%s AND uid=%s AND expiry>%s",(digest,uid,now))
     if not rows:
         await m.reply_text("Invalid or expired link. Use /verify to try again.")
         return
-    stage,movie_id=rows[0]
-    keys=[[InlineKeyboardButton("📂 Get File",callback_data=f"movie:{movie_id}")]] if movie_id else []
+    stage,movie_id,batch_key=rows[0]
+    if batch_key:
+        keys=[[InlineKeyboardButton("♻️ Get All Files",callback_data=f"batchget:{batch_key}")]]
+    elif movie_id:
+        keys=[[InlineKeyboardButton("📂 Get File",callback_data=f"movie:{movie_id}")]]
+    else:
+        keys=[]
     keys.append([InlineKeyboardButton("🏠 Home",callback_data="home")])
     if not policy[0] or uid==ADMIN or active(uid):
         sql("DELETE FROM verification_tokens WHERE digest=%s AND uid=%s",(digest,uid))
@@ -227,7 +276,9 @@ async def complete_verification(u,c,token):
     if not saved:
         await m.reply_text("Link already used. Open the original file again.",reply_markup=InlineKeyboardMarkup(keys))
         return
-    await m.reply_text(f"✅ Verification {stage}/{policy[2]} successful! Tap Get File to continue." if movie_id else "✅ Verification successful! Search for your file.",reply_markup=InlineKeyboardMarkup(keys))
+    message=f"✅ Verification {stage}/{policy[2]} successful! "
+    message+="Tap Get All Files to continue." if batch_key else "Tap Get File to continue." if movie_id else "Search for your file."
+    await m.reply_text(message,reply_markup=InlineKeyboardMarkup(keys))
 
 
 async def start(u,c):
@@ -242,6 +293,9 @@ async def start(u,c):
         if u.effective_chat.type=="private" and value.isascii() and value.isdigit() and len(value)<=18:
             await deliver_file(u,c,int(value))
         return
+    if u.message and c.args and c.args[0].startswith("batch_"):
+        await deliver_batch(u,c,c.args[0][6:])
+        return
     if u.message and c.args and c.args[0].startswith("verify_"):
         if u.effective_chat.type!="private":
             return
@@ -254,15 +308,22 @@ async def start(u,c):
     greeting="GOOD MORNING ☀️" if hour<12 else "GOOD AFTERNOON 🌤️" if hour<17 else "GOOD EVENING 🌆" if hour<21 else "GOOD NIGHT 🌙"
     name=escape(u.effective_user.first_name[:80])
     welcome=sql("SELECT welcome FROM bot_preferences WHERE id=1")[0][0]
-    caption=f"<blockquote>✦ VJ • SMART FILTER ✦</blockquote>\n\nHey <b>{name}</b>, {greeting}\n\n<b>🎬 YOUR CINEMA COMPANION</b>\n🔎 Smart catalogue search\n📚 Movies & series catalogue\n💎 Premium membership\n\n{escape(welcome[:350])}"
+    caption=(
+        f"<b>🎭 Jai Shree Krishna, {name} — {greeting}!</b>\n\n"
+        "<blockquote><b>✦ VJ • AUTO FILTER BOT ✦</b>\n"
+        "Send a movie or series name to find files in the catalogue.</blockquote>\n"
+        "<blockquote>Choose free verification or Premium with the buttons below.</blockquote>"
+    )
+    if welcome.strip() and welcome.strip()!="✦ VJ • SMART FILTER\n\nSend a movie name to search the catalogue.":
+        caption+="\n\n"+escape(welcome[:220])
     photo=os.getenv("WELCOME_PHOTO_ID","").strip()
     if photo:
         try:
-            await u.effective_message.reply_photo(photo,caption=caption,parse_mode="HTML",reply_markup=home())
+            await u.effective_message.reply_photo(photo,caption=caption,parse_mode="HTML",reply_markup=home(c.bot.username))
             return
         except Exception:
             logging.warning("Welcome photo unavailable")
-    await u.effective_message.reply_text(caption,parse_mode="HTML",reply_markup=home())
+    await u.effective_message.reply_text(caption,parse_mode="HTML",reply_markup=home(c.bot.username))
 
 def size_label(size):
     if size is None:
@@ -315,27 +376,49 @@ async def listing(m,c,mode="all",name="",page=0,edit=False,quality="all",languag
     states[key]=state
     while len(states)>30:
         states.pop(next(iter(states)))
-    def filter_button(kind):
-        field,label,_=FILTERS[kind]
+    def filter_button(kind,label):
+        field,_,_=FILTERS[kind]
         chosen=selections[field]
         if chosen!="all":
-            label+=": "+filter_label(kind,chosen)
+            label+=" • "+(f"S{int(chosen):02d}" if kind=="sn" else f"E{int(chosen):02d}" if kind=="ep" else filter_label(kind,chosen))
         return InlineKeyboardButton(label,callback_data=f"fm:{key}:{kind}:0")
-    sendall=InlineKeyboardButton("📦 Send All (page)",callback_data=f"batch:{key}") if rows else InlineKeyboardButton("📦 No files",callback_data="noop")
-    keys=[[filter_button("ep"),sendall],[filter_button("lg"),filter_button("ql")],[filter_button("yr"),filter_button("sn")]]
-    keys.append([InlineKeyboardButton("« Prev",callback_data=f"pg:{key}:{page-1}" if page else "noop"),InlineKeyboardButton(f"{page+1}/{pages}",callback_data="noop"),InlineKeyboardButton("Next »",callback_data=f"pg:{key}:{page+1}" if page+1<pages else "noop")])
-    if m.chat.type=="private":
-        keys.append([InlineKeyboardButton("🔎 New Search",callback_data="search"),InlineKeyboardButton("🏠 Home",callback_data="home")])
-    else:
-        keys.append([InlineKeyboardButton("Open Bot",url=f"https://t.me/{c.bot.username}")])
-    text=escape(f"✦ VJ • SMART FILTER\n\n🔎 Search: {name or mode.title()}\n📂 Files found: {total}\n📄 Page: {page+1}/{pages}")
+
+    keys=[
+        [filter_button("lg","🎭 ᴄʜᴏᴏsᴇ ʟᴀɴɢᴜᴀɢᴇ")],
+        [filter_button("ql","✨ ǫᴜᴀʟɪᴛʏ"),filter_button("yr","📅 ʏᴇᴀʀ")],
+        [filter_button("sn","🍿 sᴇᴀsᴏɴ"),filter_button("ep","🎬 ᴇᴘɪsᴏᴅᴇ")],
+    ]
+    if rows:
+        keys.append([InlineKeyboardButton("♻️ sᴇɴᴅ ᴀʟʟ",url=f"https://t.me/{c.bot.username}?start=batch_{key}")])
+    links_mode=sql("SELECT result_links FROM search_preferences WHERE id=1")[0][0]
+    text=f"<b>📂 Results for {escape(name or mode.title())}</b>\n\n<b>Files found:</b> {total}"
     labels=[FILTERS[k][1]+": "+filter_label(k,selections[FILTERS[k][0]]) for k in FILTERS if selections[FILTERS[k][0]]!="all"]
     if labels:
         text+="\n"+escape(" | ".join(labels))
     if rows:
-        text+="\n\n"+"\n\n".join(f'<a href="https://t.me/{c.bot.username}?start=file_{i}">{escape(size_label(size)+" ➤ "+(n or "Untitled")[:220])}</a>' for i,n,size in rows)
+        links=[]
+        for number,(i,n,size) in enumerate(rows,start=page*PAGE_SIZE+1):
+            label=(size_label(size)+(n or "Untitled")[:220]).strip()
+            url=f"https://t.me/{c.bot.username}?start=file_{i}"
+            if links_mode:
+                links.append(f'♻️ <b><a href="{url}">{escape(label)} ({number})</a></b>')
+            else:
+                keys.append([InlineKeyboardButton("📁 "+label[:90],url=url)])
+        if links:
+            text+="\n\n"+"\n\n".join(links)
     else:
-        text+="\n\nNo matching files. Try fewer words or reset filters."
+        text+="\n\nNo matching files. Change a filter or search again."
+    nav=[]
+    if page>0:
+        nav.append(InlineKeyboardButton("⪻ ʙᴀᴄᴋ",callback_data=f"pg:{key}:{page-1}"))
+    nav.append(InlineKeyboardButton(f"ᴘᴀɢᴇ {page+1}/{pages}",callback_data="noop"))
+    if page+1<pages:
+        nav.append(InlineKeyboardButton("ɴᴇxᴛ ⪼",callback_data=f"pg:{key}:{page+1}"))
+    keys.append(nav)
+    if m.chat.type=="private":
+        keys.append([InlineKeyboardButton("🔎 New Search",callback_data="search"),InlineKeyboardButton("🏠 Home",callback_data="home")])
+    else:
+        keys.append([InlineKeyboardButton("Open Bot",url=f"https://t.me/{c.bot.username}")])
     if corrected:
         text+="\n\n✨ Smart correction: "+escape(corrected[:150])
     elif not rows and suggestions:
@@ -380,38 +463,26 @@ async def search_callback(u,c,d):
         page=max(0,min(int(parts[3]),(len(values)-1)//12))
         choices=values[page*12:(page+1)*12]
         selected=state["selections"][field]
-        keys=[[InlineKeyboardButton(("✓ " if selected==v else "")+filter_label(kind,v),callback_data=f"apply:{key}:{kind}:{v}") for v in choices[i:i+3]] for i in range(0,len(choices),3)]
+        width=2 if kind=="lg" else 3
+        keys=[[InlineKeyboardButton(("✓ " if selected==v else "")+filter_label(kind,v),callback_data=f"apply:{key}:{kind}:{v}") for v in choices[i:i+width]] for i in range(0,len(choices),width)]
         if len(values)>12:
-            keys.append([InlineKeyboardButton("«",callback_data=f"fm:{key}:{kind}:{page-1}" if page else "noop"),InlineKeyboardButton(f"{page+1}/{(len(values)+11)//12}",callback_data="noop"),InlineKeyboardButton("»",callback_data=f"fm:{key}:{kind}:{page+1}" if (page+1)*12<len(values) else "noop")])
-        keys.append([InlineKeyboardButton("« Back",callback_data=f"pg:{key}:{state['page']}")])
-        await q.edit_message_reply_markup(reply_markup=InlineKeyboardMarkup(keys))
+            nav=[]
+            if page:
+                nav.append(InlineKeyboardButton("⪻",callback_data=f"fm:{key}:{kind}:{page-1}"))
+            nav.append(InlineKeyboardButton(f"{page+1}/{(len(values)+11)//12}",callback_data="noop"))
+            if (page+1)*12<len(values):
+                nav.append(InlineKeyboardButton("⪼",callback_data=f"fm:{key}:{kind}:{page+1}"))
+            keys.append(nav)
+        keys.append([InlineKeyboardButton("⪻ ʙᴀᴄᴋ ᴛᴏ ᴍᴀɪɴ ᴘᴀɢᴇ",callback_data=f"pg:{key}:{state['page']}")])
+        from html import escape
+        await q.message.edit_text(f"<b>Choose {escape(field.title())} ↓</b>\n\nSearch: {escape(state['name'] or state['mode'].title())}",parse_mode="HTML",reply_markup=InlineKeyboardMarkup(keys))
         return
+    # Older result keyboards still work until their cached search expires.
     if action in ("batch","batchyes"):
         if q.message.chat.type!="private":
-            await q.message.reply_text("Search in the private bot to send all files from a page.",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Open Bot",url=f"https://t.me/{c.bot.username}")]]))
-            return
-        if not state["ids"]:
-            await q.message.reply_text("No files to send.")
-            return
-        if action=="batch":
-            await q.edit_message_reply_markup(reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(f"Send {len(state['ids'])} files",callback_data=f"batchyes:{key}")],[InlineKeyboardButton("Cancel",callback_data=f"pg:{key}:{state['page']}")]]))
-            return
-        if state.get("batch_used"):
-            await q.message.reply_text("This batch was already requested. Search again to retry.")
-            return
-        # At most one page per confirmed action; normal file access checks apply to every item.
-        state["batch_used"]=True
-        await q.edit_message_reply_markup(reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Back to Results",callback_data=f"pg:{key}:{state['page']}")]]))
-        sent=0
-        for movie_id in state["ids"][:PAGE_SIZE]:
-            result=await deliver_file(u,c,movie_id)
-            if result is None:
-                break
-            if result:
-                sent+=1
-                await asyncio.sleep(1.1)
-        if sent:
-            await q.message.reply_text(f"Sent {sent}/{len(state['ids'])} files from this page.")
+            await q.message.reply_text("Receive all files from this page in private chat.",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("♻️ Send All",url=f"https://t.me/{c.bot.username}?start=batch_{key}")]]))
+        else:
+            await deliver_batch(u,c,key)
         return
     selections=dict(state["selections"])
     page=state["page"]
@@ -429,6 +500,57 @@ async def search_callback(u,c,d):
     await listing(q.message,c,state["mode"],state["name"],page=page,edit=True,**selections)
 
 
+def get_batch_state(c,key):
+    import re
+    if not re.fullmatch(r"[a-f0-9]{12}",key or ""):
+        return None
+    state=c.user_data.get("search_pages",{}).get(key)
+    if not state or int(time.time())-state["created"]>3600 or not state.get("ids"):
+        return None
+    return state
+
+
+async def deliver_batch(u,c,key):
+    if u.effective_chat.type!="private":
+        return
+    m=u.effective_message
+    state=get_batch_state(c,key)
+    if not state:
+        await m.reply_text("This search expired or belongs to another user. Search again.")
+        return
+    # A group result belongs to its original searcher; do not revive disabled group searches.
+    if state["chat"]<0 and not group_filter_enabled(state["chat"]):
+        await m.reply_text("Group filtering is disabled.")
+        return
+    ids=state["ids"][:PAGE_SIZE]
+    if state.get("batch_busy"):
+        await m.reply_text("This batch is already sending.")
+        return
+    if state.get("batch_cursor",0)>=len(ids):
+        await m.reply_text("All files from this page were already requested. Search again for a new batch.")
+        return
+    state["batch_busy"]=True
+    try:
+        while state.get("batch_cursor",0)<len(ids):
+            cursor=state.get("batch_cursor",0)
+            try:
+                delivered=await deliver_file(u,c,ids[cursor],batch_key=key)
+            except Exception:
+                logging.warning("Batch delivery interrupted")
+                await m.reply_text("Delivery interrupted. Tap to retry the remaining files.",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("♻️ Retry remaining",callback_data=f"batchget:{key}")]]))
+                return
+            if delivered is None:
+                # Force-subscribe or verification prompt includes a retry for this same batch.
+                return
+            state["batch_cursor"]=cursor+1
+            if delivered:
+                state["batch_sent"]=state.get("batch_sent",0)+1
+                await asyncio.sleep(1.1)
+        await m.reply_text(f"✅ Sent {state.get('batch_sent',0)}/{len(ids)} files from this page.",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🏠 Home",callback_data="home")]]))
+    finally:
+        state["batch_busy"]=False
+
+
 async def join_request(u,c):
     request=u.chat_join_request
     if request and sql("SELECT id FROM fsub_channels WHERE id=%s",(request.chat.id,)):
@@ -439,7 +561,7 @@ async def membership_changed(u,c):
     if change:
         sql("DELETE FROM fsub_requests WHERE channel=%s AND uid=%s",(change.chat.id,change.new_chat_member.user.id))
 
-async def subscription_ok(u,c,movie_id):
+async def subscription_ok(u,c,movie_id,batch_key=None):
     uid=u.effective_user.id
     if uid==ADMIN or not sql("SELECT enabled FROM fsub_settings WHERE id=1")[0][0]:
         return True
@@ -456,7 +578,7 @@ async def subscription_ok(u,c,movie_id):
         return False
     if missing:
         keys=[[InlineKeyboardButton(f"📢 Join Channel {i}",url=link)] for i,link in enumerate(missing,1)]
-        keys.append([InlineKeyboardButton("✅ Try Again",callback_data=f"movie:{movie_id}")])
+        keys.append([InlineKeyboardButton("✅ Try Again",callback_data=f"batchget:{batch_key}" if batch_key else f"movie:{movie_id}")])
         await u.effective_message.reply_text("Join the required channels, then tap Try Again.",reply_markup=InlineKeyboardMarkup(keys))
         return False
     return True
@@ -470,8 +592,8 @@ async def buttons(u,c):
         if uid!=ADMIN or q.message.chat.type!="private":
             return
         action=d[4:]
-        if action in ("pm","protect"):
-            column="private_enabled" if action=="pm" else "protect"
+        if action in ("pm","protect","resultmode"):
+            column={"pm":"private_enabled","protect":"protect","resultmode":"result_links"}[action]
             sql("UPDATE search_preferences SET "+column+"=NOT "+column+" WHERE id=1")
         if action=="verifystatus":
             enabled,hours,stages,second,third=verification_policy()
@@ -506,8 +628,24 @@ async def buttons(u,c):
         await search_callback(u,c,d)
     elif d=="verify" or d.startswith("verify:"):
         await verification_link(u,c,int(d.split(":")[1]) if ":" in d else None)
+    elif d.startswith("verifybatch:"):
+        key=d.split(":",1)[1]
+        if get_batch_state(c,key):
+            await verification_link(u,c,batch_key=key)
+        else:
+            await q.message.reply_text("Search expired. Please search again.")
+    elif d.startswith("verifybatchhelp:"):
+        key=d.split(":",1)[1]
+        if q.message.chat.type=="private" and get_batch_state(c,key):
+            await q.message.reply_text("Tap Verify Now, follow the shortlink safely, return to the bot, then tap Get All Files.",reply_markup=InlineKeyboardMarkup(verification_buttons(batch_key=key)))
+    elif d.startswith("batchget:"):
+        await deliver_batch(u,c,d.split(":",1)[1])
     elif d=="home":
         await start(u,c)
+    elif d=="features":
+        await features_page(u,c)
+    elif d=="about":
+        await about_page(u,c)
     elif d=="search":
         await q.message.reply_text("Send movie name or /search Name")
     elif d.startswith("payreview:"):
@@ -562,7 +700,7 @@ async def buttons(u,c):
     elif d=="trending":
         rows=sql("SELECT c.id,c.name,COUNT(*) FROM movie_popularity p JOIN catalogue c ON c.id=p.movie_id WHERE p.day>=%s GROUP BY c.id,c.name ORDER BY COUNT(*) DESC,c.id DESC LIMIT 10",(int(time.time())//86400-6,))
         if not rows:
-            await q.message.reply_text("No trending files yet.",reply_markup=home())
+            await q.message.reply_text("No trending files yet.",reply_markup=home(c.bot.username))
         else:
             await q.message.reply_text("Trending files • last 7 days",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(n[:65]+f" ({count})",callback_data=f"movie:{i}")] for i,n,count in rows]+[[InlineKeyboardButton("Home",callback_data="home")]]))
     elif d=="requestmovie":
@@ -570,7 +708,7 @@ async def buttons(u,c):
     elif d.startswith("movie:"):
         await deliver_file(u,c,int(d.split(":")[1]))
 
-async def deliver_file(u,c,movie_id):
+async def deliver_file(u,c,movie_id,batch_key=None):
     if u.effective_chat.type!="private":
         return
     uid=u.effective_user.id
@@ -578,11 +716,15 @@ async def deliver_file(u,c,movie_id):
     if not rows:
         await u.effective_message.reply_text("Movie not found")
         return False
-    if not await subscription_ok(u,c,movie_id):
+    subscribed=await subscription_ok(u,c,movie_id,batch_key=batch_key) if batch_key else await subscription_ok(u,c,movie_id)
+    if not subscribed:
         return
     n,desc,fid,kind,access=rows[0]
     if uid!=ADMIN and not active(uid) and verification_settings()[0] and not verified(uid):
-        await verification_link(u,c,movie_id)
+        if batch_key:
+            await verification_link(u,c,movie_id,batch_key=batch_key)
+        else:
+            await verification_link(u,c,movie_id)
         return
     if fid:
         send={"video":u.effective_message.reply_video,"document":u.effective_message.reply_document,"photo":u.effective_message.reply_photo}.get(kind)
@@ -926,8 +1068,9 @@ async def admin_panel(m,edit=False):
     for label,action,table in (("Force Subscribe","fsub","fsub_settings"),("Verification","verify","verification_settings"),("Auto Delete","delete","delete_settings")):
         enabled=sql("SELECT enabled FROM "+table+" WHERE id=1")[0][0]
         keys.append([InlineKeyboardButton(label+": "+("ON" if enabled else "OFF"),callback_data="adm:"+action)])
-    private_enabled,protect=sql("SELECT private_enabled,protect FROM search_preferences WHERE id=1")[0]
+    private_enabled,protect,result_links=sql("SELECT private_enabled,protect,result_links FROM search_preferences WHERE id=1")[0]
     keys.append([InlineKeyboardButton("Private search: "+("ON" if private_enabled else "OFF"),callback_data="adm:pm"),InlineKeyboardButton("Protect files: "+("ON" if protect else "OFF"),callback_data="adm:protect")])
+    keys.append([InlineKeyboardButton("Result mode: "+("LINKS" if result_links else "BUTTONS"),callback_data="adm:resultmode")])
     keys.append([InlineKeyboardButton("Verification details",callback_data="adm:verifystatus"),InlineKeyboardButton("Refresh Stats",callback_data="adm:refresh")])
     await m.reply_text(f"⚙️ ADMIN CONTROL PANEL\nUsers: {users[0]}\nNew users (24h): {users[1]}\nActive VIP: {members}\nCatalogue: {files}\nUse /commands for advanced controls. /logs for recent errors.",reply_markup=InlineKeyboardMarkup(keys))
 
@@ -1384,6 +1527,8 @@ def main():
     app.add_handler(CommandHandler("logs",logs_command))
     app.add_handler(CommandHandler("backup",backup_command))
     app.add_handler(CommandHandler("start",start))
+    app.add_handler(CommandHandler("help",features_page))
+    app.add_handler(CommandHandler("about",about_page))
     app.add_handler(CommandHandler("verify",verification_link))
     app.add_handler(CommandHandler("myid",myid))
     app.add_handler(CommandHandler("search",search))

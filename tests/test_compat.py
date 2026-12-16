@@ -140,7 +140,7 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
         calls=[]
         def query(q,args=()):
             calls.append((q,args))
-            if q.startswith("SELECT stage,movie_id"): return [(1,42)]
+            if q.startswith("SELECT stage,movie_id"): return [(1,42,None)]
             if q.startswith("WITH consumed"): return [(202,)]
             return []
         with patch.object(bot,"sql",side_effect=query),patch.object(bot,"verification_policy",return_value=(True,12,3,4,4)),patch.object(bot,"active",return_value=False),patch.object(bot,"next_verification",return_value=1):

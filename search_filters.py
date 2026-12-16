@@ -4,8 +4,8 @@ from datetime import date
 
 PAGE_SIZE = 8
 FILTERS = {
-    "lg": ("language", "Languages", ("all", "hindi", "english", "dual", "tamil", "telugu", "malayalam", "kannada", "bengali", "marathi", "punjabi", "japanese", "korean", "multi")),
-    "ql": ("quality", "Qualities", ("all", "360p", "480p", "720p", "1080p", "1440p", "4k", "hdr", "hevc", "web-dl", "blu-ray")),
+    "lg": ("language", "Languages", ("all", "hindi", "english", "telugu", "tamil", "kannada", "malayalam", "bengali", "marathi", "gujarati", "punjabi", "dual", "multi", "japanese", "korean")),
+    "ql": ("quality", "Qualities", ("all", "hdrip", "web-dl", "blu-ray", "hdr", "fhd", "240p", "360p", "480p", "540p", "720p", "960p", "1080p", "1440p", "2k", "2160p", "4k", "5k", "8k", "hevc")),
     "ep": ("episode", "Episodes", ("all",) + tuple(str(n) for n in range(1, 201))),
     "sn": ("season", "Seasons", ("all",) + tuple(str(n) for n in range(1, 51))),
     "yr": ("year", "Years", ("all",) + tuple(str(n) for n in range(date.today().year + 1, 1899, -1))),
@@ -18,7 +18,7 @@ def filter_label(kind, value):
     if value == "all":
         return "All"
     if kind in ("ep", "sn"):
-        return ("E" if kind == "ep" else "S") + value.zfill(2)
+        return ("Episode " if kind == "ep" else "Season ") + value.zfill(2)
     return value.upper() if kind == "ql" else value.title()
 
 
@@ -30,7 +30,7 @@ def pattern_for(kind, value):
     if kind == "ep":
         return rf"(^|[^[:alnum:]]|s[[:digit:]]+|e[[:digit:]]+)(e|ep[ ._-]*|episode[ ._-]*)0*{int(value)}([^[:digit:]]|$)"
     aliases = {
-        "4k": "4k|2160p", "dual": "dual([ ._-]*audio)?",
+        "4k": "4k|2160p", "2160p": "2160p|4k", "2k": "2k|1440p", "fhd": "fhd|1080p", "5k": "5k|2880p", "8k": "8k|4320p", "hdrip": "hd[ ._-]*rip", "dual": "dual([ ._-]*audio)?",
         "multi": "multi([ ._-]*audio)?", "hevc": "hevc|x265|h265",
         "web-dl": "web[ ._-]*dl|webrip", "blu-ray": "blu[ ._-]*ray|bdrip|brrip",
     }
