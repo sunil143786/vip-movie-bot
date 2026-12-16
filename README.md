@@ -76,8 +76,10 @@ Never commit their values. The app uses the existing requirements.txt unchanged.
 - **Biisal-style indexing:** in private chat, send /index, forward the channel's
   last message (any message type) or paste its Telegram post link, then enter the
   number of message IDs to skip (0 starts at ID 1). Tap YES to begin or CLOSE to
-  cancel. Both the owner and the bot must be admins of the channel; protected
-  channels are not indexed. Index only media you have distribution rights to.
+  cancel. Only the bot must be an administrator of the source channel; the
+  configured ADMIN_ID operator does not need a channel admin/owner role. Index
+  commands remain restricted to the configured bot operator. Protected channels
+  are not indexed. Index only media you have distribution rights to.
   With API_ID/API_HASH set, fast MTProto reads up to 100 message IDs at once.
   Each batch saves metadata and advances its checkpoint in one database transaction;
   progress includes actual scan speed and estimated time. Telegram FloodWait limits

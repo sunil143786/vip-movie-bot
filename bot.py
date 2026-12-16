@@ -888,18 +888,31 @@ def preferred_index_transport():
     return "mtproto" if index_credentials_ready() else "botapi"
 
 
+class IndexChannelError(ValueError):
+    """Fixed, safe diagnostic text for a channel permission check."""
+
+
 async def authorized_index_channel(c,reference):
-    """Resolve to a channel ID and require bot-owner and bot admin privileges."""
-    chat=await c.bot.get_chat(reference)
+    """Require the bot to be a channel admin; the configured operator need not be."""
+    try:
+        chat=await c.bot.get_chat(reference)
+    except Exception:
+        raise IndexChannelError("Channel unavailable. Add the bot as an administrator in the original channel and send its post link again.") from None
     if chat.type!="channel":
-        raise ValueError("Only channels can be indexed.")
+        raise IndexChannelError("Only channels can be indexed.")
     if getattr(chat,"has_protected_content",False):
-        raise ValueError("This channel restricts saving content.")
-    for user_id in (ADMIN,c.bot.id):
-        member=await c.bot.get_chat_member(chat.id,user_id)
-        if member.status not in ("administrator","creator"):
-            raise ValueError("You and the bot must be channel admins.")
+        raise IndexChannelError("This channel restricts saving content and cannot be indexed.")
+    try:
+        member=await c.bot.get_chat_member(chat.id,c.bot.id)
+    except Exception:
+        raise IndexChannelError("Could not check the bot's channel membership. Verify the bot is an administrator in the original channel.") from None
+    if member.status not in ("administrator","creator"):
+        raise IndexChannelError("The bot is not a channel administrator. Add the bot as an administrator and try again.")
     return chat
+
+
+def index_channel_error(exc):
+    return str(exc) if isinstance(exc,IndexChannelError) else "Channel check failed. Verify the original channel and bot administrator access."
 
 
 def index_wizard_state(c):
@@ -941,9 +954,14 @@ async def index_command(u,c):
             first,last=(1,message_id(c.args[0])) if len(c.args)==1 else tuple(message_id(i) for i in c.args)
             if first>last:
                 raise ValueError()
-            chat=await authorized_index_channel(c,int(INDEX_CHANNEL))
-        except Exception:
+            channel=int(INDEX_CHANNEL)
+        except (ValueError,TypeError):
             await m.reply_text("Use /index without arguments, or /index FIRST_ID LAST_ID with your configured channel.")
+            return
+        try:
+            chat=await authorized_index_channel(c,channel)
+        except Exception as exc:
+            await m.reply_text(index_channel_error(exc))
             return
         await index_confirm(m,c,chat,first,last)
         return
@@ -956,8 +974,8 @@ async def index_command(u,c):
         else:
             try:
                 chat=await authorized_index_channel(c,reference)
-            except Exception:
-                await m.reply_text("Channel unavailable, protected or not authorized. You and the bot must be channel admins.")
+            except Exception as exc:
+                await m.reply_text(index_channel_error(exc))
                 return
             c.user_data["index_wizard"]={"stage":"skip","channel":str(chat.id),"title":chat.title or str(chat.id),"last":last,"at":time.time()}
             await m.reply_text(f"Channel: {chat.title or chat.id}\nLast message ID: {last}\n\nSend skip message number (0 = start from first message).")
@@ -990,8 +1008,8 @@ async def index_wizard_input(u,c):
             raise ApplicationHandlerStop
         try:
             chat=await authorized_index_channel(c,reference)
-        except Exception:
-            await m.reply_text("Channel unavailable, protected or not authorized. Make sure you and the bot are admins of the channel.")
+        except Exception as exc:
+            await m.reply_text(index_channel_error(exc))
             raise ApplicationHandlerStop
         c.user_data["index_wizard"]={"stage":"skip","channel":str(chat.id),"title":chat.title or str(chat.id),"last":last,"at":time.time()}
         await m.reply_text(f"Channel: {chat.title or chat.id}\nLast message ID: {last}\n\nSend skip message number (0 = start from first message).")
@@ -1003,9 +1021,9 @@ async def index_wizard_input(u,c):
             raise ApplicationHandlerStop
         try:
             chat=await authorized_index_channel(c,int(state["channel"]))
-        except Exception:
+        except Exception as exc:
             index_wizard_clear(c)
-            await m.reply_text("Channel access changed. Start again with /index.")
+            await m.reply_text(index_channel_error(exc)+" Start again with /index.")
             raise ApplicationHandlerStop
         await index_confirm(m,c,chat,first,state["last"])
     else:
@@ -1048,9 +1066,9 @@ async def index_confirmation(u,c,d):
         return
     try:
         chat=await authorized_index_channel(c,int(state["channel"]))
-    except Exception:
+    except Exception as exc:
         index_wizard_clear(c)
-        await q.edit_message_text("Channel unavailable or authorization changed.")
+        await q.edit_message_text(index_channel_error(exc))
         return
     index_wizard_clear(c)
     started=await launch_index(c,str(chat.id),state["first"],state["last"],q.message,register=True,title=chat.title,transport=state["transport"])
@@ -1072,8 +1090,8 @@ async def resume_index(c,m,job=None):
         return
     try:
         chat=await authorized_index_channel(c,int(channel))
-    except Exception:
-        await m.reply_text("Channel access is unavailable. Make sure you and the bot are admins.")
+    except Exception as exc:
+        await m.reply_text(index_channel_error(exc))
         return
     if transport=="mtproto" and not index_credentials_ready():
         if m.chat.type!="private":

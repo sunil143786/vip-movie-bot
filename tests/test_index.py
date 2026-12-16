@@ -90,6 +90,55 @@ class TestIndexWizard(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             await bot.authorized_index_channel(c,-10012345)
 
+    async def test_bot_admin_alone_can_index(self):
+        u,c,m=self.create()
+        channel=NS(id=-1001234567890,title="Authorized channel",type="channel")
+        bot_id=bot.ADMIN+100
+        async def membership(chat_id,user_id):
+            self.assertEqual(chat_id,channel.id)
+            if user_id==bot_id:
+                return NS(status="administrator")
+            return NS(status="member")
+        c.bot=NS(id=bot_id,get_chat=AsyncMock(return_value=channel),
+                 get_chat_member=AsyncMock(side_effect=membership))
+        m.reply_to_message=NS(forward_origin=NS(chat=channel,message_id=300))
+        with patch.object(bot,"index_credentials_ready",return_value=True),patch.object(bot,"sql",return_value=[]),patch.object(bot,"launch_index",AsyncMock(return_value=True)) as launch:
+            await bot.index_command(u,c)
+            self.assertEqual(c.user_data["index_wizard"]["stage"],"skip")
+            m.text="0"
+            with self.assertRaises(bot.ApplicationHandlerStop):
+                await bot.index_wizard_input(u,c)
+            state=c.user_data["index_wizard"]
+            u.callback_query=NS(message=m,edit_message_text=AsyncMock())
+            await bot.index_confirmation(u,c,"ixconfirm:"+state["nonce"])
+            launch.assert_awaited_once_with(c,str(channel.id),1,300,m,register=True,title=channel.title,transport="mtproto")
+        self.assertEqual(c.bot.get_chat_member.await_count,3)
+        self.assertTrue(all(call.args==(channel.id,bot_id) for call in c.bot.get_chat_member.await_args_list))
+
+    async def test_protected_channel_still_denied(self):
+        _,c,_=self.create()
+        c.bot=NS(id=999,get_chat=AsyncMock(return_value=NS(type="channel",id=-10012345,has_protected_content=True)),get_chat_member=AsyncMock())
+        with self.assertRaisesRegex(bot.IndexChannelError,"restricts saving content"):
+            await bot.authorized_index_channel(c,-10012345)
+        c.bot.get_chat_member.assert_not_awaited()
+
+    async def test_permission_error_explains_missing_bot_role(self):
+        u,c,m=self.create()
+        channel=NS(id=-10012345,type="channel")
+        c.bot=NS(id=999,get_chat=AsyncMock(return_value=channel),get_chat_member=AsyncMock(return_value=NS(status="member")))
+        m.reply_to_message=NS(forward_origin=NS(chat=channel,message_id=42))
+        await bot.index_command(u,c)
+        self.assertIn("bot is not a channel administrator",m.reply_text.await_args.args[0])
+        self.assertNotIn("index_wizard",c.user_data)
+
+    async def test_unreachable_channel_safe_error(self):
+        _,c,_=self.create()
+        c.bot=NS(id=999,get_chat=AsyncMock(side_effect=RuntimeError("private error data")),get_chat_member=AsyncMock())
+        with self.assertRaises(bot.IndexChannelError) as exc:
+            await bot.authorized_index_channel(c,-10012345)
+        self.assertIn("Channel unavailable",str(exc.exception))
+        self.assertNotIn("private error data",str(exc.exception))
+
     async def test_close_does_not_start(self):
         u,c,m=self.create()
         channel=NS(id=-1001234567890,title="Authorized",type="channel")
