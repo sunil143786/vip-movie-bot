@@ -30,9 +30,15 @@ def mtproto_configured():
 
 
 def browser_base():
-    """Accept existing root webhook URLs and URLs ending in /telegram."""
+    """Normalize a public Koyeb hostname or an explicit HTTPS webhook URL.
+
+    Do not accept arbitrary bare domains, credentials, query strings or paths.
+    """
     try:
-        url=urlparse(os.getenv("WEBHOOK_URL","").strip())
+        raw=os.getenv("WEBHOOK_URL","").strip()
+        if re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.koyeb\.app(?:/telegram)?/?",raw,re.IGNORECASE):
+            raw="https://"+raw
+        url=urlparse(raw)
         if (url.scheme=="https" and url.hostname and not url.username and not url.password
                 and url.path.rstrip("/") in ("","/telegram") and not url.query and not url.fragment
                 and not url.params):

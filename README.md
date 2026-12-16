@@ -176,7 +176,8 @@ Force Subscribe variables below simplify setup.
   automatically ON on deploy; /streamoff is an emergency disable until the next
   deployment or /streamon. Eligible unprotected videos always show Watch Online
   and Download. Existing API_ID, API_HASH, HTTPS WEBHOOK_URL (root or /telegram)
-  and WEBHOOK_SECRET are required for working browser URLs. If a legacy catalogue
+  and WEBHOOK_SECRET are required for working browser URLs. A bare public
+  Koyeb service hostname is normalized to HTTPS; a full HTTPS URL is preferred. If a legacy catalogue
   row lacks size, Telegram delivery fills it automatically and refreshes the
   buttons. Otherwise a callback offers a secure link or reports what is missing,
   instead of silently hiding the buttons. No new variables are required. Protected

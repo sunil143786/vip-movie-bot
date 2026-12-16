@@ -37,6 +37,14 @@ class TestVideoButtons(unittest.IsolatedAsyncioTestCase):
             self.assertIn("API_HASH",media_stream.configuration_issue())
             self.assertFalse(media_stream.configured())
 
+    def test_bare_koyeb_domain_normalizes_without_exposing_paths(self):
+        with patch.dict(os.environ,{**ENV,"WEBHOOK_URL":"example-service-123.koyeb.app/"}):
+            self.assertTrue(media_stream.configured())
+            self.assertEqual(media_stream.browser_base(),"https://example-service-123.koyeb.app")
+        for raw in ("example.invalid/","example.koyeb.app/private-path","example.koyeb.app?token=bad","http://example.koyeb.app"):
+            with patch.dict(os.environ,{**ENV,"WEBHOOK_URL":raw}):
+                self.assertIsNone(media_stream.browser_base())
+
     async def test_delivery_updates_size_and_refreshes_direct_urls(self):
         sent=NS(chat_id=202,message_id=4,video=NS(file_size=3_000_000_000),edit_reply_markup=AsyncMock())
         m=NS(reply_text=AsyncMock(),reply_video=AsyncMock(return_value=sent),reply_document=AsyncMock(),reply_photo=AsyncMock())
