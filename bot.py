@@ -1664,6 +1664,12 @@ async def text_search(u,c):
             await font_result(u,c,value)
             return
         c.user_data.pop("font_until",None)
+    # Direct redemption works without a command or prompt and independently of search.
+    # Existing explicit support/admin/font/voice/other input flows keep priority.
+    if vip_features.private(u) and vip_features.is_redeem_code(value):
+        lang=await vip_features.lang_for(db_query,u.effective_user.id)
+        await vip_features.redeem(u.effective_message,db_query,u.effective_user.id,value,lang)
+        return
     if u.effective_user.id!=ADMIN and not (await db_query("SELECT private_enabled FROM search_preferences WHERE id=1"))[0][0]:
         return
     await listing(u.effective_message,c,name=value)

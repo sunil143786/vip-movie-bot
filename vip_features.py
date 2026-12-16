@@ -149,6 +149,11 @@ async def alert_worker_once(bot,db,now=None):
             pass
 
 
+def is_redeem_code(value):
+    """Exact issued free VIP code; do not interpret arbitrary movie titles as codes."""
+    return isinstance(value,str) and re.fullmatch(r"VJ-[A-Fa-f0-9]{16}",value.strip(),re.IGNORECASE|re.ASCII) is not None
+
+
 def code_hash(code):
     return hashlib.sha256(code.strip().upper().encode()).hexdigest()
 
@@ -160,11 +165,11 @@ async def make_code(m,db,days,uses,hours):
     code="VJ-"+secrets.token_hex(8).upper()
     now=int(time.time())
     await db("INSERT INTO vip_codes(digest,days,remaining,expires,created) VALUES (%s,%s,%s,%s,%s)",(code_hash(code),days,uses,now+hours*3600,now))
-    await m.reply_text(f"🎟️ New redeem code\n\n{code}\nVIP: {days} days • {uses} use(s) • expires in {hours} hours.\nShare only with intended recipients. The plaintext code is shown once.")
+    await m.reply_text(f"🎟️ New redeem code\n\n{code}\nVIP: {days} days • {uses} use(s) • expires in {hours} hours.\nShare only with intended recipients. They can send the code alone in the private bot chat (no command needed). The plaintext code is shown once.")
 
 
 async def redeem(m,db,uid,value,lang):
-    if not re.fullmatch(r"VJ-[A-Fa-f0-9]{16}",value.strip(),re.IGNORECASE):
+    if not is_redeem_code(value):
         await m.reply_text(tr(lang,"Invalid code format.","कूपन सही नहीं है।"))
         return
     now=int(time.time())
@@ -176,7 +181,7 @@ async def redeem(m,db,uid,value,lang):
                   (code_hash(value),now,uid,now,now,now))
     if not rows:
         await m.reply_text(tr(lang,"Code expired, exhausted, invalid, or already redeemed.","कूपन समाप्त, गलत या पहले इस्तेमाल हो चुका है।"));return
-    await m.reply_text(tr(lang,"👑 Premium activated!","👑 प्रीमियम सक्रिय हो गया!"))
+    await m.reply_text(tr(lang,"👑 Premium activated!","👑 प्रीमियम सक्रिय हो गया!"),reply_markup=M([[B(tr(lang,"👑 My VIP","👑 मेरा VIP"),callback_data="vf:vip")]]))
 
 
 async def gift_recipient(m,db,uid,value,lang,plans):
@@ -395,7 +400,7 @@ async def route(u,c,db,data,plans,owner=False):
     elif action in ("watchlist","history"):await show_list(m,db,uid,action,lang)
     elif action in ("redeem","gift","details","coupon"):
         set_state(c,action)
-        prompts={"coupon":("🎟️ Send a discount coupon (VC-…). One use is reserved when an invoice is created; pay with Stars only if you want VIP.","🎟️ डिस्काउंट कूपन भेजें (VC-…). भुगतान Stars से होगा।"),"redeem":("🎟️ Send your redeem code.","🎟️ कूपन भेजें।"),"gift":("🎁 Send the recipient's Telegram numeric ID (they must have started the bot).","🎁 दूसरे सदस्य की Telegram ID भेजें।"),"details":("🎬 Send a movie or series title (optionally include year).","🎬 फ़िल्म या सीरीज़ का नाम भेजें।")}
+        prompts={"coupon":("🎟️ Send a discount coupon (VC-…). One use is reserved when an invoice is created; pay with Stars only if you want VIP.","🎟️ डिस्काउंट कूपन भेजें (VC-…). भुगतान Stars से होगा।"),"redeem":("🎟️ Send your redeem code here or directly in the private bot chat. No command needed.","🎟️ अपना रिडीम कोड सीधे निजी चैट में भेजें। कोई कमांड ज़रूरी नहीं है।"),"gift":("🎁 Send the recipient's Telegram numeric ID (they must have started the bot).","🎁 दूसरे सदस्य की Telegram ID भेजें।"),"details":("🎬 Send a movie or series title (optionally include year).","🎬 फ़िल्म या सीरीज़ का नाम भेजें।")}
         await m.reply_text(tr(lang,*prompts[action]),reply_markup=M([[B("Cancel",callback_data="vf:cancel")]]))
     elif action=="cancel":clear_state(c);await m.reply_text(tr(lang,"Cancelled.","रद्द किया गया।"))
     elif action=="search":clear_state(c);await m.reply_text(tr(lang,"🔎 Send a title. Smart Search automatically corrects likely spelling errors and suggests close matches.","🔎 नाम भेजें। स्मार्ट सर्च वर्तनी सुधार और सुझाव देता है।"))

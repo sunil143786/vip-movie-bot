@@ -167,7 +167,7 @@ are retained. File delivery has Save and Details alongside the existing buttons.
 - **Redeem code:** admin Dashboard has buttons to issue a one-use 7- or 30-day code,
   valid for 24 hours. `/makecode DAYS USES HOURS` supports 1–365 days, 1–100 users,
   1–720 hours. Only a hash is stored; one redemption per user, remaining uses and
-  expiry are checked atomically. Codes add time to existing valid Premium.
+  expiry are checked atomically. Codes add time to existing valid Premium. Send the full VJ-… code alone in the normal private bot chat (no command or button needed). Existing /redeem and Redeem Code button still work; active support or other input modes take priority.
 - **Gift VIP:** enter the recipient's numeric Telegram ID (must already have started
   this bot), choose a duration, review the Stars invoice and pay once. The recipient,
   not the payer, receives the membership. No new BharatPe purchase flow or recurring
@@ -233,7 +233,7 @@ The compact /start menu has one **⚡ Advanced Features** button for Smart Searc
 | 🔔 New Movie / Series Alerts | `/alerts` — opt-in daily digest of newly added authorized catalogue entries (not bulk index imports). |
 | 📅 Coming Soon | `/coming` — owner-entered upcoming title and date, not a guaranteed release or availability. |
 | 🎲 Surprise Me | `/surprise` — a random-ish catalogue suggestion using a bounded ID lookup; file delivery still uses normal access checks. |
-| 🎟 Discount Coupon | `/coupon CODE` — creates a discounted Telegram Stars invoice; VIP activates only on successful payment. Free VIP codes still use `/redeem`. |
+| 🎟 Discount Coupon | `/coupon CODE` — creates a discounted Telegram Stars invoice; VIP activates only on successful payment. Free VIP codes can be sent directly in private chat; `/redeem` also works. |
 | 🎁 Gift VIP | `/gift USER_ID` — one-time Stars gift to another registered eligible user. |
 | ⏳ VIP Expiry | 24-hour renewal reminder (while service is running), plus exact expiry on the My VIP card. |
 | ⭐ Feedback | `/feedback` — change your rating or send written feedback via private Support. |

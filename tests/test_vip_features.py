@@ -49,6 +49,42 @@ class VIPTests(unittest.IsolatedAsyncioTestCase):
         await vf.redeem(m,db,202,code,'en')
         self.assertIn('already redeemed',m.reply_text.await_args.args[0])
 
+    async def test_direct_redeem_without_command_or_prompt(self):
+        u=self.update()
+        u.effective_message.text=" vj-0011223344556677 "
+        c=NS(user_data={})
+        db=AsyncMock(side_effect=[[("en",)],[(1234,)]])
+        with patch.object(bot,"db_query",db),patch.object(bot,"listing",AsyncMock()) as search:
+            await bot.text_search(u,c)
+            search.assert_not_awaited()
+        self.assertEqual(db.await_count,2)
+        self.assertIn("vip_code_claims",db.await_args.args[0])
+        self.assertEqual(db.await_args.args[1][0],vf.code_hash(u.effective_message.text))
+        self.assertIn("activated",u.effective_message.reply_text.await_args.args[0])
+        self.assertEqual(u.effective_message.reply_text.await_args.kwargs["reply_markup"].inline_keyboard[0][0].callback_data,"vf:vip")
+
+    async def test_direct_expired_code_not_searched(self):
+        u=self.update()
+        u.effective_message.text="VJ-0011223344556677"
+        db=AsyncMock(side_effect=[[],[]])
+        with patch.object(bot,"db_query",db),patch.object(bot,"listing",AsyncMock()) as search:
+            await bot.text_search(u,NS(user_data={}))
+            search.assert_not_awaited()
+        self.assertIn("expired",u.effective_message.reply_text.await_args.args[0])
+
+    async def test_direct_code_does_not_override_active_support(self):
+        u=self.update()
+        u.effective_message.text="VJ-0011223344556677"
+        with patch.object(bot,"support_text",AsyncMock(return_value=True)),patch.object(bot,"db_query",AsyncMock()) as db:
+            await bot.text_search(u,NS(user_data={}))
+            db.assert_not_awaited()
+
+    def test_direct_code_must_be_exact_free_vip_code(self):
+        self.assertTrue(vf.is_redeem_code(" VJ-0011223344556677 "))
+        self.assertFalse(vf.is_redeem_code("Movie VJ-0011223344556677"))
+        self.assertFalse(vf.is_redeem_code("VC-0011223344556677"))
+        self.assertFalse(vf.is_redeem_code("VJ-123"))
+
     async def test_code_creation_admin_menu_only(self):
         for uid in (202,bot.ADMIN):
             u=self.update(uid);u.callback_query.data='adm:code7';c=NS(user_data={})

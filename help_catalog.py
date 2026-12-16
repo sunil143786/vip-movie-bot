@@ -26,7 +26,7 @@ MEMBER_SECTIONS = (
         ("trial", "", f"Claim a one-time {extras.TRIAL_MINUTES}-minute VIP trial"),
         ("refer", "", "Refer new users and earn VIP time"),
         ("gift", "[USER_ID]", "Gift VIP through Telegram Stars"),
-        ("redeem", "[CODE]", "Redeem a free VIP code"),
+        ("redeem", "[CODE]", "Redeem a free VIP code (or send code alone in private chat)"),
         ("vip", "", "View your VIP badge and expiry card"),
         ("coupon", "[CODE]", "Use a Stars discount coupon"),
         ("utr", "PLAN UTR", "Submit an actual previous payment receipt"),
@@ -206,7 +206,7 @@ def features_text():
         f"• Free Trial — {extras.TRIAL_MINUTES} minutes, once per account\n"
         f"• Refer & Earn — {extras.REFERRALS_PER_REWARD} qualifying invitations = {extras.REWARD_DAYS} day VIP\n"
         "• VIP Badge / My VIP card (exact expiry & remaining time)\n"
-        "• Redeem free VIP codes, Stars discount coupons, Gift VIP & 24-hour expiry reminders\n\n"
+        "• Redeem free VIP codes (send code alone; no command), Stars discount coupons, Gift VIP & 24-hour expiry reminders\n\n"
         "🎨 PREMIUM TOOLS\n"
         "• Stylish Fonts & copyable Unicode text\n"
         "• Hindi / English voice generation\n"
