@@ -19,16 +19,17 @@ class TestVideoButtons(unittest.IsolatedAsyncioTestCase):
         context=NS(bot_data={})
         with patch.object(bot,"db_query",AsyncMock()) as query:
             keys=await bot.file_action_keys(context,202,42,"example.mkv",FID,"video",None,False,True,10,True)
-        self.assertEqual(keydata(keys),["browser:watch:42","browser:download:42","quality:42","plans"])
+        self.assertEqual(keydata(keys),["browser:watch:42","browser:download:42","quality:42","plans","support"])
         query.assert_not_awaited()
         keys=await bot.file_action_keys(context,202,42,"example.mkv",FID,"video",None,False,True,10,False)
         self.assertNotIn("quality:42",keydata(keys))
         self.assertNotIn("home",keydata(keys))
+        self.assertEqual(keydata(keys)[-2:],["plans","support"])
 
     async def test_protected_has_locked_controls_but_never_urls(self):
         with patch.object(bot,"db_query",AsyncMock()) as db:
             keys=await bot.file_action_keys(NS(bot_data={"stream_server":True}),202,42,"movie.mkv",FID,"video",500,True,True,10,True)
-        self.assertEqual(keydata(keys),["browser:watch:42","browser:download:42","quality:42","plans"])
+        self.assertEqual(keydata(keys),["browser:watch:42","browser:download:42","quality:42","plans","support"])
         self.assertEqual([button.text for button in keys[0]],["🔒 Streaming","🔒 Download"])
         self.assertTrue(all(not getattr(button,"url",None) for button in keys[0]))
         db.assert_not_awaited()
@@ -115,7 +116,9 @@ class TestVideoButtons(unittest.IsolatedAsyncioTestCase):
         initial=m.reply_video.await_args.kwargs["reply_markup"].inline_keyboard
         self.assertIn("quality:42",keydata(initial))
         self.assertNotIn("home",keydata(initial))
+        self.assertEqual(keydata(initial)[-2:],["plans","support"])
         refreshed=sent.edit_reply_markup.await_args.kwargs["reply_markup"].inline_keyboard
+        self.assertEqual(keydata(refreshed)[-2:],["plans","support"])
         self.assertEqual(refreshed[0][0].text,"▶️ Streaming")
         self.assertTrue(refreshed[0][0].url.startswith("https://example.invalid/watch/"))
         self.assertTrue(refreshed[0][1].url.startswith("https://example.invalid/download/"))

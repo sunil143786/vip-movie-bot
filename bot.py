@@ -978,7 +978,8 @@ async def file_action_keys(c,uid,movie_id,name,fid,kind,size,protected,enabled,m
     preview=quality_button(c,is_premium,movie_id,name,kind,size)
     if preview:
         keys.append(preview)
-    keys.append([InlineKeyboardButton("💎 Premium",callback_data="plans")])
+    keys.append([InlineKeyboardButton("💎 Premium",callback_data="plans"),
+                 InlineKeyboardButton("💬 Support",callback_data="support")])
     return keys
 
 

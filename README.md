@@ -89,7 +89,7 @@ Force Subscribe variables below simplify setup.
   bot's own VJ branding and configured welcome text are retained. Free Access is
   not a separate start-menu button: file delivery still offers free verification
   or Premium when required, and /verify remains available.
-- /support — Support button on the start menu for free and Premium members.
+- /support — Support button on the start menu and file delivery for free and Premium members.
   Type one private text message; the bot relays it directly to ADMIN_ID (not
   the log channel). The admin taps Reply and types a response; the member can
   reply again in the bot. No new variables or public support username are
