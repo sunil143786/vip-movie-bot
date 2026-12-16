@@ -69,7 +69,12 @@ def sql(query, args=()):
     connection=DB_POOL.connection() if DB_POOL is not None else psycopg.connect(os.environ["DATABASE_URL"],sslmode="require")
     with connection as db:
         with db.cursor() as cur:
-            cur.execute(query, args)
+            # No bind parameters: use unparameterized execution so SQL percent
+            # signs (e.g. LIKE patterns or migration blocks) remain literal.
+            if args:
+                cur.execute(query, args)
+            else:
+                cur.execute(query)
             return cur.fetchall() if cur.description else []
 
 

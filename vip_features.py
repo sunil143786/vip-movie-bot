@@ -16,7 +16,7 @@ from telegram import InlineKeyboardButton as B, InlineKeyboardMarkup as M, Label
 SCHEMA = (
     "CREATE TABLE IF NOT EXISTS vip_user_settings (uid BIGINT PRIMARY KEY, lang TEXT NOT NULL DEFAULT 'en' CHECK(lang IN ('en','hi','ta','te')), alerts BOOLEAN NOT NULL DEFAULT FALSE, alert_cursor BIGINT NOT NULL DEFAULT 0, alert_next BIGINT NOT NULL DEFAULT 0, history BOOLEAN NOT NULL DEFAULT TRUE)",
     "DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='vip_user_settings'::regclass "
-    "AND conname='vip_user_settings_lang_check' AND pg_get_constraintdef(oid) NOT LIKE '%''ta''%') THEN "
+    "AND conname='vip_user_settings_lang_check' AND strpos(pg_get_constraintdef(oid), '''ta''') = 0) THEN "
     "ALTER TABLE vip_user_settings DROP CONSTRAINT vip_user_settings_lang_check, "
     "ADD CONSTRAINT vip_user_settings_lang_check CHECK(lang IN ('en','hi','ta','te')); END IF; END; $$",
     "CREATE TABLE IF NOT EXISTS vip_watchlist (uid BIGINT NOT NULL, movie_id BIGINT NOT NULL REFERENCES catalogue(id) ON DELETE CASCADE, saved_at BIGINT NOT NULL, PRIMARY KEY(uid,movie_id))",
