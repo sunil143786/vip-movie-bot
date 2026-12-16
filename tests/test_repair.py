@@ -125,3 +125,54 @@ class TestBotApiIndex(unittest.IsolatedAsyncioTestCase):
         self.assertIn("INDEXING PAUSED",progress.edit_text.await_args.args[0])
         api.delete_message.assert_not_awaited()
 
+
+
+class TestAccessReason(unittest.IsolatedAsyncioTestCase):
+    def update(self):
+        m=NS(reply_text=AsyncMock())
+        u=NS(effective_chat=NS(type="private"),effective_user=NS(id=202),effective_message=m)
+        c=NS(bot=NS(username="test_catalogue_bot"),bot_data={})
+        return u,c,m
+
+    async def test_premium_button_explains_bypass_without_home_keyboard(self):
+        u,c,m=self.update()
+        with patch.object(bot,"verification_policy",return_value=(True,12,1,0,0)),patch.object(bot,"active",return_value=True),patch.object(bot,"next_verification") as next_step:
+            await bot.verification_link(u,c)
+        next_step.assert_not_called()
+        self.assertIn("Your Premium is active",m.reply_text.await_args.args[0])
+        self.assertNotIn("reply_markup",m.reply_text.await_args.kwargs)
+
+    async def test_off_message_is_distinct(self):
+        u,c,m=self.update()
+        with patch.object(bot,"verification_policy",return_value=(False,12,1,0,0)),patch.object(bot,"active",return_value=False):
+            await bot.verification_link(u,c)
+        self.assertIn("Verification is OFF",m.reply_text.await_args.args[0])
+        self.assertNotIn("reply_markup",m.reply_text.await_args.kwargs)
+
+    async def test_already_verified_shows_remaining_validity(self):
+        u,c,m=self.update()
+        with patch.object(bot,"verification_policy",return_value=(True,12,1,0,0)),patch.object(bot,"active",return_value=False),patch.object(bot,"sql",return_value=[(int(time.time())+3600,)]):
+            await bot.verification_link(u,c)
+        self.assertIn("Already verified",m.reply_text.await_args.args[0])
+        self.assertIn("1h",m.reply_text.await_args.args[0])
+
+    async def test_unverified_free_user_offered_both_paths(self):
+        u,c,m=self.update()
+        response=NS(raise_for_status=lambda:None,json=lambda:{"status":"success","shortenedUrl":"https://softurl.in/test-link"})
+        client=NS(get=AsyncMock(return_value=response))
+        from unittest.mock import MagicMock
+        factory=MagicMock()
+        factory.return_value.__aenter__=AsyncMock(return_value=client)
+        factory.return_value.__aexit__=AsyncMock(return_value=False)
+        queries=[]
+        def sql(q,args=()):
+            queries.append((q,args))
+            return []
+        with patch.object(bot,"verification_policy",return_value=(True,12,1,0,0)),patch.object(bot,"active",return_value=False),patch.object(bot,"sql",side_effect=sql),patch.object(bot.httpx,"AsyncClient",factory),patch.dict(os.environ,{"SOFTURL_API":"test-placeholder"}):
+            await bot.verification_link(u,c,42)
+        text=m.reply_text.await_args.args[0]
+        self.assertIn("One step",text)
+        rows=m.reply_text.await_args.kwargs["reply_markup"].inline_keyboard
+        self.assertEqual(rows[0][0].url,"https://softurl.in/test-link")
+        self.assertEqual(rows[2][0].callback_data,"plans")
+        self.assertTrue(any("INSERT INTO verification_tokens" in q and args[3:5]==(1,42) for q,args in queries))

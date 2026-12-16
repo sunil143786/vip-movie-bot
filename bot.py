@@ -187,6 +187,21 @@ def verification_buttons(movie_id=None,batch_key=None):
     ]
 
 
+def current_verification_message(uid,enabled,is_premium):
+    """Explain exactly why a user does not need another challenge."""
+    if is_premium:
+        return "💎 Your Premium is active. You can receive files without verification."
+    if not enabled:
+        return "🔓 Verification is OFF right now. You can receive eligible files without verification."
+    rows=sql("SELECT expiry FROM verified_users WHERE uid=%s",(uid,))
+    if rows and rows[0][0]>int(time.time()):
+        seconds=max(0,rows[0][0]-int(time.time()))
+        hours,minutes=divmod((seconds+59)//60,60)
+        remaining=f"{hours}h {minutes}m" if hours else f"{minutes}m"
+        return f"✅ Already verified. Free access is valid for another {remaining}. You can receive files now."
+    return "Verification status changed. Tap Verify again to check your access."
+
+
 async def verification_link(u,c,movie_id=None,batch_key=None):
     uid=u.effective_user.id
     m=u.effective_message
@@ -194,7 +209,8 @@ async def verification_link(u,c,movie_id=None,batch_key=None):
         await m.reply_text("Please open the bot in private chat.")
         return
     policy=verification_policy()
-    stage=next_verification(uid,policy) if not active(uid) else 0
+    is_premium=active(uid)
+    stage=next_verification(uid,policy) if not is_premium else 0
     if not stage:
         if batch_key:
             state=get_batch_state(c,batch_key)
@@ -205,7 +221,7 @@ async def verification_link(u,c,movie_id=None,batch_key=None):
         elif movie_id:
             await deliver_file(u,c,movie_id)
         else:
-            await m.reply_text("Verification not required or already active.",reply_markup=home(c.bot.username))
+            await m.reply_text(current_verification_message(uid,policy[0],is_premium))
         return
     api=os.getenv("SOFTURL_API","").strip()
     if not api:
@@ -267,9 +283,10 @@ async def complete_verification(u,c,token):
     else:
         keys=[]
     keys.append([InlineKeyboardButton("🏠 Home",callback_data="home")])
-    if not policy[0] or active(uid):
+    is_premium=active(uid)
+    if not policy[0] or is_premium:
         sql("DELETE FROM verification_tokens WHERE digest=%s AND uid=%s",(digest,uid))
-        await m.reply_text("No verification required.",reply_markup=InlineKeyboardMarkup(keys))
+        await m.reply_text(current_verification_message(uid,policy[0],is_premium),reply_markup=InlineKeyboardMarkup(keys))
         return
     required=next_verification(uid,policy,now)
     if required!=1 or stage!=1:
@@ -439,9 +456,7 @@ async def listing(m,c,mode="all",name="",page=0,edit=False,quality="all",languag
     if page+1<pages:
         nav.append(InlineKeyboardButton("ɴᴇxᴛ ⪼",callback_data=f"pg:{key}:{page+1}"))
     keys.append(nav)
-    if m.chat.type=="private":
-        keys.append([InlineKeyboardButton("🔎 New Search",callback_data="search"),InlineKeyboardButton("🏠 Home",callback_data="home")])
-    else:
+    if m.chat.type!="private":
         keys.append([InlineKeyboardButton("Open Bot",url=f"https://t.me/{c.bot.username}")])
     if corrected:
         text+="\n\n✨ Smart correction: "+escape(corrected[:150])

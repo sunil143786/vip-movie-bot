@@ -47,6 +47,8 @@ class TestResultMenus(unittest.IsolatedAsyncioTestCase):
         self.assertIn("start=file_101",text)
         self.assertEqual(len(rows[4]),2)
         self.assertEqual(rows[4][1].callback_data,f"pg:{key}:1")
+        self.assertEqual(len(rows),5)
+        self.assertFalse(any(getattr(b,"callback_data",None) in ("search","home") for row in rows for b in row))
 
     async def test_individual_file_buttons_and_middle_navigation(self):
         u,c,m=self.context()

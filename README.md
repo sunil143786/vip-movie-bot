@@ -32,7 +32,8 @@ Never commit their values. The app uses the existing requirements.txt unchanged.
   uses existing verification; it does not promise free paid membership or earnings.
 - /search TITLE — search by filename or caption; ordinary text also searches.
 - Results have a full-width Choose Language row, Quality/Year, Season/Episode,
-  and Send All, with page navigation. The files show names, sizes and clickable
+  and Send All, with page navigation. Private search results omit New Search and
+  Home; simply type another title or use /start. The files show names, sizes and clickable
   Telegram links (default) or individual file buttons. Filter buttons open a
   focused choice menu with Back to Main Page. Filters are combined and can be reset.
 - Send All opens the private bot with the exact page's files (up to eight).
@@ -41,7 +42,9 @@ Never commit their values. The app uses the existing requirements.txt unchanged.
   verification success offers Get All Files and continues the remaining batch.
   Premium bypasses verification. No additional secrets are needed.
 - /verify — request a verification link, when required. The verification confirmation
-  offers the original requested file. Active Premium skips verification.
+  offers the original requested file. Active Premium skips verification. The Free
+  Access button reports whether Premium is active, verification is OFF, or an
+  existing verification is still valid (with remaining time).
 - /plans — Premium durations and Telegram Stars checkout, plus a previous-payment receipt
   review button when the existing BharatPe and log-channel settings are configured.
 - Already paid via BharatPe? Use the previous-payment button, choose the previously
