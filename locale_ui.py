@@ -1,6 +1,9 @@
 """Tamil/Telugu translations for the welcome screen and main menu; other screens fall back to English."""
 LANGUAGES=("en","hi","ta","te")
 TEXT={
+    "⚡ Advanced Features":("⚡ மேம்பட்ட அம்சங்கள்","⚡ అధునాతన సౌకర్యాలు"),
+    "🔙 Back to Main Menu":("🔙 முதன்மை மெனு","🔙 ప్రధాన మెనూ"),
+    "👋 Welcome! Open Advanced Features for member tools and Support.":("👋 வரவேற்கிறோம்! மேம்பட்ட அம்சங்களில் உறுப்பினர் கருவிகள் மற்றும் உதவி உள்ளன.","👋 స్వాగతం! అధునాతన సౌకర్యాలలో సభ్యుల సాధనాలు, సహాయం ఉన్నాయి."),
     "👋 Welcome! Open Features to explore the bot, or Support if you need help.":("👋 வரவேற்கிறோம்! அம்சங்கள் அல்லது உதவியைத் திறக்கவும்.","👋 స్వాగతం! సౌకర్యాలు లేదా సహాయం తెరవండి."),
     "⇆ ᴀᴅᴅ ᴍᴇ ᴛᴏ ʏᴏᴜʀ ɢʀᴏᴜᴘ ⇆":("⇆ குழுவில் சேர்க்கவும் ⇆","⇆ గ్రూప్‌కు జోడించండి ⇆"),
     "⚙️ ꜰᴇᴀᴛᴜʀᴇs":("⚙️ அம்சங்கள்","⚙️ సౌకర్యాలు"),

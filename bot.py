@@ -207,25 +207,38 @@ def home(username,lang="en"):
         [InlineKeyboardButton(t("🤖 ᴀɪ ᴘʜᴏᴛᴏ","🤖 AI फोटो"),callback_data="aiphoto")],
         [InlineKeyboardButton(t("ℹ️ ᴀʙᴏᴜᴛ","ℹ️ जानकारी"),callback_data="about"),InlineKeyboardButton(t("📮 ʀᴇǫᴜᴇsᴛ","📮 अनुरोध"),callback_data="requestmovie")],
         [InlineKeyboardButton(t("🆕 ʀᴇᴄᴇɴᴛ","🆕 नई फ़ाइलें"),callback_data="all"),InlineKeyboardButton(t("🔥 ᴛʀᴇɴᴅɪɴɢ","🔥 लोकप्रिय"),callback_data="trending")],
+        [InlineKeyboardButton(t("⚡ Advanced Features","⚡ एडवांस सुविधाएँ"),callback_data="advanced")],
+    ])
+
+
+def advanced_menu(lang="en"):
+    """Keep all secondary member actions in a single accessible submenu."""
+    t=lambda en,hi:vip_features.tr(lang,en,hi)
+    return InlineKeyboardMarkup([
         *vip_features.menu_labels(lang),
         *extras.menu(lang),
         *operations.menu(lang),
         [InlineKeyboardButton(t("💬 sᴜᴘᴘᴏʀᴛ","💬 सहायता"),callback_data="support")],
+        [InlineKeyboardButton(t("🔙 Back to Main Menu","🔙 मुख्य मेनू"),callback_data="home")],
     ])
+
+
+async def advanced_page(u,c):
+    if not u.effective_user or not u.effective_chat or u.effective_chat.type!="private":
+        return
+    lang=await vip_features.lang_for(db_query,u.effective_user.id)
+    await u.effective_message.reply_text(
+        vip_features.tr(lang,"⚡ Advanced Features","⚡ एडवांस सुविधाएँ"),
+        reply_markup=advanced_menu(lang))
 
 
 async def features_page(u,c):
     if u.effective_chat.type!="private":
         return
     keys=[
-        [InlineKeyboardButton("📋 All Commands",callback_data="commands"),InlineKeyboardButton("📡 Bot Status",callback_data="extra:status")],
+        [InlineKeyboardButton("📋 All Commands",callback_data="commands")],
+        [InlineKeyboardButton("⚡ Advanced Features",callback_data="advanced")],
         [InlineKeyboardButton("💎 Premium",callback_data="plans"),InlineKeyboardButton("♻️ Verify",callback_data="verify")],
-        [InlineKeyboardButton("🎁 Free Trial",callback_data="extra:trial"),InlineKeyboardButton("🤝 Refer & Earn",callback_data="extra:refer")],
-        [InlineKeyboardButton("🔎 Search",callback_data="search"),InlineKeyboardButton("💬 Support",callback_data="support")],
-        [InlineKeyboardButton("👑 My VIP",callback_data="vf:vip"),InlineKeyboardButton("🎟️ Coupon",callback_data="vf:coupon")],
-        [InlineKeyboardButton("📅 Coming Soon",callback_data="vf:coming"),InlineKeyboardButton("🎲 Surprise Me",callback_data="vf:surprise")],
-        [InlineKeyboardButton("🔔 New Movie Alerts",callback_data="vf:alerts"),InlineKeyboardButton("🎁 Gift VIP",callback_data="vf:gift")],
-        [InlineKeyboardButton("⭐ Feedback",callback_data="ops:feedback")],
     ]
     if getattr(u,"effective_user",None) and u.effective_user.id==ADMIN:
         keys.append([InlineKeyboardButton("⚙️ Admin Panel",callback_data="adm:refresh")])
@@ -485,7 +498,7 @@ async def start(u,c):
         +"<blockquote>"+vip_features.tr(lang,"Premium members get verification-free access, Fonts, Voice and AI Photo. Verification appears when a file requires it.","प्रीमियम में बिना वेरिफिकेशन फ़ाइल, फ़ॉन्ट, आवाज़ और AI फोटो।")+"</blockquote>"
     )
     if new:
-        caption+="\n\n"+vip_features.tr(lang,"👋 Welcome! Open Features to explore the bot, or Support if you need help.","👋 स्वागत है! सुविधाएँ देखें या सहायता लें।")
+        caption+="\n\n"+vip_features.tr(lang,"👋 Welcome! Open Advanced Features for member tools and Support.","👋 स्वागत है! एडवांस सुविधाओं में सभी विकल्प और सहायता मिलेंगे।")
     if welcome.strip() and welcome.strip()!="✦ VJ • SMART FILTER\n\nSend a movie name to search the catalogue.":
         caption+="\n\n"+escape(welcome[:220])
     photo=os.getenv("WELCOME_PHOTO_ID","").strip()
@@ -903,6 +916,8 @@ async def buttons(u,c):
         await start(u,c)
     elif d=="features":
         await features_page(u,c)
+    elif d=="advanced":
+        await advanced_page(u,c)
     elif d=="commands":
         await commands_page(u,c)
     elif d=="about":

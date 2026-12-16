@@ -145,7 +145,7 @@ class TestVIPUpgrade(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(api.send_video.await_args.kwargs["reply_markup"].inline_keyboard[0][0].url,"https://example.com")
 
     def test_upgrade_menu_and_help(self):
-        actions={getattr(b,"callback_data",None) for row in bot.home("ExampleBot").inline_keyboard for b in row}
+        actions={getattr(b,"callback_data",None) for row in bot.advanced_menu().inline_keyboard for b in row}
         self.assertTrue({"vf:vip","vf:coming","vf:surprise","vf:coupon","vf:gift","vf:alerts","ops:feedback","extra:status"}.issubset(actions))
         for term in ("VIP Badge","Coming Soon","Surprise Me","discount coupons","Custom Broadcast","Live Bot Status","expiry reminders","Feedback"):
             self.assertIn(term,hc.features_text())

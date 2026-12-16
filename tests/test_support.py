@@ -14,8 +14,8 @@ class TestSupport(unittest.IsolatedAsyncioTestCase):
         context=NS(user_data={},bot=NS(send_message=AsyncMock()),bot_data={})
         return user,context
 
-    def test_start_menu_has_support_button(self):
-        keys=bot.home("example_bot").inline_keyboard
+    def test_advanced_menu_has_support_button(self):
+        keys=bot.advanced_menu().inline_keyboard
         self.assertTrue(any(getattr(key,"callback_data",None)=="support" for row in keys for key in row))
 
     async def test_member_can_send_without_premium_or_verification(self):

@@ -186,7 +186,7 @@ def owner_command_menu():
 
 def features_text():
     return (
-        "⚙️ VJ • ALL FEATURES\n\n"
+        "⚙️ VJ • ALL FEATURES\nSmart Search, member tools and Support are in ⚡ Advanced Features.\n\n"
         "🔎 SEARCH & CATALOGUE\n"
         "• Movie / series search, Smart Search & spelling suggestions\n"
         "• Language, Quality, Year, Season & Episode filters\n"

@@ -141,8 +141,8 @@ class TestExtras(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Catalogue files: 123",m.reply_text.await_args.args[0])
         self.assertIn("Uptime:",m.reply_text.await_args.args[0])
 
-    def test_home_has_member_buttons(self):
-        keys=bot.home("ExampleBot").inline_keyboard
+    def test_advanced_menu_has_member_buttons(self):
+        keys=bot.advanced_menu().inline_keyboard
         data=[getattr(b,"callback_data",None) for row in keys for b in row]
         for item in ("extra:trial","extra:refer","extra:status"):
             self.assertIn(item,data)

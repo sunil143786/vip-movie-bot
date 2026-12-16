@@ -12,10 +12,10 @@ class VIPTests(unittest.IsolatedAsyncioTestCase):
 
     def test_home_and_hindi_menu(self):
         for lang in ('en','hi'):
-            rows=bot.home('example',lang).inline_keyboard
+            rows=bot.advanced_menu(lang).inline_keyboard
             actions=[getattr(b,'callback_data',None) for r in rows for b in r]
-            self.assertTrue({'vf:gift','vf:redeem','vf:history','vf:watchlist','vf:alerts','vf:language','vf:details','vf:search','support','aiphoto','font','voice'}.issubset(actions))
-        self.assertTrue(any('पसंदीदा' in x.text for r in bot.home('example','hi').inline_keyboard for x in r))
+            self.assertTrue({'vf:gift','vf:redeem','vf:history','vf:watchlist','vf:alerts','vf:language','vf:details','vf:search','support','home'}.issubset(actions))
+        self.assertTrue(any('पसंदीदा' in x.text for r in bot.advanced_menu('hi').inline_keyboard for x in r))
 
     async def test_save_scopes_to_user_and_history_can_disable(self):
         u=self.update();c=NS(user_data={})

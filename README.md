@@ -185,7 +185,7 @@ are retained. File delivery has Save and Details alongside the existing buttons.
 
 ## Extra VIP features (no new variables)
 
-The home menu exposes **Free Trial**, **Refer & Earn** and **Bot Status**; the first two are also on the Premium menu. Admin → Extra Features controls anti-spam, trial, referrals and the optional custom delivery caption. All three switches default ON and persist in PostgreSQL; no existing membership or payment settings are replaced.
+The home menu's **⚡ Advanced Features** submenu exposes **Free Trial**, **Refer & Earn** and **Bot Status**; the first two are also on the Premium menu. Admin → Extra Features controls anti-spam, trial, referrals and the optional custom delivery caption. All three switches default ON and persist in PostgreSQL; no existing membership or payment settings are replaced.
 
 - **Anti-spam:** 12 member messages or callbacks in a rolling 10-second window, then an 8-second cooldown, with one warning. Applies to private and enabled filter groups, not owner updates or payment processing. The bounded per-instance limiter resets after a restart; it is not a permanent ban or a guarantee against distributed spam.
 - **Free Trial:** one 5-minute VIP grant per registered Telegram account, only if membership is not already active. No payment or renewal; channel membership requirements remain. The claim and VIP grant share one database transaction and the claim survives redeploys.
@@ -224,6 +224,8 @@ New settings, counters, ratings, ticket metadata, subscriptions and schedule dat
 
 No additional deployment variables, tokens or payment credentials are required.
 Use the existing service and database; new tables/columns are additive.
+
+The compact /start menu has one **⚡ Advanced Features** button for Smart Search, Movie Details, Watchlist, History, Redeem Code, Gift VIP, New Movie Alerts, Language, My VIP, Discount Coupon, Coming Soon, Surprise Me, Free Trial, Refer & Earn, Bot Status, Last File, Recommended, Referral Rank, Feedback, My Tickets, Announcements and Support. A Back button returns to the main menu. Existing commands and shortcuts in other relevant screens (such as Premium and file delivery) still work. The Features help page links to this submenu and keeps the full feature list.
 
 | Member feature | Command / behavior |
 | --- | --- |
