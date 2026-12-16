@@ -23,26 +23,54 @@ TOKEN_RE=re.compile(r"[A-Za-z0-9_-]{43}")
 VIDEO_TYPES={".mp4":"video/mp4",".m4v":"video/mp4",".webm":"video/webm",".mkv":"video/x-matroska",".mov":"video/quicktime"}
 
 
-def configured():
+def mtproto_configured():
     api_id=os.getenv("API_ID","").strip()
+    return bool(api_id.isascii() and api_id.isdecimal() and int(api_id)>0
+                and os.getenv("API_HASH","").strip())
+
+
+def browser_base():
+    """Accept existing root webhook URLs and URLs ending in /telegram."""
     try:
         url=urlparse(os.getenv("WEBHOOK_URL","").strip())
-        return bool(api_id.isascii() and api_id.isdecimal() and int(api_id)>0
-                    and os.getenv("API_HASH","").strip() and url.scheme=="https"
-                    and url.hostname and not url.username and not url.password
-                    and url.path in ("","/") and not url.query and not url.fragment
-                    and os.getenv("WEBHOOK_SECRET","").strip())
+        if (url.scheme=="https" and url.hostname and not url.username and not url.password
+                and url.path.rstrip("/") in ("","/telegram") and not url.query and not url.fragment
+                and not url.params):
+            return f"https://{url.netloc}"
     except ValueError:
-        return False
+        pass
+    return None
+
+
+def configuration_issue(require_web=True):
+    missing=[]
+    api_id=os.getenv("API_ID","").strip()
+    if not (api_id.isascii() and api_id.isdecimal() and int(api_id)>0):
+        missing.append("API_ID")
+    if not os.getenv("API_HASH","").strip():
+        missing.append("API_HASH")
+    if require_web and not browser_base():
+        missing.append("HTTPS WEBHOOK_URL")
+    if require_web and not os.getenv("WEBHOOK_SECRET","").strip():
+        missing.append("WEBHOOK_SECRET")
+    return ", ".join(missing)
+
+
+def configured():
+    return not configuration_issue()
 
 
 def media_type(name,kind):
-    suffix=os.path.splitext(name or "")[1].casefold()
+    suffix=os.path.splitext((name or "").strip())[1].casefold()
     return VIDEO_TYPES.get(suffix) or ("video/mp4" if kind=="video" else None)
 
 
+def video_candidate(name,kind):
+    return kind in ("video","document") and bool(media_type(name,kind))
+
+
 def eligible(name,kind,size):
-    return kind in ("video","document") and bool(media_type(name,kind)) and isinstance(size,int) and size>0
+    return video_candidate(name,kind) and isinstance(size,int) and size>0
 
 
 def digest(value):
@@ -319,7 +347,7 @@ async def run_webhook_and_media(ptb,sql,admin_id,startup,shutdown):
         for attempt in range(5):
             try:
                 await ptb.bot.set_webhook(
-                    url=os.environ["WEBHOOK_URL"].strip().rstrip("/")+"/telegram",
+                    url=browser_base()+"/telegram",
                     secret_token=secret,drop_pending_updates=False,
                     allowed_updates=["message","callback_query","channel_post","chat_join_request","chat_member","pre_checkout_query"])
                 break

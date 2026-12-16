@@ -25,8 +25,8 @@ class TestPremiumQuality(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(row[0].callback_data,"quality:42")
         self.assertEqual(bot.quality_button(context,False,42,"video.mkv","document",300),[])
         self.assertEqual(bot.quality_button(context,True,42,"photo.jpg","photo",300),[])
-        self.assertEqual(bot.quality_button(context,True,42,"video.mp4","video",None),[])
-        self.assertEqual(bot.quality_button(NS(bot_data={}),True,42,"video.mp4","video",300),[])
+        self.assertEqual(bot.quality_button(context,True,42,"video.mp4","video",None)[0].callback_data,"quality:42")
+        self.assertEqual(bot.quality_button(NS(bot_data={}),True,42,"video.mp4","video",300)[0].callback_data,"quality:42")
 
     async def test_forged_or_old_button_denied_for_nonpremium(self):
         user=self.update()

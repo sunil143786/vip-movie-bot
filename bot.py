@@ -107,7 +107,7 @@ STARS_PLANS = {'week': (10,7), 'month': (30,30), 'quarter': (80,90), 'year': (30
 def setup():
     sql("CREATE TABLE IF NOT EXISTS support_rate (uid BIGINT PRIMARY KEY,last_sent BIGINT NOT NULL,day BIGINT NOT NULL,daily_count INTEGER NOT NULL)")
     sql("CREATE TABLE IF NOT EXISTS stream_settings (id INTEGER PRIMARY KEY, enabled BOOLEAN NOT NULL DEFAULT TRUE)")
-    sql("INSERT INTO stream_settings VALUES (1,TRUE) ON CONFLICT DO NOTHING")
+    sql("INSERT INTO stream_settings VALUES (1,TRUE) ON CONFLICT(id) DO UPDATE SET enabled=TRUE")
     sql("CREATE TABLE IF NOT EXISTS stream_grants (digest TEXT PRIMARY KEY, uid BIGINT NOT NULL, movie_id BIGINT NOT NULL, expiry BIGINT NOT NULL, file_digest TEXT NOT NULL)")
     sql("CREATE INDEX IF NOT EXISTS stream_grants_expiry ON stream_grants(expiry)")
     sql("CREATE TABLE IF NOT EXISTS ai_photo_usage (day DATE PRIMARY KEY, total INTEGER NOT NULL, user_counts JSONB NOT NULL)")
@@ -720,6 +720,18 @@ async def buttons(u,c):
         if action=="verifystatus":
             await show_verification_status(u,c)
             return
+        if action=="mediastatus":
+            enabled,protected=(await db_query("SELECT ss.enabled,sp.protect FROM stream_settings ss JOIN search_preferences sp ON sp.id=1 WHERE ss.id=1"))[0]
+            missing=media_stream.configuration_issue()
+            server=bool(c.bot_data.get("stream_server")) and media_stream.configured()
+            preview=c.bot_data.get("preview_service")
+            detail="Ready" if server else ("Check "+missing if missing else "Server not active; redeploy and check logs")
+            await q.message.reply_text(
+                f"🎬 MEDIA STATUS\nStreaming: {'ON' if enabled else 'OFF'}\nBrowser server: {detail}\n"
+                f"Quality Preview: {'Ready' if preview and preview.available else 'Check API_ID, API_HASH and FFmpeg'}\n"
+                f"File protection: {'ON — browser blocked' if protected else 'OFF'}\n"
+                "Video buttons appear automatically. Request a new file after deployment.")
+            return
         toggles={"fsub":("fsub_settings",),"verify":("verification_settings",),"delete":("delete_settings",)}
         if action in toggles:
             table=toggles[action][0]
@@ -829,7 +841,7 @@ async def buttons(u,c):
     elif d=="oldpayment":
         await previous_payment_help(u,c)
     elif d.startswith("utrplan:"):
-        if q.message.chat.type!="private" or not LOG_CHANNEL or not os.getenv("BHARATPE_QR_FILE_ID","").strip():
+        if q.message.chat.type!="private" or not LOG_CHANNEL:
             return
         plan=d.split(":")[1]
         if plan not in STARS_PLANS or not sql("SELECT name FROM plans WHERE name=%s",(plan,)):
@@ -846,6 +858,10 @@ async def buttons(u,c):
             await q.message.reply_text("Trending files • last 7 days",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(n[:65]+f" ({count})",callback_data=f"movie:{i}")] for i,n,count in rows]+[[InlineKeyboardButton("Home",callback_data="home")]]))
     elif d=="requestmovie":
         await q.message.reply_text("Send /request followed by the movie title. Only licensed or authorized content can be added.")
+    elif d.startswith("browser:"):
+        parts=d.split(":")
+        if len(parts)==3 and parts[1] in ("watch","download") and parts[2].isascii() and parts[2].isdecimal() and len(parts[2])<=18 and int(parts[2])>0:
+            await browser_request(u,c,int(parts[2]),parts[1])
     elif d.startswith("quality:"):
         value=d.split(":",1)[1]
         if value.isascii() and value.isdecimal() and 0<int(value)<=9223372036854775807:
@@ -869,16 +885,99 @@ async def browser_buttons(c,uid,movie_id,name,fid,kind,size,protected,delete_ena
         return []
     if not rows:
         return []
-    base=os.environ["WEBHOOK_URL"].strip().rstrip("/")
+    base=media_stream.browser_base()
     return [[InlineKeyboardButton("▶️ Watch Online",url=base+"/watch/"+token),
              InlineKeyboardButton("⬇️ Download",url=base+"/download/"+token)]]
 
 
 def quality_button(c,is_premium,movie_id,name,kind,size):
-    service=getattr(c,"bot_data",{}).get("preview_service")
-    if is_premium and service and service.available and media_stream.eligible(name,kind,size):
+    # Keep the action visible even for legacy rows with missing size metadata.
+    # Membership and decoding capability are enforced when it is clicked.
+    if is_premium and media_stream.video_candidate(name,kind):
         return [InlineKeyboardButton("📸 Quality Preview",callback_data=f"quality:{movie_id}")]
     return []
+
+
+def unavailable_media_message(uid,feature,require_web=True):
+    missing=media_stream.configuration_issue(require_web=require_web)
+    text=f"{feature} is not available right now. You can still play or download the original video directly in Telegram."
+    if uid==ADMIN and missing:
+        text+="\nCheck existing Koyeb variables: "+missing+"."
+    elif uid==ADMIN:
+        text+="\nThe media service is unavailable. Check the latest deployment and bot logs."
+    return text
+
+
+async def save_delivered_size(movie_id,fid,media):
+    size=getattr(media,"file_size",None)
+    if not isinstance(size,int) or size<=0:
+        return None
+    try:
+        rows=await db_query("UPDATE catalogue SET file_size=CASE WHEN file_size IS NULL OR file_size<=0 THEN %s ELSE file_size END WHERE id=%s AND file_id=%s RETURNING file_size",
+                            (size,movie_id,fid))
+        return rows[0][0] if rows else None
+    except Exception:
+        logging.warning("Delivered media size backfill failed")
+        return None
+
+
+async def recover_callback_size(u,movie_id,row):
+    name,fid,kind,size=row[:4]
+    if media_stream.eligible(name,kind,size):
+        return size
+    media=getattr(u.effective_message,kind,None) if kind in ("video","document") else None
+    unique=row[4] if len(row)>4 else None
+    # Callback data may be forged; never save metadata from a different file.
+    if media and (getattr(media,"file_id",None)==fid or (unique and getattr(media,"file_unique_id",None)==unique)):
+        return await save_delivered_size(movie_id,fid,media)
+    return None
+
+
+async def file_action_keys(c,uid,movie_id,name,fid,kind,size,protected,enabled,minutes,is_premium):
+    keys=await browser_buttons(c,uid,movie_id,name,fid,kind,size,protected,enabled,minutes)
+    if not keys and media_stream.video_candidate(name,kind) and not protected:
+        keys=[[InlineKeyboardButton("▶️ Watch Online",callback_data=f"browser:watch:{movie_id}"),
+               InlineKeyboardButton("⬇️ Download",callback_data=f"browser:download:{movie_id}")]]
+    preview=quality_button(c,is_premium,movie_id,name,kind,size)
+    if preview:
+        keys.append(preview)
+    keys.append([InlineKeyboardButton("💎 Premium",callback_data="plans")])
+    return keys
+
+
+async def browser_request(u,c,movie_id,action):
+    if u.effective_chat.type!="private" or not u.effective_user:
+        return
+    uid=u.effective_user.id
+    m=u.effective_message
+    if not await subscription_ok(u,c,movie_id):
+        return
+    if not await asyncio.to_thread(active,uid) and (await asyncio.to_thread(verification_settings))[0] and not await asyncio.to_thread(verified,uid):
+        await verification_link(u,c,movie_id)
+        return
+    rows=await db_query("SELECT name,file_id,kind,file_size,unique_file_id FROM catalogue WHERE id=%s",(movie_id,))
+    if not rows or not rows[0][1] or not media_stream.video_candidate(rows[0][0],rows[0][2]):
+        await m.reply_text("This video file is unavailable.")
+        return
+    name,fid,kind,_=rows[0][:4]
+    protected=(await db_query("SELECT protect FROM search_preferences WHERE id=1"))[0][0]
+    if protected:
+        await m.reply_text("Browser access is disabled for protected files. Play the file in Telegram.")
+        return
+    if not c.bot_data.get("stream_server") or not media_stream.configured():
+        await m.reply_text(unavailable_media_message(uid,"Browser streaming/download"))
+        return
+    size=await recover_callback_size(u,movie_id,rows[0])
+    if not size:
+        await m.reply_text("File size could not be recovered. Request the file again to refresh its metadata.")
+        return
+    enabled,minutes=(await db_query("SELECT enabled,minutes FROM delete_settings WHERE id=1"))[0]
+    keys=await browser_buttons(c,uid,movie_id,name,fid,kind,size,protected,enabled,minutes)
+    if not keys:
+        await m.reply_text(unavailable_media_message(uid,"Browser streaming/download"))
+        return
+    button=keys[0][0 if action=="watch" else 1]
+    await m.reply_text("Open your private, expiring browser link. Do not share it.",reply_markup=InlineKeyboardMarkup([[button]]))
 
 
 async def quality_request(u,c,movie_id):
@@ -894,19 +993,24 @@ async def quality_request(u,c,movie_id):
         return
     service=c.bot_data.get("preview_service")
     if not service:
-        await m.reply_text("Quality Preview is temporarily unavailable.")
+        await m.reply_text(unavailable_media_message(uid,"Quality Preview",require_web=False))
         return
-    rows=await db_query("SELECT name,file_id,kind,file_size FROM catalogue WHERE id=%s",(movie_id,))
-    if not rows or not rows[0][1] or not media_stream.eligible(rows[0][0],rows[0][2],rows[0][3]):
+    rows=await db_query("SELECT name,file_id,kind,file_size,unique_file_id FROM catalogue WHERE id=%s",(movie_id,))
+    if not rows or not rows[0][1] or not media_stream.video_candidate(rows[0][0],rows[0][2]):
         await m.reply_text("Quality Preview unavailable for this file.")
         return
+    size=await recover_callback_size(u,movie_id,rows[0])
+    if not size:
+        await m.reply_text("File size could not be recovered. Request the file again for Quality Preview.")
+        return
+    media=tuple(rows[0][:3])+(size,)
     blocked=service.reserve(uid)
     if blocked:
         await m.reply_text(blocked)
         return
     try:
         await m.reply_text("📸 Preparing an actual frame from the video. Please wait…")
-        c.application.create_task(quality_worker(u,c,movie_id,rows[0],service),update=u)
+        c.application.create_task(quality_worker(u,c,movie_id,media,service),update=u)
     except BaseException:
         service.release()
         raise
@@ -982,14 +1086,21 @@ async def deliver_file(u,c,movie_id,batch_key=None):
             if enabled:
                 caption+=f"\n⚠️ This message will be deleted after {minutes} minutes."
             protected=(await db_query("SELECT protect FROM search_preferences WHERE id=1"))[0][0]
-            keys=await browser_buttons(c,uid,movie_id,n,fid,kind,file_size,protected,enabled,minutes)
-            if keys:
+            keys=await file_action_keys(c,uid,movie_id,n,fid,kind,file_size,protected,enabled,minutes,is_premium)
+            if media_stream.video_candidate(n,kind) and not protected:
                 caption+="\n🔗 Private browser links expire; do not share them."
-            preview=quality_button(c,is_premium,movie_id,n,kind,file_size)
-            if preview:
-                keys.append(preview)
-            keys.append([InlineKeyboardButton("💎 Premium",callback_data="plans"),InlineKeyboardButton("🏠 Home",callback_data="home")])
             sent=await send(fid,caption=caption,protect_content=protected,reply_markup=InlineKeyboardMarkup(keys))
+            if media_stream.video_candidate(n,kind) and not media_stream.eligible(n,kind,file_size):
+                # Old catalogue entries may have been indexed without file_size.
+                # Telegram's successful delivery contains the actual size, even
+                # for large videos. Repair this row without re-indexing.
+                actual_size=await save_delivered_size(movie_id,fid,getattr(sent,kind,None))
+                if actual_size and not protected and getattr(c,"bot_data",{}).get("stream_server"):
+                    try:
+                        refreshed=await file_action_keys(c,uid,movie_id,n,fid,kind,actual_size,protected,enabled,minutes,is_premium)
+                        await sent.edit_reply_markup(reply_markup=InlineKeyboardMarkup(refreshed))
+                    except Exception:
+                        logging.warning("Media action keyboard refresh failed")
             if uid!=ADMIN:
                 (await db_query("INSERT INTO movie_popularity VALUES (%s,%s,%s) ON CONFLICT DO NOTHING",(movie_id,uid,int(time.time())//86400)))
             if enabled:
@@ -1019,18 +1130,19 @@ async def plans_command(u,c):
         await u.effective_message.reply_text("Open the private bot to view Premium.")
         return
     keys=[[InlineKeyboardButton(f"{days} days • ⭐ {price}",callback_data="payplan:"+n)] for n,(price,days) in STARS_PLANS.items()]
-    if LOG_CHANNEL and os.getenv("BHARATPE_QR_FILE_ID","").strip():
-        keys.append([InlineKeyboardButton("Previous BharatPe payment / UTR",callback_data="oldpayment")])
-    await u.effective_message.reply_text("💎 VJ • PREMIUM CLUB\n\n⚡ Skip all verification\n⭐ Automatic activation after Telegram Stars payment\n\nChoose your membership duration:",reply_markup=InlineKeyboardMarkup(keys))
+    if LOG_CHANNEL:
+        keys.append([InlineKeyboardButton("Previous BharatPe receipt / UTR",callback_data="oldpayment")])
+    await u.effective_message.reply_text("💎 VJ • PREMIUM CLUB\n\n⚡ Skip all verification\n⭐ Automatic activation after Telegram Stars payment\n\nChoose a Stars plan for a new purchase. Previous BharatPe is only for existing receipts:",reply_markup=InlineKeyboardMarkup(keys))
 
 
 async def previous_payment_help(u,c):
     if u.effective_chat.type!="private":
         return
-    if not LOG_CHANNEL or not os.getenv("BHARATPE_QR_FILE_ID","").strip():
+    if not LOG_CHANNEL:
         await u.effective_message.reply_text("Payment receipt review is unavailable. Contact admin.")
         return
     keys=[[InlineKeyboardButton(f"{days} days • ₹{price}",callback_data=f"utrplan:{plan}")] for plan,price,days in sql("SELECT name,price,days FROM plans ORDER BY days")]
+    keys.append([InlineKeyboardButton("⭐ Buy Premium with Stars",callback_data="plans")])
     await u.effective_message.reply_text("Already paid via BharatPe? Select the plan for your actual previous payment, then send its UTR. Admin checks the received transaction before approving. This is for reviewing existing payments, not a new purchase.",reply_markup=InlineKeyboardMarkup(keys))
 
 
@@ -1052,7 +1164,7 @@ async def submit_utr(u,c):
     m=u.effective_message
     if m.chat.type!="private":
         return
-    if not LOG_CHANNEL or not os.getenv("BHARATPE_QR_FILE_ID","").strip():
+    if not LOG_CHANNEL:
         await m.reply_text("Payment setup pending.")
         return
     args=list(c.args or [])
@@ -1701,6 +1813,7 @@ async def admin_panel(m,edit=False):
     keys.append([InlineKeyboardButton("Private search: "+("ON" if private_enabled else "OFF"),callback_data="adm:pm"),InlineKeyboardButton("Protect files: "+("ON" if protect else "OFF"),callback_data="adm:protect")])
     keys.append([InlineKeyboardButton("Result mode: "+("LINKS" if result_links else "BUTTONS"),callback_data="adm:resultmode")])
     keys.append([InlineKeyboardButton("Verification details",callback_data="adm:verifystatus"),InlineKeyboardButton("Refresh Stats",callback_data="adm:refresh")])
+    keys.append([InlineKeyboardButton("🎬 Media Status",callback_data="adm:mediastatus")])
     await m.reply_text(f"⚙️ ADMIN CONTROL PANEL\nUsers: {users[0]}\nNew users (24h): {users[1]}\nActive VIP: {members}\nCatalogue: {files}\nUse /commands for advanced controls. /logs for errors. /speed for response checks.",reply_markup=InlineKeyboardMarkup(keys))
 
 async def access_guard(u,c):
@@ -1782,7 +1895,10 @@ async def admin(u,c):
                     await db_query("DELETE FROM stream_grants")
             enabled,protected=(await db_query("SELECT ss.enabled,sp.protect FROM stream_settings ss JOIN search_preferences sp ON sp.id=1 WHERE ss.id=1"))[0]
             server=bool(c.bot_data.get("stream_server")) and media_stream.configured()
-            await m.reply_text(f"Browser streaming: {'ON' if enabled else 'OFF'}\nServer configured: {'YES' if server else 'NO (API_ID, API_HASH and HTTPS WEBHOOK_URL required)'}\nFile protection: {'ON (browser links blocked)' if protected else 'OFF'}\nConcurrent transfers: {media_stream.MAX_STREAMS}\nRequest a fresh file to receive browser links.")
+            missing=media_stream.configuration_issue()
+            detail="YES" if server else ("NO — check "+missing if missing else "NO — check deployment logs")
+            preview=c.bot_data.get("preview_service")
+            await m.reply_text(f"Browser streaming: {'ON' if enabled else 'OFF'}\nServer configured: {detail}\nQuality Preview: {'READY' if preview and preview.available else 'UNAVAILABLE — check API_ID, API_HASH and FFmpeg'}\nFile protection: {'ON (browser links blocked)' if protected else 'OFF'}\nConcurrent transfers: {media_stream.MAX_STREAMS}\nVideo actions appear automatically; streaming turns ON after deployment.")
             return
         if cmd in ("/pmsearchon","/pmsearchoff","/protecton","/protectoff"):
             if m.chat.type!="private":
@@ -2143,7 +2259,7 @@ async def upload(u,c):
         await m.reply_text("Set WELCOME_PHOTO_ID in Koyeb to:\n"+m.photo[-1].file_id)
         return
     if m.photo and (m.caption or "").strip()=="/paymentqr":
-        await m.reply_text("Set BHARATPE_QR_FILE_ID in Koyeb to:\n"+m.photo[-1].file_id)
+        await m.reply_text("Legacy BHARATPE_QR_FILE_ID (not used for new digital Premium purchases):\n"+m.photo[-1].file_id+"\nExisting BharatPe receipts can be reviewed through UTR; new purchases use Stars.")
         return
     origin=m.forward_origin
     if origin and getattr(getattr(origin,"chat",None),"type",None)=="channel":
@@ -2242,6 +2358,9 @@ async def backup_command(u,c):
         await u.effective_message.reply_text("Backup failed. Check deployment logs.")
 
 async def shutdown_delete(app):
+    preview_mt=app.bot_data.pop("preview_mt_service",None)
+    if preview_mt:
+        await preview_mt.close()
     for key in ("maintenance_task","resume_task"):
         task=app.bot_data.get(key)
         if task:
@@ -2256,6 +2375,11 @@ async def shutdown_delete(app):
 
 async def startup(app):
     import asyncio
+    if not app.bot_data.get("preview_service") and media_stream.mtproto_configured():
+        from quality_preview import PreviewService
+        service=media_stream.StreamService(app.bot,db_query,ADMIN)
+        app.bot_data["preview_mt_service"]=service
+        app.bot_data["preview_service"]=PreviewService(service)
     try:
         app.bot_data["fsub_env_status"]=await asyncio.wait_for(
             force_subscribe.sync_environment(app.bot,db_query),timeout=25)
@@ -2395,7 +2519,7 @@ def run_bot():
     if use_stream:
         asyncio.run(media_stream.run_webhook_and_media(app,db_query,ADMIN,startup,shutdown_delete))
         return
-    app.run_webhook(listen="0.0.0.0",port=int(os.getenv("PORT","8000")),url_path="telegram",webhook_url=os.environ["WEBHOOK_URL"].rstrip("/")+"/telegram",secret_token=os.environ["WEBHOOK_SECRET"],bootstrap_retries=5,allowed_updates=["message","callback_query","channel_post","chat_join_request","chat_member","pre_checkout_query"])
+    app.run_webhook(listen="0.0.0.0",port=int(os.getenv("PORT","8000")),url_path="telegram",webhook_url=(media_stream.browser_base() or os.environ["WEBHOOK_URL"].strip().rstrip("/"))+"/telegram",secret_token=os.environ["WEBHOOK_SECRET"],bootstrap_retries=5,allowed_updates=["message","callback_query","channel_post","chat_join_request","chat_member","pre_checkout_query"])
 
 if __name__=="__main__":
     main()

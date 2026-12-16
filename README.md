@@ -113,11 +113,12 @@ Force Subscribe variables below simplify setup.
   Access button reports whether Premium is active, verification is OFF, or an
   existing verification is still valid (with remaining time).
 - /plans — Premium durations and Telegram Stars checkout, plus a previous-payment receipt
-  review button when the existing BharatPe and log-channel settings are configured.
+  review button when LOG_CHANNEL is configured.
 - Already paid via BharatPe? Use the previous-payment button, choose the previously
   purchased plan, and submit the actual UTR. Alternatively use /utr PLAN UTR.
   Admin must check the received transaction independently before approving the request.
-  No new BharatPe checkout is offered for in-bot digital VIP purchases; these use Stars
+  The legacy BHARATPE_QR_FILE_ID is not used to display a new-purchase QR. No new
+  BharatPe checkout is offered for in-bot digital VIP purchases; these use Stars
   as required by [Telegram](https://core.telegram.org/bots/payments-stars).
 - /paysupport — payment help
 - /request TITLE — request authorized media
@@ -171,11 +172,15 @@ Force Subscribe variables below simplify setup.
   The configured INDEX_CHANNEL_ID still handles future channel posts; choosing a
   different historical channel does not alter that variable.
 - **Browser player/download:** /streamstatus reports configuration and protection
-  status. /streamon enables browser links; /streamoff revokes existing grants.
-  When existing API_ID, API_HASH, HTTPS WEBHOOK_URL and WEBHOOK_SECRET are
-  configured, eligible authorized video deliveries gain Watch Online and Download
-  buttons. No new variables or service are required. Protected file mode disables
-  browser links. Links are private, bearer-style URLs valid for at most three hours
+  status; the admin panel also has a Media Status button. Browser streaming is
+  automatically ON on deploy; /streamoff is an emergency disable until the next
+  deployment or /streamon. Eligible unprotected videos always show Watch Online
+  and Download. Existing API_ID, API_HASH, HTTPS WEBHOOK_URL (root or /telegram)
+  and WEBHOOK_SECRET are required for working browser URLs. If a legacy catalogue
+  row lacks size, Telegram delivery fills it automatically and refreshes the
+  buttons. Otherwise a callback offers a secure link or reports what is missing,
+  instead of silently hiding the buttons. No new variables are required. Protected
+  file mode disables browser links; Home is removed from delivery keyboards. Links are private, bearer-style URLs valid for at most three hours
   (or the file auto-delete duration, whichever is shorter); do not share them.
   Every new request checks current verification, membership, bans, force-subscribe,
   protection and grant expiry. Existing in-flight transfers can finish.
@@ -187,8 +192,10 @@ Force Subscribe variables below simplify setup.
   timeouts and Telegram limits determine actual performance. If browser access
   fails, normal Telegram delivery remains available.
 - **Premium Quality Preview:** Active Premium members see a Quality Preview
-  button below eligible video deliveries when the existing MTProto streaming
-  server and FFmpeg/FFprobe are available. The bot sends a real video frame as
+  button below eligible video deliveries automatically. The existing API_ID and
+  API_HASH plus FFmpeg/FFprobe are required to generate a genuine frame; browser
+  webhook availability is not required. If the media service is unavailable, the
+  button reports that rather than disappearing. The bot sends a real video frame as
   a protected JPEG with source resolution, codec, and frame timestamp (the
   preview is resized as needed). Membership and force-subscribe access are
   checked at request and delivery; free verified users do not get the feature.
