@@ -10,6 +10,7 @@ import asyncio
 import media_stream
 import force_subscribe
 import clone_setup
+import vip_features
 from search_filters import FILTERS, PAGE_SIZE, build_where, filter_label
 from font_styles import generate_styles, MAX_FONT_TEXT, FONT_TTL
 from ai_photo import edit_photo, PRESETS as AI_PHOTO_PRESETS, MAX_PHOTO_BYTES, PHOTO_TTL, PER_USER_DAILY, TOTAL_DAILY, PhotoError
@@ -167,6 +168,7 @@ def setup():
     sql("ALTER TABLE catalogue ADD COLUMN IF NOT EXISTS file_size BIGINT")
     sql("ALTER TABLE catalogue ADD COLUMN IF NOT EXISTS unique_file_id TEXT")
     sql("CREATE UNIQUE INDEX IF NOT EXISTS catalogue_unique_file ON catalogue(unique_file_id)")
+    vip_features.setup(sql)
     for plan in [('week',9,7),('month',29,30),('quarter',79,90),('year',299,365)]:
         sql("INSERT INTO plans VALUES (%s,%s,%s) ON CONFLICT DO NOTHING", plan)
 
@@ -184,15 +186,17 @@ def apply_media_defaults():
 def active(uid):
     return bool(sql("SELECT id FROM members WHERE id=%s AND expiry>%s",(uid,int(time.time()))))
 
-def home(username):
+def home(username,lang="en"):
+    t=lambda en,hi:vip_features.tr(lang,en,hi)
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton("⇆ ᴀᴅᴅ ᴍᴇ ᴛᴏ ʏᴏᴜʀ ɢʀᴏᴜᴘ ⇆",url=f"https://t.me/{username}?startgroup=start")],
-        [InlineKeyboardButton("⚙️ ꜰᴇᴀᴛᴜʀᴇs",callback_data="features"),InlineKeyboardButton("💎 ʙᴜʏ ᴘʀᴇᴍɪᴜᴍ",callback_data="plans")],
-        [InlineKeyboardButton("✍️ sᴛʏʟɪsʜ ꜰᴏɴᴛs",callback_data="font"),InlineKeyboardButton("🔊 ᴠᴏɪᴄᴇ",callback_data="voice")],
-        [InlineKeyboardButton("🤖 ᴀɪ ᴘʜᴏᴛᴏ",callback_data="aiphoto")],
-        [InlineKeyboardButton("ℹ️ ᴀʙᴏᴜᴛ",callback_data="about"),InlineKeyboardButton("📮 ʀᴇǫᴜᴇsᴛ",callback_data="requestmovie")],
-        [InlineKeyboardButton("🆕 ʀᴇᴄᴇɴᴛ",callback_data="all"),InlineKeyboardButton("🔥 ᴛʀᴇɴᴅɪɴɢ",callback_data="trending")],
-        [InlineKeyboardButton("💬 sᴜᴘᴘᴏʀᴛ",callback_data="support")],
+        [InlineKeyboardButton(t("⇆ ᴀᴅᴅ ᴍᴇ ᴛᴏ ʏᴏᴜʀ ɢʀᴏᴜᴘ ⇆","⇆ ग्रुप में जोड़ें ⇆"),url=f"https://t.me/{username}?startgroup=start")],
+        [InlineKeyboardButton(t("⚙️ ꜰᴇᴀᴛᴜʀᴇs","⚙️ सुविधाएँ"),callback_data="features"),InlineKeyboardButton(t("💎 ʙᴜʏ ᴘʀᴇᴍɪᴜᴍ","💎 प्रीमियम लें"),callback_data="plans")],
+        [InlineKeyboardButton(t("✍️ sᴛʏʟɪsʜ ꜰᴏɴᴛs","✍️ फ़ॉन्ट"),callback_data="font"),InlineKeyboardButton(t("🔊 ᴠᴏɪᴄᴇ","🔊 आवाज़"),callback_data="voice")],
+        [InlineKeyboardButton(t("🤖 ᴀɪ ᴘʜᴏᴛᴏ","🤖 AI फोटो"),callback_data="aiphoto")],
+        [InlineKeyboardButton(t("ℹ️ ᴀʙᴏᴜᴛ","ℹ️ जानकारी"),callback_data="about"),InlineKeyboardButton(t("📮 ʀᴇǫᴜᴇsᴛ","📮 अनुरोध"),callback_data="requestmovie")],
+        [InlineKeyboardButton(t("🆕 ʀᴇᴄᴇɴᴛ","🆕 नई फ़ाइलें"),callback_data="all"),InlineKeyboardButton(t("🔥 ᴛʀᴇɴᴅɪɴɢ","🔥 लोकप्रिय"),callback_data="trending")],
+        *vip_features.menu_labels(lang),
+        [InlineKeyboardButton(t("💬 sᴜᴘᴘᴏʀᴛ","💬 सहायता"),callback_data="support")],
     ])
 
 
@@ -394,6 +398,7 @@ async def show_verification_status(u,c):
 
 async def start(u,c):
     reset_support(c)
+    vip_features.clear_state(c)
     if u.effective_chat.type!="private":
         await u.effective_message.reply_text("Open the bot to search and receive files.",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Open Bot",url=f"https://t.me/{c.bot.username}")]]))
         return
@@ -423,24 +428,25 @@ async def start(u,c):
     from html import escape
     hour=datetime.now(ZoneInfo("Asia/Kolkata")).hour
     greeting="GOOD MORNING ☀️" if hour<12 else "GOOD AFTERNOON 🌤️" if hour<17 else "GOOD EVENING 🌆" if hour<21 else "GOOD NIGHT 🌙"
-    name=escape(u.effective_user.first_name[:80])
+    name=escape((u.effective_user.first_name or "Member")[:80])
+    lang,is_premium=await vip_features.welcome_status(db_query,u.effective_user.id)
     welcome=(await db_query("SELECT welcome FROM bot_preferences WHERE id=1"))[0][0]
     caption=(
-        f"<b>🎭 Jai Shree Krishna, {name} — {greeting}!</b>\n\n"
-        "<blockquote><b>✦ VJ • AUTO FILTER BOT ✦</b>\n"
-        "Send a movie or series name to find files in the catalogue.</blockquote>\n"
-        "<blockquote>Premium members can use Fonts, Voice and AI Photo. Verification appears when a file requires it.</blockquote>"
+        f"<b>👑 Jai Shree Krishna, {name}{' • VIP' if is_premium else ''} — {greeting}!</b>\n\n"
+        "<blockquote><b>𓆩 VIP MOVIE CLUB 𓆪</b>\n"
+        +vip_features.tr(lang,"Send a movie or series name to search the catalogue.","फ़िल्म या सीरीज़ का नाम भेजकर खोजें।")+"</blockquote>\n"
+        +"<blockquote>"+vip_features.tr(lang,"Premium members get verification-free access, Fonts, Voice and AI Photo. Verification appears when a file requires it.","प्रीमियम में बिना वेरिफिकेशन फ़ाइल, फ़ॉन्ट, आवाज़ और AI फोटो।")+"</blockquote>"
     )
     if welcome.strip() and welcome.strip()!="✦ VJ • SMART FILTER\n\nSend a movie name to search the catalogue.":
         caption+="\n\n"+escape(welcome[:220])
     photo=os.getenv("WELCOME_PHOTO_ID","").strip()
     if photo:
         try:
-            await u.effective_message.reply_photo(photo,caption=caption,parse_mode="HTML",reply_markup=home(c.bot.username))
+            await u.effective_message.reply_photo(photo,caption=caption,parse_mode="HTML",reply_markup=home(c.bot.username,lang))
             return
         except Exception:
             logging.warning("Welcome photo unavailable")
-    await u.effective_message.reply_text(caption,parse_mode="HTML",reply_markup=home(c.bot.username))
+    await u.effective_message.reply_text(caption,parse_mode="HTML",reply_markup=home(c.bot.username,lang))
 
 def size_label(size):
     if size is None:
@@ -466,7 +472,7 @@ def search_result_data(mode,name,page,selections):
         seen=set()
         for (candidate,) in candidates:
             words=re.findall(r"[^\W_]+",candidate.casefold())
-            for offset in range(min(3,len(words))):
+            for offset in range(min(5,len(words))):
                 for length in range(max(1,len(terms)-1),len(terms)+2):
                     phrase=" ".join(words[offset:offset+length])
                     if not phrase or phrase in seen:
@@ -497,6 +503,9 @@ async def listing(m,c,mode="all",name="",page=0,edit=False,quality="all",languag
     selections=dict(quality=quality,language=language,season=season,episode=episode,year=year)
     name=name.strip()[:150]
     total,pages,page,rows,corrected,suggestions,links_mode=await asyncio.to_thread(search_result_data,mode,name,page,selections)
+    if name and not edit:
+        try: await vip_features.record_search(db_query)
+        except Exception: logging.warning("Search counter unavailable")
     key=secrets.token_hex(6)
     states=c.user_data.setdefault("search_pages",{})
     state=dict(mode=mode,name=corrected or name,selections=selections,page=page,chat=m.chat_id,ids=[r[0] for r in rows],created=int(time.time()))
@@ -712,6 +721,11 @@ async def buttons(u,c):
     await q.answer()
     uid=u.effective_user.id
     d=q.data
+    vip_features.clear_state(c)
+    if d.startswith("vf:"):
+        reset_support(c)
+        await vip_features.route(u,c,db_query,d,STARS_PLANS)
+        return
     if not (d in ("support","supportcancel") or d.startswith("supportreply:")):
         reset_support(c)
     if d=="support":
@@ -736,6 +750,12 @@ async def buttons(u,c):
                 await db_query("DELETE FROM stream_grants")
         if action=="verifystatus":
             await show_verification_status(u,c)
+            return
+        if action=="dashboard":
+            await vip_features.admin_dashboard(q.message,db_query)
+            return
+        if action in ("code7","code30"):
+            await vip_features.make_code(q.message,db_query,7 if action=="code7" else 30,1,24)
             return
         if action=="clone":
             await clone_setup_page(q.message)
@@ -982,6 +1002,7 @@ async def file_action_keys(c,uid,movie_id,name,fid,kind,size,protected,enabled,m
     preview=quality_button(c,is_premium,movie_id,name,kind,size)
     if preview:
         keys.append(preview)
+    keys.append(vip_features.delivery_keys(movie_id))
     keys.append([InlineKeyboardButton("💎 Premium",callback_data="plans"),
                  InlineKeyboardButton("💬 Support",callback_data="support")])
     return keys
@@ -1210,13 +1231,17 @@ async def deliver_file(u,c,movie_id,batch_key=None):
                         await sent.edit_reply_markup(reply_markup=InlineKeyboardMarkup(refreshed))
                     except Exception:
                         logging.warning("Media action keyboard refresh failed")
+            try: await vip_features.record_delivery(db_query,uid,movie_id)
+            except Exception: logging.warning("File history unavailable")
             if uid!=ADMIN:
                 (await db_query("INSERT INTO movie_popularity VALUES (%s,%s,%s) ON CONFLICT DO NOTHING",(movie_id,uid,int(time.time())//86400)))
             if enabled:
                 (await db_query("INSERT INTO pending_deletes VALUES (%s,%s,%s) ON CONFLICT DO NOTHING",(sent.chat_id,sent.message_id,int(time.time())+minutes*60)))
             return True
     if not fid and kind=="text":
-        await u.effective_message.reply_text((n or "Untitled")[:150]+"\n"+(desc or "")[:3000])
+        await u.effective_message.reply_text((n or "Untitled")[:150]+"\n"+(desc or "")[:3000],reply_markup=InlineKeyboardMarkup([vip_features.delivery_keys(movie_id)]))
+        try: await vip_features.record_delivery(db_query,uid,movie_id)
+        except Exception: logging.warning("File history unavailable")
         return True
     await u.effective_message.reply_text("File unavailable.")
     return False
@@ -1239,6 +1264,7 @@ async def plans_command(u,c):
         await u.effective_message.reply_text("Open the private bot to view Premium.")
         return
     keys=[[InlineKeyboardButton(f"{days} days • ⭐ {price}",callback_data="payplan:"+n)] for n,(price,days) in STARS_PLANS.items()]
+    keys.append([InlineKeyboardButton("🎁 Gift VIP",callback_data="vf:gift"),InlineKeyboardButton("🎟️ Redeem Code",callback_data="vf:redeem")])
     if LOG_CHANNEL:
         keys.append([InlineKeyboardButton("Previous BharatPe receipt / UTR",callback_data="oldpayment")])
     await u.effective_message.reply_text("💎 VJ • PREMIUM CLUB\n\n⚡ Skip all verification\n⭐ Automatic activation after Telegram Stars payment\n\nChoose a Stars plan for a new purchase. Previous BharatPe is only for existing receipts:",reply_markup=InlineKeyboardMarkup(keys))
@@ -1322,6 +1348,7 @@ def reset_support(c):
 
 async def support_reset_on_command(u,c):
     reset_support(c)
+    vip_features.clear_state(c)
 
 
 def support_mode(c,target=None):
@@ -1439,6 +1466,8 @@ async def support_text(u,c,value):
 async def text_search(u,c):
     value=u.effective_message.text.strip()
     if await support_text(u,c,value):
+        return
+    if await vip_features.input_text(u,c,db_query,value,STARS_PLANS):
         return
     if len(value)==12 and value.isascii() and value.isdigit() and (await db_query("SELECT plan FROM selected_payment_plan WHERE uid=%s",(u.effective_user.id,))):
         old_args=c.args
@@ -1933,7 +1962,7 @@ async def admin_panel(m,edit=False):
     keys.append([InlineKeyboardButton("Verification details",callback_data="adm:verifystatus"),InlineKeyboardButton("Refresh Stats",callback_data="adm:refresh")])
     keys.append([InlineKeyboardButton("Streaming: "+("ON" if stream_enabled else "OFF"),callback_data="adm:stream"),
                  InlineKeyboardButton("🎬 Media Status",callback_data="adm:mediastatus")])
-    keys.append([InlineKeyboardButton("🤖 Clone Bot",callback_data="adm:clone")])
+    keys.append([InlineKeyboardButton("🤖 Clone Bot",callback_data="adm:clone"),InlineKeyboardButton("📊 VIP Dashboard",callback_data="adm:dashboard")])
     await m.reply_text(f"⚙️ ADMIN CONTROL PANEL\nUsers: {users[0]}\nNew users (24h): {users[1]}\nActive VIP: {members}\nCatalogue: {files}\nUse /commands for advanced controls. /logs for errors. /speed for response checks.",reply_markup=InlineKeyboardMarkup(keys))
 
 async def access_guard(u,c):
@@ -2164,6 +2193,15 @@ async def admin(u,c):
             sql("UPDATE verification_settings SET hours=%s WHERE id=1",(hours,))
             await m.reply_text(f"New verifications last {hours} hours.")
             return
+        if cmd=="/dashboard":
+            if m.chat.type=="private": await vip_features.admin_dashboard(m,db_query)
+            return
+        if cmd=="/makecode":
+            if m.chat.type=="private":
+                if len(a)!=3 or not all(x.isascii() and x.isdecimal() and len(x)<=4 for x in a):
+                    await m.reply_text("Use /makecode DAYS USES HOURS")
+                else: await vip_features.make_code(m,db_query,*map(int,a))
+            return
         if cmd=="/clone":
             if m.chat.type=="private":
                 await clone_setup_page(m)
@@ -2173,7 +2211,7 @@ async def admin(u,c):
                 await admin_panel(m)
             return
         if cmd=="/commands":
-            await m.reply_text("/addmovie Name | Description | free\nUpload owned/licensed media with caption Name | Description | vip\n/deletemovie ID\n/addvip USER_ID month\n/removevip USER_ID\n/setprice week 9\n/members\n/users\n/broadcast Message\n/verifyon\n/verifyoff\n/setverify 12\n/indexstatus\n/logtest\n/index (forward last message or link)\n/channel\n/indexpause\n/indexresume\n/indexstop\n/fsubadd CHANNEL_ID [JOIN_LINK]\nOr set AUTH_CHANNEL and optional AUTH_CHANNEL_LINK\n/fsubremove CHANNEL_ID\n/fsubon\n/fsuboff\n/fsublist\n/deleteon\n/deleteoff\n/setdelete MINUTES\n/verifystages 1\n/verifystatus\n/verifyresetme\n/groupfilteron (in group)\n/groupfilteroff\n/pmsearchon | /pmsearchoff\n/protecton | /protectoff\n/streamon | /streamoff | /streamstatus\n/clone — separate bot setup")
+            await m.reply_text("/addmovie Name | Description | free\nUpload owned/licensed media with caption Name | Description | vip\n/deletemovie ID\n/addvip USER_ID month\n/removevip USER_ID\n/setprice week 9\n/members\n/users\n/broadcast Message\n/verifyon\n/verifyoff\n/setverify 12\n/indexstatus\n/logtest\n/index (forward last message or link)\n/channel\n/indexpause\n/indexresume\n/indexstop\n/fsubadd CHANNEL_ID [JOIN_LINK]\nOr set AUTH_CHANNEL and optional AUTH_CHANNEL_LINK\n/fsubremove CHANNEL_ID\n/fsubon\n/fsuboff\n/fsublist\n/deleteon\n/deleteoff\n/setdelete MINUTES\n/verifystages 1\n/verifystatus\n/verifyresetme\n/groupfilteron (in group)\n/groupfilteroff\n/pmsearchon | /pmsearchoff\n/protecton | /protectoff\n/streamon | /streamoff | /streamstatus\n/clone — separate bot setup\n/dashboard — VIP stats\n/makecode DAYS USES HOURS")
             return
         if cmd=="/addmovie":
             n,d,v=map(str.strip," ".join(a).split("|",2))
@@ -2236,6 +2274,9 @@ async def channel_index(u,c):
     if m and INDEX_CHANNEL and str(m.chat_id)==INDEX_CHANNEL:
         try:
             rows=(await asyncio.to_thread(index_media, m))
+            if rows:
+                try: await vip_features.record_release(db_query,rows[0][0])
+                except Exception: logging.warning("Release alert event unavailable")
             await send_log(c, f"Indexed file ID: {rows[0][0]}" if rows else "Duplicate or unnamed file skipped")
         except Exception:
             await send_log(c,"Channel indexing error")
@@ -2408,6 +2449,9 @@ async def upload(u,c):
     kind,fid=("video",m.video.file_id) if m.video else ("document",m.document.file_id) if m.document else ("photo",m.photo[-1].file_id)
     media=m.video or m.document or m.photo[-1]
     rows=sql("INSERT INTO catalogue(name,description,file_id,kind,access,file_size,unique_file_id) VALUES (%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(unique_file_id) DO NOTHING RETURNING id",(n,d,fid,kind,a,media.file_size,media.file_unique_id))
+    if rows and kind in ("video","document"):
+        try: await vip_features.record_release(db_query,rows[0][0])
+        except Exception: logging.warning("Release alert event unavailable")
     await m.reply_text(f"Uploaded: {rows[0][0]} | {n} | {a.upper()}" if rows else "Already indexed.")
 
 async def delete_worker(app):
@@ -2429,7 +2473,7 @@ async def delete_worker(app):
 
 def backup_payload():
     import json,gzip
-    tables=("users","members","plans","catalogue","stars_orders","payment_requests","fsub_channels","fsub_settings","fsub_env_state","delete_settings","pending_deletes","verification_settings","verified_users","filter_groups","search_preferences","selected_payment_plan","index_checkpoint","index_channels","vip_reminders","bot_preferences","banned_users","movie_requests","movie_popularity","ai_photo_usage","stream_settings")
+    tables=("users","members","plans","catalogue","stars_orders","payment_requests","fsub_channels","fsub_settings","fsub_env_state","delete_settings","pending_deletes","verification_settings","verified_users","filter_groups","search_preferences","selected_payment_plan","index_checkpoint","index_channels","vip_reminders","bot_preferences","banned_users","movie_requests","movie_popularity","ai_photo_usage","stream_settings")+vip_features.BACKUP_TABLES
     with psycopg.connect(os.environ["DATABASE_URL"],sslmode="require") as db:
         with db.cursor() as cur:
             cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
@@ -2465,14 +2509,21 @@ async def maintenance_worker(app):
         except Exception:
             logging.warning("Expired browser link cleanup failed")
         try:
-            for uid,expiry in (await db_query("SELECT id,expiry FROM members WHERE expiry>%s AND expiry<=%s AND NOT EXISTS (SELECT 1 FROM vip_reminders WHERE vip_reminders.uid=members.id AND vip_reminders.expiry=members.expiry) LIMIT 100",(now,now+86400))):
+            for uid,expiry,lang in (await db_query("SELECT m.id,m.expiry,COALESCE(s.lang,'en') FROM members m LEFT JOIN vip_user_settings s ON s.uid=m.id WHERE m.expiry>%s AND m.expiry<=%s AND NOT EXISTS (SELECT 1 FROM vip_reminders r WHERE r.uid=m.id AND r.expiry=m.expiry) AND NOT EXISTS(SELECT 1 FROM banned_users b WHERE b.uid=m.id) LIMIT 100",(now,now+86400))):
+                # At most once per expiry, including when a user has blocked the bot.
+                claimed=await db_query("INSERT INTO vip_reminders VALUES (%s,%s) ON CONFLICT DO NOTHING RETURNING uid",(uid,expiry))
+                if not claimed: continue
                 try:
-                    await app.bot.send_message(uid,"Your VIP membership expires within 24 hours. Open /start to renew.")
-                    (await db_query("INSERT INTO vip_reminders VALUES (%s,%s) ON CONFLICT DO NOTHING",(uid,expiry)))
+                    message=vip_features.tr(lang,"👑 Your VIP membership expires within 24 hours. Renew if you want to continue.","👑 आपका VIP 24 घंटे में समाप्त होगा। जारी रखने के लिए रिन्यू करें।")
+                    await app.bot.send_message(uid,message,reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(vip_features.tr(lang,"💎 Renew Premium","💎 प्रीमियम रिन्यू"),callback_data="plans")]]))
                 except Exception:
                     continue
         except Exception:
             logging.warning("VIP reminder worker failed")
+        try:
+            await vip_features.alert_worker_once(app.bot,db_query,now)
+        except Exception:
+            logging.warning("Release alert worker failed")
         await asyncio.sleep(300)
 
 async def backup_command(u,c):
@@ -2544,7 +2595,7 @@ async def startup(app):
 async def stars_checkout(u,c):
     q=u.pre_checkout_query
     try:
-        rows=(await db_query("SELECT uid,price FROM stars_orders WHERE payload=%s AND charge IS NULL",(q.invoice_payload,)))
+        rows=(await db_query("SELECT uid,price FROM stars_orders WHERE payload=%s AND charge IS NULL AND (recipient IS NULL OR (EXISTS(SELECT 1 FROM users WHERE id=recipient) AND NOT EXISTS(SELECT 1 FROM banned_users WHERE uid=recipient)))",(q.invoice_payload,)))
         ok=bool(rows and rows[0]==(q.from_user.id,q.total_amount) and q.currency=="XTR")
     except Exception:
         ok=False
@@ -2556,9 +2607,15 @@ async def stars_paid(u,c):
     if p.currency!="XTR":
         return
     now=int(time.time())
-    rows=sql("WITH paid AS (UPDATE stars_orders SET charge=%s WHERE payload=%s AND uid=%s AND price=%s AND charge IS NULL RETURNING uid,days), grant_vip AS (INSERT INTO members(id,expiry) SELECT uid,%s+days*86400::bigint FROM paid ON CONFLICT(id) DO UPDATE SET expiry=GREATEST(members.expiry,%s)+(EXCLUDED.expiry-%s) RETURNING expiry) SELECT expiry FROM grant_vip",(p.telegram_payment_charge_id,p.invoice_payload,uid,p.total_amount,now,now,now))
+    rows=await db_query("WITH paid AS (UPDATE stars_orders SET charge=%s WHERE payload=%s AND uid=%s AND price=%s AND charge IS NULL RETURNING COALESCE(recipient,uid) AS target,days), grant_vip AS (INSERT INTO members(id,expiry) SELECT target,%s+days*86400::bigint FROM paid ON CONFLICT(id) DO UPDATE SET expiry=GREATEST(members.expiry,%s)+(EXCLUDED.expiry-%s) RETURNING id,expiry) SELECT id,expiry FROM grant_vip",(p.telegram_payment_charge_id,p.invoice_payload,uid,p.total_amount,now,now,now))
     if rows:
-        await u.effective_message.reply_text("✅ Payment successful! Your VIP membership is active.")
+        target=rows[0][0]
+        if target==uid:
+            await u.effective_message.reply_text("✅ Payment successful! Your VIP membership is active.")
+        else:
+            await u.effective_message.reply_text(f"🎁 Gift payment successful! VIP was activated for Telegram ID {target}.")
+            try: await c.bot.send_message(target,"🎁 You received a VIP membership gift! Premium is now active.")
+            except Exception: logging.warning("Gift notification unavailable")
         await send_log(c,f"#StarsPayment\\nUser: {uid}\\nStars: {p.total_amount}\\nVIP activated automatically")
     else:
         await u.effective_message.reply_text("Payment already processed or needs review. Use /paysupport if VIP is not active.")
@@ -2569,6 +2626,20 @@ async def paysupport(u,c):
         return
     await u.effective_message.reply_text("For payment support, contact the bot administrator. Keep your Telegram Stars receipt.")
     await send_log(c,f"#PaymentSupport User: {u.effective_user.id}")
+
+async def vip_user_command(u,c):
+    if not vip_features.private(u): return
+    cmd=u.effective_message.text.split()[0].split("@")[0].lower().lstrip("/")
+    uid=u.effective_user.id
+    if cmd in ("redeem","gift","details") and c.args:
+        lang=await vip_features.lang_for(db_query,uid)
+        value=" ".join(c.args)
+        if cmd=="redeem": await vip_features.redeem(u.effective_message,db_query,uid,value,lang)
+        elif cmd=="gift": await vip_features.gift_recipient(u.effective_message,db_query,uid,value,lang,STARS_PLANS)
+        else: await vip_features.movie_details(u.effective_message,value[:150],lang)
+        return
+    await vip_features.route(u,c,db_query,"vf:"+("search" if cmd=="smartsearch" else cmd),STARS_PLANS)
+
 
 async def speed_command(u,c):
     if not u.effective_user or u.effective_user.id!=ADMIN or u.effective_chat.type!="private":
@@ -2627,6 +2698,7 @@ def run_bot():
     app.add_handler(CommandHandler("supportcancel",support_cancel))
     app.add_handler(CommandHandler("utr",submit_utr))
     app.add_handler(CommandHandler("plans",plans_command))
+    app.add_handler(CommandHandler(["watchlist","history","redeem","gift","details","alerts","language","smartsearch"],vip_user_command))
     app.add_error_handler(capture_error)
     app.add_handler(CommandHandler("logs",logs_command))
     app.add_handler(CommandHandler("speed",speed_command))
@@ -2644,7 +2716,7 @@ def run_bot():
     app.add_handler(CommandHandler("aiphotocancel",ai_photo_cancel))
     app.add_handler(CommandHandler("search",search))
     app.add_handler(CommandHandler("movies",search))
-    app.add_handler(CommandHandler(["ban","unban","maintenanceon","maintenanceoff","setwelcome","requests","admin","commands","addmovie","deletemovie","addvip","removevip","setprice","members","users","broadcast","verifyon","verifyoff","setverify","indexstatus","logtest","index","indexstop","indexpause","indexresume","indexcancel","channel","setskip","fsubadd","fsubremove","fsubon","fsuboff","fsublist","deleteon","deleteoff","setdelete","verifystages","verifystatus","verifyresetme","groupfilteron","groupfilteroff","pmsearchon","pmsearchoff","protecton","protectoff","streamon","streamoff","streamstatus","clone"],admin))
+    app.add_handler(CommandHandler(["ban","unban","maintenanceon","maintenanceoff","setwelcome","requests","admin","commands","addmovie","deletemovie","addvip","removevip","setprice","members","users","broadcast","verifyon","verifyoff","setverify","indexstatus","logtest","index","indexstop","indexpause","indexresume","indexcancel","channel","setskip","fsubadd","fsubremove","fsubon","fsuboff","fsublist","deleteon","deleteoff","setdelete","verifystages","verifystatus","verifyresetme","groupfilteron","groupfilteroff","pmsearchon","pmsearchoff","protecton","protectoff","streamon","streamoff","streamstatus","clone","dashboard","makecode"],admin))
     app.add_handler(ChatJoinRequestHandler(join_request))
     app.add_handler(ChatMemberHandler(membership_changed,ChatMemberHandler.CHAT_MEMBER))
     app.add_handler(CallbackQueryHandler(buttons))

@@ -94,6 +94,41 @@ user records, payment information or file IDs are copied or collected by the Clo
 - Admin-only /speed measures database and Telegram API round-trip times. Actual
   response times depend on the hosting region, network and catalogue size.
 
+## VIP Club features
+
+The welcome screen now adds the active VIP badge, Smart Search, Movie Details,
+Watchlist, History, Redeem Code, Gift VIP, Release Alerts and Language. Existing
+welcome photo, user-defined welcome message, verification, payment and file actions
+are retained. File delivery has Save and Details alongside the existing buttons.
+- **Smart Search:** bounded on-device fuzzy matching and spelling suggestions; no paid
+  LLM API or automatic claim that an uncertain match is correct.
+- **Movie Details:** optional `OMDB_API_KEY` (set securely in Koyeb). A title/year
+  lookup can return a poster, release year and IMDb rating via OMDb. If no verified
+  result exists, the bot reports that; IMDb and a clearly labelled official-trailer
+  search link stay available. A trailer search is not a guaranteed verified trailer.
+  The existing original file delivery is independent of this lookup.
+- **Watchlist / History:** save up to 100 file entries, reopen through normal access
+  checks and remove entries. History records successful deliveries, keeps up to 50 for
+  30 days, and can be disabled or cleared. Private history is never shown to other users.
+- **Redeem code:** admin Dashboard has buttons to issue a one-use 7- or 30-day code,
+  valid for 24 hours. `/makecode DAYS USES HOURS` supports 1–365 days, 1–100 users,
+  1–720 hours. Only a hash is stored; one redemption per user, remaining uses and
+  expiry are checked atomically. Codes add time to existing valid Premium.
+- **Gift VIP:** enter the recipient's numeric Telegram ID (must already have started
+  this bot), choose a duration, review the Stars invoice and pay once. The recipient,
+  not the payer, receives the membership. No new BharatPe purchase flow or recurring
+  charge. Existing personal Stars plans remain unchanged. `/paysupport` handles problems.
+- **Release Alerts:** off by default; members can opt in/out for at most one daily
+  digest of newly posted or uploaded authorized catalogue media. Bulk historic indexing
+  does not generate alerts. Failed sends are not retried in a burst. Alerts are not
+  release-date predictions or a promise that delivery will succeed.
+- **Language:** English/Hindi selection persists for the welcome/menu, localized new user
+  prompts and reminders. Some existing legacy screens and metadata fields stay in English.
+- **Dashboard:** admin-only button shows current user/VIP/file counts, aggregate searches,
+  recent history entries, saves, alert opt-ins, completed Stars orders and active redeem codes.
+  The 24-hour expiry reminder now links straight to Premium renewal. New data is per-bot;
+  legacy records remain in place. No external media provider is used for search or streaming.
+
 ## Users
 
 - /font NAME — Premium-only stylish Unicode names and bios. Use /font or Stylish Fonts
