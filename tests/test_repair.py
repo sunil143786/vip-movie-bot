@@ -95,7 +95,7 @@ class TestBotApiIndex(unittest.IsolatedAsyncioTestCase):
         # Mock the clock instead of real per-message delays.
         import history_index
         ticks=iter(range(10000))
-        with patch.dict(sys.modules,modules),patch.dict(os.environ,{"API_ID":"","API_HASH":""}),patch.object(history_index.time,"monotonic",side_effect=lambda:next(ticks)),patch.object(history_index.asyncio,"sleep",AsyncMock()):
+        with patch.dict(sys.modules,modules),patch.dict(os.environ,{"API_ID":"","API_HASH":""}),patch.object(history_index,"time",NS(monotonic=lambda:next(ticks),time=time.time)),patch.object(history_index.asyncio,"sleep",AsyncMock()):
             await history_worker(c,1,3,sql,"-10012345","","free",bot.ADMIN,AsyncMock(),job,progress,"botapi")
         self.assertEqual(api.forward_message.await_count,3)
         self.assertEqual(api.forward_message.await_args_list[0].kwargs,dict(chat_id=bot.ADMIN,from_chat_id=-10012345,message_id=1,disable_notification=True))

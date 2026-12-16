@@ -21,7 +21,18 @@ Existing variables are unchanged:
 - SOFTURL_API, VERIFY_HOURS (used for initial setup; existing settings remain)
 - WELCOME_PHOTO_ID, BHARATPE_QR_FILE_ID, AUTO_BACKUP, INDEX_STORAGE_ID (legacy)
 
-Never commit their values. The app uses the existing requirements.txt unchanged.
+Never commit their values. Docker installs the PostgreSQL connection pool dependency
+from requirements.txt automatically; no new environment variables are needed.
+
+## Response performance
+
+- PostgreSQL connections are reused (2 warm connections, up to 6).
+- Slow search and indexing database operations run off the Telegram event loop.
+- Up to 12 updates can run concurrently, while updates from the same user stay
+  serialized to protect the wizard, verification, payment and batch state.
+- Fuzzy search avoids duplicate title comparisons without changing its thresholds.
+- Admin-only /speed measures database and Telegram API round-trip times. Actual
+  response times depend on the hosting region, network and catalogue size.
 
 ## Users
 

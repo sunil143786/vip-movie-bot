@@ -233,12 +233,12 @@ async def history_worker(c, first, last, sql, channel, log_channel, access, admi
                         raise ValueError("Forward not ready")
                     row=catalogue_row(temporary)
                     if row:
-                        save_rows([row])
+                        await asyncio.to_thread(save_rows,[row])
                 finally:
                     await remove_temporary(temporary)
             # Complete or definitive skip: checkpoint is advanced only after DB save.
             cursor+=1
-            sql("UPDATE index_checkpoint SET next_id=%s WHERE id=1 AND job_key=%s",(cursor,job))
+            await asyncio.to_thread(sql,"UPDATE index_checkpoint SET next_id=%s WHERE id=1 AND job_key=%s",(cursor,job))
             failure=""
             await progress_update()
             await wait_interruptibly(1.15)
@@ -327,11 +327,11 @@ async def history_worker(c, first, last, sql, channel, log_channel, access, admi
         if not cancelled_by_shutdown:
             try:
                 if cursor>last:
-                    sql("UPDATE index_checkpoint SET resume_enabled=FALSE,paused=FALSE WHERE id=1 AND job_key=%s",(job,))
+                    await asyncio.to_thread(sql,"UPDATE index_checkpoint SET resume_enabled=FALSE,paused=FALSE WHERE id=1 AND job_key=%s",(job,))
                 elif not stopped:
                     # A failed batch can safely be retried from the persisted checkpoint.
-                    sql("UPDATE index_checkpoint SET resume_enabled=FALSE,paused=TRUE WHERE id=1 AND job_key=%s",(job,))
-                rows=sql("SELECT paused FROM index_checkpoint WHERE id=1 AND job_key=%s",(job,))
+                    await asyncio.to_thread(sql,"UPDATE index_checkpoint SET resume_enabled=FALSE,paused=TRUE WHERE id=1 AND job_key=%s",(job,))
+                rows=await asyncio.to_thread(sql,"SELECT paused FROM index_checkpoint WHERE id=1 AND job_key=%s",(job,))
                 paused=bool(rows and rows[0][0])
             except Exception:
                 logging.warning("Unable to finalize index checkpoint")

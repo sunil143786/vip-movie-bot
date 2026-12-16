@@ -10,7 +10,7 @@ import asyncio
 from search_filters import FILTERS, PAGE_SIZE, build_where, filter_label
 from index_wizard import WIZARD_TTL, message_id, parse_reference, first_after_skip, classify_message
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update, LabeledPrice
-from telegram.ext import PreCheckoutQueryHandler, ApplicationHandlerStop, ChatJoinRequestHandler, ChatMemberHandler, Application, CommandHandler, CallbackQueryHandler, MessageHandler, filters
+from telegram.ext import BaseUpdateProcessor, PreCheckoutQueryHandler, ApplicationHandlerStop, ChatJoinRequestHandler, ChatMemberHandler, Application, CommandHandler, CallbackQueryHandler, MessageHandler, filters
 
 logging.basicConfig(level=logging.INFO)
 logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -50,11 +50,52 @@ async def send_log(c, message):
     except Exception:
         logging.warning("Log channel delivery failed")
 
+DB_POOL=None
+
+
 def sql(query, args=()):
-    with psycopg.connect(os.environ["DATABASE_URL"], sslmode="require") as db:
+    # A pooled connection commits or rolls back on leaving the context, then is reused.
+    connection=DB_POOL.connection() if DB_POOL is not None else psycopg.connect(os.environ["DATABASE_URL"],sslmode="require")
+    with connection as db:
         with db.cursor() as cur:
             cur.execute(query, args)
             return cur.fetchall() if cur.description else []
+
+
+async def db_query(query,args=()):
+    """Keep slow PostgreSQL network I/O off the Telegram event loop."""
+    return await asyncio.to_thread(sql,query,args)
+
+
+class UserUpdateProcessor(BaseUpdateProcessor):
+    """Run different users concurrently; preserve ordering of each user's state."""
+    def __init__(self,max_concurrent_updates=12):
+        super().__init__(max_concurrent_updates)
+        self._user_locks={}
+
+    async def initialize(self):
+        pass
+
+    async def shutdown(self):
+        self._user_locks.clear()
+
+    async def do_process_update(self,update,coroutine):
+        # Pre-checkout is a read-only, time-sensitive payment validation.
+        if getattr(update,"pre_checkout_query",None) is not None:
+            await coroutine
+            return
+        user=getattr(update,"effective_user",None)
+        chat=getattr(update,"effective_chat",None)
+        key=("user",user.id) if user is not None else ("chat",chat.id if chat is not None else 0)
+        entry=self._user_locks.setdefault(key,[asyncio.Lock(),0])
+        entry[1]+=1
+        try:
+            async with entry[0]:
+                await coroutine
+        finally:
+            entry[1]-=1
+            if not entry[1]:
+                self._user_locks.pop(key,None)
 
 STARS_PLANS = {'week': (10,7), 'month': (30,30), 'quarter': (80,90), 'year': (300,365)}
 
@@ -208,9 +249,9 @@ async def verification_link(u,c,movie_id=None,batch_key=None):
     if u.effective_chat.type!="private":
         await m.reply_text("Please open the bot in private chat.")
         return
-    policy=verification_policy()
-    is_premium=active(uid)
-    stage=next_verification(uid,policy) if not is_premium else 0
+    policy=(await asyncio.to_thread(verification_policy))
+    is_premium=(await asyncio.to_thread(active, uid))
+    stage=(await asyncio.to_thread(next_verification, uid,policy)) if not is_premium else 0
     if not stage:
         if batch_key:
             state=get_batch_state(c,batch_key)
@@ -221,7 +262,7 @@ async def verification_link(u,c,movie_id=None,batch_key=None):
         elif movie_id:
             await deliver_file(u,c,movie_id)
         else:
-            await m.reply_text(current_verification_message(uid,policy[0],is_premium))
+            await m.reply_text((await asyncio.to_thread(current_verification_message, uid,policy[0],is_premium)))
         return
     api=os.getenv("SOFTURL_API","").strip()
     if not api:
@@ -252,8 +293,8 @@ async def verification_link(u,c,movie_id=None,batch_key=None):
         await m.reply_text("Verification link unavailable. Try again or use Premium.",reply_markup=InlineKeyboardMarkup(verification_buttons(movie_id,batch_key)))
         return
     # Retain a single outstanding token per user, limited to 30 minutes.
-    sql("DELETE FROM verification_tokens WHERE expiry<=%s OR uid=%s",(now,uid))
-    sql("INSERT INTO verification_tokens(digest,uid,expiry,stage,movie_id,batch_key) VALUES (%s,%s,%s,%s,%s,%s)",(digest,uid,now+1800,stage,movie_id,batch_key))
+    (await db_query("DELETE FROM verification_tokens WHERE expiry<=%s OR uid=%s",(now,uid)))
+    (await db_query("INSERT INTO verification_tokens(digest,uid,expiry,stage,movie_id,batch_key) VALUES (%s,%s,%s,%s,%s,%s)",(digest,uid,now+1800,stage,movie_id,batch_key)))
     keys=verification_buttons(movie_id,batch_key)
     keys[0]=[InlineKeyboardButton("♻️ Verify Now",url=link)]
     await m.reply_text(
@@ -270,8 +311,8 @@ async def complete_verification(u,c,token):
     m=u.effective_message
     digest=hashlib.sha256(token.encode()).hexdigest()
     now=int(time.time())
-    policy=verification_policy()
-    rows=sql("SELECT stage,movie_id,batch_key FROM verification_tokens WHERE digest=%s AND uid=%s AND expiry>%s",(digest,uid,now))
+    policy=(await asyncio.to_thread(verification_policy))
+    rows=(await db_query("SELECT stage,movie_id,batch_key FROM verification_tokens WHERE digest=%s AND uid=%s AND expiry>%s",(digest,uid,now)))
     if not rows:
         await m.reply_text("Invalid or expired link. Use /verify to try again.")
         return
@@ -283,20 +324,20 @@ async def complete_verification(u,c,token):
     else:
         keys=[]
     keys.append([InlineKeyboardButton("🏠 Home",callback_data="home")])
-    is_premium=active(uid)
+    is_premium=(await asyncio.to_thread(active, uid))
     if not policy[0] or is_premium:
-        sql("DELETE FROM verification_tokens WHERE digest=%s AND uid=%s",(digest,uid))
-        await m.reply_text(current_verification_message(uid,policy[0],is_premium),reply_markup=InlineKeyboardMarkup(keys))
+        (await db_query("DELETE FROM verification_tokens WHERE digest=%s AND uid=%s",(digest,uid)))
+        await m.reply_text((await asyncio.to_thread(current_verification_message, uid,policy[0],is_premium)),reply_markup=InlineKeyboardMarkup(keys))
         return
-    required=next_verification(uid,policy,now)
+    required=(await asyncio.to_thread(next_verification, uid,policy,now))
     if required!=1 or stage!=1:
         await m.reply_text("Verification status changed. Open your file again.",reply_markup=InlineKeyboardMarkup(keys))
         return
     expiry=now+policy[1]*3600
-    saved=sql("WITH consumed AS (DELETE FROM verification_tokens WHERE digest=%s AND uid=%s AND expiry>%s AND stage=%s RETURNING uid) "
+    saved=(await db_query("WITH consumed AS (DELETE FROM verification_tokens WHERE digest=%s AND uid=%s AND expiry>%s AND stage=%s RETURNING uid) "
               "INSERT INTO verified_users(uid,expiry,stage,checked_at) SELECT uid,%s,%s,%s FROM consumed "
               "ON CONFLICT(uid) DO UPDATE SET expiry=EXCLUDED.expiry,stage=EXCLUDED.stage,checked_at=EXCLUDED.checked_at RETURNING uid",
-              (digest,uid,now,stage,expiry,stage,now))
+              (digest,uid,now,stage,expiry,stage,now)))
     if not saved:
         await m.reply_text("Link already used. Open the original file again.",reply_markup=InlineKeyboardMarkup(keys))
         return
@@ -308,10 +349,10 @@ async def complete_verification(u,c,token):
 async def show_verification_status(u,c):
     if u.effective_user.id!=ADMIN or u.effective_chat.type!="private":
         return
-    enabled,hours=verification_settings()
+    enabled,hours=(await asyncio.to_thread(verification_settings))
     uid=u.effective_user.id
-    is_vip=active(uid)
-    valid=sql("SELECT expiry FROM verified_users WHERE uid=%s AND expiry>%s",(uid,int(time.time())))
+    is_vip=(await asyncio.to_thread(active, uid))
+    valid=(await db_query("SELECT expiry FROM verified_users WHERE uid=%s AND expiry>%s",(uid,int(time.time()))))
     result=c.bot_data.get("verify_last_result","No link attempted in this run")
     await u.effective_message.reply_text(
         f"Verification: {'ON' if enabled else 'OFF'}\nSteps: 1\nValidity: {hours} hours\n"
@@ -326,7 +367,7 @@ async def start(u,c):
     if u.effective_chat.type!="private":
         await u.effective_message.reply_text("Open the bot to search and receive files.",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Open Bot",url=f"https://t.me/{c.bot.username}")]]))
         return
-    new=sql("INSERT INTO users(id,joined_at) VALUES (%s,%s) ON CONFLICT DO NOTHING RETURNING id",(u.effective_user.id,int(time.time())))
+    new=(await db_query("INSERT INTO users(id,joined_at) VALUES (%s,%s) ON CONFLICT DO NOTHING RETURNING id",(u.effective_user.id,int(time.time()))))
     if new:
         await send_log(c,f"#NewUser\nBot: @{c.bot.username}\nNew registration")
     if u.message and c.args and c.args[0].startswith("file_"):
@@ -348,7 +389,7 @@ async def start(u,c):
     hour=datetime.now(ZoneInfo("Asia/Kolkata")).hour
     greeting="GOOD MORNING ☀️" if hour<12 else "GOOD AFTERNOON 🌤️" if hour<17 else "GOOD EVENING 🌆" if hour<21 else "GOOD NIGHT 🌙"
     name=escape(u.effective_user.first_name[:80])
-    welcome=sql("SELECT welcome FROM bot_preferences WHERE id=1")[0][0]
+    welcome=(await db_query("SELECT welcome FROM bot_preferences WHERE id=1"))[0][0]
     caption=(
         f"<b>🎭 Jai Shree Krishna, {name} — {greeting}!</b>\n\n"
         "<blockquote><b>✦ VJ • AUTO FILTER BOT ✦</b>\n"
@@ -374,11 +415,8 @@ def size_label(size):
             return f"[{size/divisor:.1f} {unit}] "
     return f"[{size} B] "
 
-async def listing(m,c,mode="all",name="",page=0,edit=False,quality="all",language="all",season="all",episode="all",year="all"):
+def search_result_data(mode,name,page,selections):
     import re
-    from html import escape
-    selections=dict(quality=quality,language=language,season=season,episode=episode,year=year)
-    name=name.strip()[:150]
     where,args=build_where(mode,name,selections)
     total=sql("SELECT COUNT(*) FROM catalogue WHERE "+where,args)[0][0]
     terms=re.findall(r"[^\W_]+",name.casefold())[:12]
@@ -390,14 +428,18 @@ async def listing(m,c,mode="all",name="",page=0,edit=False,quality="all",languag
         candidates=sql("SELECT DISTINCT name FROM catalogue WHERE (%s='all' OR access=%s) AND name IS NOT NULL ORDER BY name LIMIT 5000",(mode,mode))
         query=" ".join(terms)
         scores={}
+        seen=set()
         for (candidate,) in candidates:
             words=re.findall(r"[^\W_]+",candidate.casefold())
             for offset in range(min(3,len(words))):
                 for length in range(max(1,len(terms)-1),len(terms)+2):
                     phrase=" ".join(words[offset:offset+length])
-                    if not phrase:
+                    if not phrase or phrase in seen:
                         continue
-                    score=max(SequenceMatcher(None,query,phrase,autojunk=False).ratio(),SequenceMatcher(None,query.replace(" ",""),phrase.replace(" ",""),autojunk=False).ratio())
+                    seen.add(phrase)
+                    matchers=(SequenceMatcher(None,query,phrase,autojunk=False),
+                              SequenceMatcher(None,query.replace(" ",""),phrase.replace(" ",""),autojunk=False))
+                    score=max((matcher.ratio() for matcher in matchers if matcher.quick_ratio()>=0.65),default=0)
                     if score>=0.65:
                         scores[phrase]=max(score,scores.get(phrase,0))
         ranked=sorted(scores,key=lambda p:(-scores[p],p))
@@ -411,6 +453,15 @@ async def listing(m,c,mode="all",name="",page=0,edit=False,quality="all",languag
     pages=max(1,(total+PAGE_SIZE-1)//PAGE_SIZE)
     page=max(0,min(page,pages-1))
     rows=sql("SELECT id,name,file_size FROM catalogue WHERE "+where+" ORDER BY id DESC LIMIT %s OFFSET %s",args+[PAGE_SIZE,page*PAGE_SIZE])
+    links_mode=sql("SELECT result_links FROM search_preferences WHERE id=1")[0][0]
+    return total,pages,page,rows,corrected,suggestions,links_mode
+
+
+async def listing(m,c,mode="all",name="",page=0,edit=False,quality="all",language="all",season="all",episode="all",year="all"):
+    from html import escape
+    selections=dict(quality=quality,language=language,season=season,episode=episode,year=year)
+    name=name.strip()[:150]
+    total,pages,page,rows,corrected,suggestions,links_mode=await asyncio.to_thread(search_result_data,mode,name,page,selections)
     key=secrets.token_hex(6)
     states=c.user_data.setdefault("search_pages",{})
     state=dict(mode=mode,name=corrected or name,selections=selections,page=page,chat=m.chat_id,ids=[r[0] for r in rows],created=int(time.time()))
@@ -431,7 +482,6 @@ async def listing(m,c,mode="all",name="",page=0,edit=False,quality="all",languag
     ]
     if rows:
         keys.append([InlineKeyboardButton("♻️ sᴇɴᴅ ᴀʟʟ",url=f"https://t.me/{c.bot.username}?start=batch_{key}")])
-    links_mode=sql("SELECT result_links FROM search_preferences WHERE id=1")[0][0]
     text=f"<b>📂 Results for {escape(name or mode.title())}</b>\n\n<b>Files found:</b> {total}"
     labels=[FILTERS[k][1]+": "+filter_label(k,selections[FILTERS[k][0]]) for k in FILTERS if selections[FILTERS[k][0]]!="all"]
     if labels:
@@ -472,12 +522,12 @@ async def listing(m,c,mode="all",name="",page=0,edit=False,quality="all",languag
         await m.edit_text(text,parse_mode="HTML",disable_web_page_preview=True,reply_markup=InlineKeyboardMarkup(keys))
     else:
         sent=await m.reply_text(text,parse_mode="HTML",disable_web_page_preview=True,reply_markup=InlineKeyboardMarkup(keys))
-        enabled,minutes=sql("SELECT enabled,minutes FROM delete_settings WHERE id=1")[0]
+        enabled,minutes=(await db_query("SELECT enabled,minutes FROM delete_settings WHERE id=1"))[0]
         if enabled:
             due=int(time.time())+minutes*60
-            sql("INSERT INTO pending_deletes VALUES (%s,%s,%s) ON CONFLICT DO NOTHING",(sent.chat_id,sent.message_id,due))
+            (await db_query("INSERT INTO pending_deletes VALUES (%s,%s,%s) ON CONFLICT DO NOTHING",(sent.chat_id,sent.message_id,due)))
             if m.chat.type=="private" and m.from_user and not m.from_user.is_bot and m.text:
-                sql("INSERT INTO pending_deletes VALUES (%s,%s,%s) ON CONFLICT DO NOTHING",(m.chat_id,m.message_id,due))
+                (await db_query("INSERT INTO pending_deletes VALUES (%s,%s,%s) ON CONFLICT DO NOTHING",(m.chat_id,m.message_id,due)))
 
 
 async def search_callback(u,c,d):
@@ -488,10 +538,10 @@ async def search_callback(u,c,d):
     if not state or state["chat"]!=q.message.chat_id or int(time.time())-state["created"]>3600:
         await q.message.reply_text("Search expired or belongs to another user. Please search again.")
         return
-    if q.message.chat.type!="private" and not group_filter_enabled(q.message.chat_id):
+    if q.message.chat.type!="private" and not (await asyncio.to_thread(group_filter_enabled, q.message.chat_id)):
         await q.message.reply_text("Group filtering is disabled.")
         return
-    if q.message.chat.type=="private" and u.effective_user.id!=ADMIN and not sql("SELECT private_enabled FROM search_preferences WHERE id=1")[0][0]:
+    if q.message.chat.type=="private" and u.effective_user.id!=ADMIN and not (await db_query("SELECT private_enabled FROM search_preferences WHERE id=1"))[0][0]:
         await q.message.reply_text("Private searching is disabled.")
         return
     if action=="fm":
@@ -558,7 +608,7 @@ async def deliver_batch(u,c,key):
         await m.reply_text("This search expired or belongs to another user. Search again.")
         return
     # A group result belongs to its original searcher; do not revive disabled group searches.
-    if state["chat"]<0 and not group_filter_enabled(state["chat"]):
+    if state["chat"]<0 and not await asyncio.to_thread(group_filter_enabled,state["chat"]):
         await m.reply_text("Group filtering is disabled.")
         return
     ids=state["ids"][:PAGE_SIZE]
@@ -602,13 +652,13 @@ async def membership_changed(u,c):
 
 async def subscription_ok(u,c,movie_id,batch_key=None):
     uid=u.effective_user.id
-    if uid==ADMIN or not sql("SELECT enabled FROM fsub_settings WHERE id=1")[0][0]:
+    if uid==ADMIN or not (await db_query("SELECT enabled FROM fsub_settings WHERE id=1"))[0][0]:
         return True
     missing=[]
     try:
-        for channel,link in sql("SELECT id,link FROM fsub_channels ORDER BY id"):
+        for channel,link in (await db_query("SELECT id,link FROM fsub_channels ORDER BY id")):
             member=await c.bot.get_chat_member(channel,uid)
-            if sql("SELECT uid FROM fsub_requests WHERE channel=%s AND uid=%s",(channel,uid)) and member.status=="left":
+            if member.status=="left" and (await db_query("SELECT uid FROM fsub_requests WHERE channel=%s AND uid=%s",(channel,uid))):
                 continue
             if member.status not in ("member","administrator","creator") and not (member.status=="restricted" and member.is_member):
                 missing.append(link)
@@ -750,7 +800,7 @@ async def deliver_file(u,c,movie_id,batch_key=None):
     if u.effective_chat.type!="private":
         return
     uid=u.effective_user.id
-    rows=sql("SELECT name,description,file_id,kind,access FROM catalogue WHERE id=%s",(movie_id,))
+    rows=(await db_query("SELECT name,description,file_id,kind,access FROM catalogue WHERE id=%s",(movie_id,)))
     if not rows:
         await u.effective_message.reply_text("Movie not found")
         return False
@@ -758,7 +808,8 @@ async def deliver_file(u,c,movie_id,batch_key=None):
     if not subscribed:
         return
     n,desc,fid,kind,access=rows[0]
-    if not active(uid) and verification_settings()[0] and not verified(uid):
+    is_premium=await asyncio.to_thread(active,uid)
+    if not is_premium and (await asyncio.to_thread(verification_settings))[0] and not (await asyncio.to_thread(verified, uid)):
         if batch_key:
             await verification_link(u,c,movie_id,batch_key=batch_key)
         else:
@@ -767,15 +818,15 @@ async def deliver_file(u,c,movie_id,batch_key=None):
     if fid:
         send={"video":u.effective_message.reply_video,"document":u.effective_message.reply_document,"photo":u.effective_message.reply_photo}.get(kind)
         if send:
-            enabled,minutes=sql("SELECT enabled,minutes FROM delete_settings WHERE id=1")[0]
-            caption="📂 VJ • FILE DELIVERY\n\n"+(n or "Untitled")[:650]+"\n\n"+("💎 Premium Access" if active(uid) else "📁 Catalogue File")
+            enabled,minutes=(await db_query("SELECT enabled,minutes FROM delete_settings WHERE id=1"))[0]
+            caption="📂 VJ • FILE DELIVERY\n\n"+(n or "Untitled")[:650]+"\n\n"+("💎 Premium Access" if is_premium else "📁 Catalogue File")
             if enabled:
                 caption+=f"\n⚠️ This message will be deleted after {minutes} minutes."
-            sent=await send(fid,caption=caption,protect_content=sql("SELECT protect FROM search_preferences WHERE id=1")[0][0],reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("💎 Premium",callback_data="plans"),InlineKeyboardButton("🏠 Home",callback_data="home")]]))
+            sent=await send(fid,caption=caption,protect_content=(await db_query("SELECT protect FROM search_preferences WHERE id=1"))[0][0],reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("💎 Premium",callback_data="plans"),InlineKeyboardButton("🏠 Home",callback_data="home")]]))
             if uid!=ADMIN:
-                sql("INSERT INTO movie_popularity VALUES (%s,%s,%s) ON CONFLICT DO NOTHING",(movie_id,uid,int(time.time())//86400))
+                (await db_query("INSERT INTO movie_popularity VALUES (%s,%s,%s) ON CONFLICT DO NOTHING",(movie_id,uid,int(time.time())//86400)))
             if enabled:
-                sql("INSERT INTO pending_deletes VALUES (%s,%s,%s) ON CONFLICT DO NOTHING",(sent.chat_id,sent.message_id,int(time.time())+minutes*60))
+                (await db_query("INSERT INTO pending_deletes VALUES (%s,%s,%s) ON CONFLICT DO NOTHING",(sent.chat_id,sent.message_id,int(time.time())+minutes*60)))
             return True
     if not fid and kind=="text":
         await u.effective_message.reply_text((n or "Untitled")[:150]+"\n"+(desc or "")[:3000])
@@ -788,7 +839,7 @@ def group_filter_enabled(chat_id):
 
 
 async def group_search(u,c):
-    if not group_filter_enabled(u.effective_chat.id) or not u.effective_user or u.effective_user.is_bot:
+    if not (await asyncio.to_thread(group_filter_enabled, u.effective_chat.id)) or not u.effective_user or u.effective_user.is_bot:
         return
     name=u.effective_message.text.strip()
     if 2<=len(name)<=150 and not name.startswith(("http://","https://","@","#")):
@@ -816,10 +867,10 @@ async def previous_payment_help(u,c):
 
 
 async def search(u,c):
-    if u.effective_chat.type=="private" and u.effective_user.id!=ADMIN and not sql("SELECT private_enabled FROM search_preferences WHERE id=1")[0][0]:
+    if u.effective_chat.type=="private" and u.effective_user.id!=ADMIN and not (await db_query("SELECT private_enabled FROM search_preferences WHERE id=1"))[0][0]:
         await u.effective_message.reply_text("Private searching is disabled.")
         return
-    if u.effective_chat.type!="private" and not group_filter_enabled(u.effective_chat.id):
+    if u.effective_chat.type!="private" and not (await asyncio.to_thread(group_filter_enabled, u.effective_chat.id)):
         return
     await listing(u.effective_message,c,name=" ".join(c.args) if c.args else "")
 
@@ -864,7 +915,7 @@ async def submit_utr(u,c):
 
 async def text_search(u,c):
     value=u.effective_message.text.strip()
-    if len(value)==12 and value.isascii() and value.isdigit() and sql("SELECT plan FROM selected_payment_plan WHERE uid=%s",(u.effective_user.id,)):
+    if len(value)==12 and value.isascii() and value.isdigit() and (await db_query("SELECT plan FROM selected_payment_plan WHERE uid=%s",(u.effective_user.id,))):
         old_args=c.args
         try:
             c.args=[value]
@@ -872,7 +923,7 @@ async def text_search(u,c):
         finally:
             c.args=old_args
         return
-    if u.effective_user.id!=ADMIN and not sql("SELECT private_enabled FROM search_preferences WHERE id=1")[0][0]:
+    if u.effective_user.id!=ADMIN and not (await db_query("SELECT private_enabled FROM search_preferences WHERE id=1"))[0][0]:
         return
     await listing(u.effective_message,c,name=value)
 
@@ -1146,28 +1197,34 @@ async def indexed_channels(u,c):
 
 
 async def admin_panel(m,edit=False):
-    users=sql("SELECT COUNT(*),COUNT(*) FILTER (WHERE joined_at>%s) FROM users",(int(time.time())-86400,))[0]
-    members=sql("SELECT COUNT(*) FROM members WHERE expiry>%s",(int(time.time()),))[0][0]
-    files=sql("SELECT COUNT(*) FROM catalogue")[0][0]
+    now=int(time.time())
+    stats=(await db_query(
+        "SELECT COUNT(*),COUNT(*) FILTER (WHERE joined_at>%s),"
+        "(SELECT COUNT(*) FROM members WHERE expiry>%s),(SELECT COUNT(*) FROM catalogue),"
+        "(SELECT enabled FROM fsub_settings WHERE id=1),(SELECT enabled FROM verification_settings WHERE id=1),"
+        "(SELECT enabled FROM delete_settings WHERE id=1),"
+        "(SELECT private_enabled FROM search_preferences WHERE id=1),"
+        "(SELECT protect FROM search_preferences WHERE id=1),"
+        "(SELECT result_links FROM search_preferences WHERE id=1) FROM users",
+        (now-86400,now)))[0]
+    users=stats[:2]
+    members,files,fsub,verify,delete,private_enabled,protect,result_links=stats[2:]
     keys=[]
-    for label,action,table in (("Force Subscribe","fsub","fsub_settings"),("Verification","verify","verification_settings"),("Auto Delete","delete","delete_settings")):
-        enabled=sql("SELECT enabled FROM "+table+" WHERE id=1")[0][0]
+    for label,action,enabled in (("Force Subscribe","fsub",fsub),("Verification","verify",verify),("Auto Delete","delete",delete)):
         keys.append([InlineKeyboardButton(label+": "+("ON" if enabled else "OFF"),callback_data="adm:"+action)])
-    private_enabled,protect,result_links=sql("SELECT private_enabled,protect,result_links FROM search_preferences WHERE id=1")[0]
     keys.append([InlineKeyboardButton("Private search: "+("ON" if private_enabled else "OFF"),callback_data="adm:pm"),InlineKeyboardButton("Protect files: "+("ON" if protect else "OFF"),callback_data="adm:protect")])
     keys.append([InlineKeyboardButton("Result mode: "+("LINKS" if result_links else "BUTTONS"),callback_data="adm:resultmode")])
     keys.append([InlineKeyboardButton("Verification details",callback_data="adm:verifystatus"),InlineKeyboardButton("Refresh Stats",callback_data="adm:refresh")])
-    await m.reply_text(f"⚙️ ADMIN CONTROL PANEL\nUsers: {users[0]}\nNew users (24h): {users[1]}\nActive VIP: {members}\nCatalogue: {files}\nUse /commands for advanced controls. /logs for recent errors.",reply_markup=InlineKeyboardMarkup(keys))
+    await m.reply_text(f"⚙️ ADMIN CONTROL PANEL\nUsers: {users[0]}\nNew users (24h): {users[1]}\nActive VIP: {members}\nCatalogue: {files}\nUse /commands for advanced controls. /logs for errors. /speed for response checks.",reply_markup=InlineKeyboardMarkup(keys))
 
 async def access_guard(u,c):
     if not u.effective_user or u.effective_user.id==ADMIN or not u.effective_chat:
         return
     if not (u.message or u.callback_query):
         return
-    if u.effective_chat.type!="private" and not group_filter_enabled(u.effective_chat.id):
+    if u.effective_chat.type!="private" and not (await asyncio.to_thread(group_filter_enabled, u.effective_chat.id)):
         return
-    banned=sql("SELECT uid FROM banned_users WHERE uid=%s",(u.effective_user.id,))
-    maintenance=sql("SELECT maintenance FROM bot_preferences WHERE id=1")[0][0]
+    banned,maintenance=(await db_query("SELECT EXISTS(SELECT 1 FROM banned_users WHERE uid=%s),maintenance FROM bot_preferences WHERE id=1",(u.effective_user.id,)))[0]
     if banned or maintenance:
         msg="Access restricted. Contact admin." if banned else "Bot is under maintenance. Please try later."
         if u.callback_query:
@@ -1421,7 +1478,7 @@ async def channel_index(u,c):
     m=u.channel_post
     if m and INDEX_CHANNEL and str(m.chat_id)==INDEX_CHANNEL:
         try:
-            rows=index_media(m)
+            rows=(await asyncio.to_thread(index_media, m))
             await send_log(c, f"Indexed file ID: {rows[0][0]}" if rows else "Duplicate or unnamed file skipped")
         except Exception:
             await send_log(c,"Channel indexing error")
@@ -1465,20 +1522,20 @@ async def delete_worker(app):
     from telegram.error import BadRequest, Forbidden
     while True:
         try:
-            for chat,message in sql("SELECT chat,message FROM pending_deletes WHERE due<=%s ORDER BY due LIMIT 50",(int(time.time()),)):
+            for chat,message in (await db_query("SELECT chat,message FROM pending_deletes WHERE due<=%s ORDER BY due LIMIT 50",(int(time.time()),))):
                 try:
                     await app.bot.delete_message(chat,message)
                 except (BadRequest,Forbidden):
                     pass
                 except Exception:
                     continue
-                sql("DELETE FROM pending_deletes WHERE chat=%s AND message=%s",(chat,message))
+                (await db_query("DELETE FROM pending_deletes WHERE chat=%s AND message=%s",(chat,message)))
         except Exception:
             logging.warning("Auto delete worker error")
         await asyncio.sleep(10)
 
-async def backup_data(bot):
-    import io,json,gzip
+def backup_payload():
+    import json,gzip
     tables=("users","members","plans","catalogue","stars_orders","payment_requests","fsub_channels","fsub_settings","delete_settings","pending_deletes","verification_settings","verified_users","filter_groups","search_preferences","selected_payment_plan","index_checkpoint","index_channels","vip_reminders","bot_preferences","banned_users","movie_requests","movie_popularity")
     with psycopg.connect(os.environ["DATABASE_URL"],sslmode="require") as db:
         with db.cursor() as cur:
@@ -1490,6 +1547,12 @@ async def backup_data(bot):
     payload=gzip.compress(json.dumps(data,default=str).encode())
     if len(payload)>49*1024*1024:
         raise ValueError("Backup exceeds Telegram upload limit")
+    return payload
+
+
+async def backup_data(bot):
+    import io
+    payload=await asyncio.to_thread(backup_payload)
     await bot.send_document(ADMIN,document=io.BytesIO(payload),filename="vip-backup-"+str(int(time.time()))+".json.gz",caption="Private database snapshot. Keep secure; contains user and payment records.")
 
 async def maintenance_worker(app):
@@ -1498,17 +1561,17 @@ async def maintenance_worker(app):
         try:
             now=int(time.time())
             if os.getenv("AUTO_BACKUP","off").lower()=="on":
-                rows=sql("SELECT last_run FROM maintenance_jobs WHERE name='backup'")
+                rows=(await db_query("SELECT last_run FROM maintenance_jobs WHERE name='backup'"))
                 if not rows or now-rows[0][0]>=86400:
                     await backup_data(app.bot)
-                    sql("INSERT INTO maintenance_jobs VALUES ('backup',%s) ON CONFLICT(name) DO UPDATE SET last_run=EXCLUDED.last_run",(now,))
+                    (await db_query("INSERT INTO maintenance_jobs VALUES ('backup',%s) ON CONFLICT(name) DO UPDATE SET last_run=EXCLUDED.last_run",(now,)))
         except Exception:
             logging.warning("Automatic backup failed")
         try:
-            for uid,expiry in sql("SELECT id,expiry FROM members WHERE expiry>%s AND expiry<=%s AND NOT EXISTS (SELECT 1 FROM vip_reminders WHERE vip_reminders.uid=members.id AND vip_reminders.expiry=members.expiry) LIMIT 100",(now,now+86400)):
+            for uid,expiry in (await db_query("SELECT id,expiry FROM members WHERE expiry>%s AND expiry<=%s AND NOT EXISTS (SELECT 1 FROM vip_reminders WHERE vip_reminders.uid=members.id AND vip_reminders.expiry=members.expiry) LIMIT 100",(now,now+86400))):
                 try:
                     await app.bot.send_message(uid,"Your VIP membership expires within 24 hours. Open /start to renew.")
-                    sql("INSERT INTO vip_reminders VALUES (%s,%s) ON CONFLICT DO NOTHING",(uid,expiry))
+                    (await db_query("INSERT INTO vip_reminders VALUES (%s,%s) ON CONFLICT DO NOTHING",(uid,expiry)))
                 except Exception:
                     continue
         except Exception:
@@ -1567,7 +1630,7 @@ async def startup(app):
 async def stars_checkout(u,c):
     q=u.pre_checkout_query
     try:
-        rows=sql("SELECT uid,price FROM stars_orders WHERE payload=%s AND charge IS NULL",(q.invoice_payload,))
+        rows=(await db_query("SELECT uid,price FROM stars_orders WHERE payload=%s AND charge IS NULL",(q.invoice_payload,)))
         ok=bool(rows and rows[0]==(q.from_user.id,q.total_amount) and q.currency=="XTR")
     except Exception:
         ok=False
@@ -1593,9 +1656,39 @@ async def paysupport(u,c):
     await u.effective_message.reply_text("For payment support, contact the bot administrator. Keep your Telegram Stars receipt.")
     await send_log(c,f"#PaymentSupport User: {u.effective_user.id}")
 
+async def speed_command(u,c):
+    if not u.effective_user or u.effective_user.id!=ADMIN or u.effective_chat.type!="private":
+        return
+    then=time.perf_counter()
+    try:
+        await db_query("SELECT 1")
+        db_ms=f"{(time.perf_counter()-then)*1000:.0f} ms"
+    except Exception:
+        db_ms="unavailable"
+    then=time.perf_counter()
+    try:
+        await c.bot.get_me()
+        telegram_ms=f"{(time.perf_counter()-then)*1000:.0f} ms"
+    except Exception:
+        telegram_ms="unavailable"
+    await u.effective_message.reply_text(f"⚡ Response check\nDatabase: {db_ms}\nTelegram API: {telegram_ms}\nIndex running: {bool(c.bot_data.get('index_running'))}")
+
+
 def main():
+    from psycopg_pool import ConnectionPool
+    global DB_POOL
+    DB_POOL=ConnectionPool(os.environ["DATABASE_URL"],kwargs={"sslmode":"require","prepare_threshold":None,"connect_timeout":10},min_size=2,max_size=6,timeout=15,max_idle=120,max_lifetime=900,open=True)
+    try:
+        DB_POOL.wait(timeout=30)
+        run_bot()
+    finally:
+        DB_POOL.close()
+        DB_POOL=None
+
+
+def run_bot():
     setup()
-    app=Application.builder().token(os.environ["BOT_TOKEN"]).post_init(startup).post_stop(shutdown_delete).build()
+    app=Application.builder().token(os.environ["BOT_TOKEN"]).concurrent_updates(UserUpdateProcessor()).post_init(startup).post_stop(shutdown_delete).build()
     app.add_handler(MessageHandler(filters.ChatType.PRIVATE & filters.User(ADMIN) & ~filters.COMMAND & ~filters.SUCCESSFUL_PAYMENT,index_wizard_input),group=-3)
     app.add_handler(PreCheckoutQueryHandler(stars_checkout),group=-2)
     app.add_handler(MessageHandler(filters.SUCCESSFUL_PAYMENT,stars_paid),group=-2)
@@ -1607,6 +1700,7 @@ def main():
     app.add_handler(CommandHandler("plans",plans_command))
     app.add_error_handler(capture_error)
     app.add_handler(CommandHandler("logs",logs_command))
+    app.add_handler(CommandHandler("speed",speed_command))
     app.add_handler(CommandHandler("backup",backup_command))
     app.add_handler(CommandHandler("start",start))
     app.add_handler(CommandHandler("help",features_page))

@@ -67,6 +67,13 @@ def load_bot():
         ext=types.ModuleType("telegram.ext")
         for name in ("PreCheckoutQueryHandler","ApplicationHandlerStop","ChatJoinRequestHandler","ChatMemberHandler","Application","CommandHandler","CallbackQueryHandler","MessageHandler","filters"):
             setattr(ext,name,type(name,(Exception,),{}))
+        class BaseUpdateProcessor:
+            def __init__(self,max_concurrent_updates):
+                self._semaphore=asyncio.Semaphore(max_concurrent_updates)
+            async def process_update(self,update,coroutine):
+                async with self._semaphore:
+                    await self.do_process_update(update,coroutine)
+        ext.BaseUpdateProcessor=BaseUpdateProcessor
         sys.modules["telegram"]=telegram
         sys.modules["telegram.ext"]=ext
         sys.modules["psycopg"]=types.ModuleType("psycopg")
