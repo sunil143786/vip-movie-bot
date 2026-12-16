@@ -14,6 +14,7 @@ import vip_features
 import movie_posts
 import extras
 import help_catalog
+import usage_examples
 import operations
 from search_filters import FILTERS, PAGE_SIZE, build_where, filter_label
 from font_styles import generate_styles, MAX_FONT_TEXT, FONT_TTL
@@ -929,7 +930,7 @@ async def buttons(u,c):
         c.user_data.pop("voice_until",None)
         c.user_data.pop("voice_lang",None)
         c.user_data.pop("ai_photo",None)
-        await q.message.reply_text("Send movie name or /search Name")
+        await q.message.reply_text("Send a movie or series name.\nExample: Example Film 2026\nOr use /search Example Film 2026.")
     elif d=="font":
         await font_begin(u,c)
     elif d=="fontcancel":
@@ -992,7 +993,7 @@ async def buttons(u,c):
         if plan not in STARS_PLANS or not sql("SELECT name FROM plans WHERE name=%s",(plan,)):
             return
         sql("INSERT INTO selected_payment_plan(uid,plan) VALUES (%s,%s) ON CONFLICT(uid) DO UPDATE SET plan=EXCLUDED.plan",(uid,plan))
-        await q.message.reply_text("Send the actual 12-digit UTR for your previous payment. Admin will verify the received transaction before approval.")
+        await q.message.reply_text("Send the actual 12-digit UTR for your previous payment. Find it under the UTR/RRN field on your receipt. Send only those 12 digits (not a sample number). Admin will verify the received transaction before approval.")
     elif d=="profile":
         await q.message.reply_text(f"ID: {uid}\nVIP: {'Active' if active(uid) else 'Inactive'}")
     elif d=="trending":
@@ -1421,16 +1422,16 @@ async def submit_utr(u,c):
     if len(args)==1:
         selected=sql("SELECT plan FROM selected_payment_plan WHERE uid=%s",(u.effective_user.id,))
         if not selected:
-            await m.reply_text("Use /utr PLAN UTR for an existing BharatPe payment (e.g. /utr month YOUR_UTR).")
+            await m.reply_text(usage_examples.usage("utr"))
             return
         args=[selected[0][0],args[0]]
     if len(args)!=2 or len(args[1])!=12 or not args[1].isascii() or not args[1].isdigit():
-        await m.reply_text("Use /utr month 123456789012 with your actual plan and UTR.")
+        await m.reply_text(usage_examples.usage("utr"))
         return
     plan,utr=args
     rows=sql("SELECT price,days FROM plans WHERE name=%s",(plan,))
     if not rows:
-        await m.reply_text("Invalid plan.")
+        await m.reply_text("Invalid plan.\n"+usage_examples.usage("utr"))
         return
     price,days=rows[0]
     uid=u.effective_user.id
@@ -1518,7 +1519,7 @@ async def support_reply_begin(u,c,value):
         return
     support_mode(c,target)
     await u.effective_message.reply_text(
-        f"Replying privately to member {target}. Type your reply below.",
+        f"Replying privately to member {target}. Type your reply below.\nExample: Please try verification again and let me know if it works.",
         reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("✖ Cancel",callback_data="supportcancel")]]))
 
 
@@ -1534,7 +1535,7 @@ async def support_ticket_reply(u,c,tid):
         return
     support_mode(c,target)
     c.user_data["support_mode"]["ticket"]=tid
-    await u.effective_message.reply_text(f"Replying to private ticket #{tid}. Type your reply.",
+    await u.effective_message.reply_text(f"Replying to private ticket #{tid}. Type your reply.\nExample: Please try verification again and let me know if it works.",
         reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("✖ Cancel",callback_data="supportcancel")]]))
 
 
@@ -1633,7 +1634,7 @@ async def text_search(u,c):
                 await db_query("UPDATE bot_preferences SET welcome=%s WHERE id=1",(value,))
                 await u.effective_message.reply_text("✅ Welcome message updated.")
             else:
-                await u.effective_message.reply_text("Welcome text must have 1–220 characters. Try again from Admin → Bot Management.")
+                await u.effective_message.reply_text("Welcome text must have 1–220 characters. Example: Welcome to VIP Cinema! Try again from Admin → Bot Management.")
         return
     if state and state.get("kind")=="custom_caption":
         vip_features.clear_state(c)
@@ -1781,7 +1782,7 @@ async def voice_choose(u,c,language):
     c.user_data["voice_until"]=time.time()+VOICE_TTL
     c.user_data["voice_lang"]=language
     await u.effective_message.reply_text(
-        f"🔊 {VOICE_LANGUAGES[language]} voice\n\nSend your text (up to {MAX_VOICE_TEXT} characters). Use /voicecancel to close.",
+        f"🔊 {VOICE_LANGUAGES[language]} voice\n\nSend your text (up to {MAX_VOICE_TEXT} characters).\nExample: {'नमस्ते दोस्तों' if language=='hi' else 'Welcome to VIP Cinema'}.\nUse /voicecancel to close.",
         reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Cancel",callback_data="voicecancel")]]))
 
 
@@ -1927,7 +1928,7 @@ async def index_command(u,c):
                 raise ValueError()
             channel=int(INDEX_CHANNEL)
         except (ValueError,TypeError):
-            await m.reply_text("Use /index without arguments, or /index FIRST_ID LAST_ID with your configured channel.")
+            await m.reply_text(usage_examples.usage("index"))
             return
         try:
             chat=await authorized_index_channel(c,channel)
@@ -1949,10 +1950,10 @@ async def index_command(u,c):
                 await m.reply_text(index_channel_error(exc))
                 return
             c.user_data["index_wizard"]={"stage":"skip","channel":str(chat.id),"title":chat.title or str(chat.id),"last":last,"at":time.time()}
-            await m.reply_text(f"Channel: {chat.title or chat.id}\nLast message ID: {last}\n\nSend skip message number (0 = start from first message).")
+            await m.reply_text(f"Channel: {chat.title or chat.id}\nLast message ID: {last}\n\nSend skip message number.\nExample: 0 starts from the first message. To skip 100 messages, send 100 (if available).")
             return
     c.user_data["index_wizard"]={"stage":"reference","at":time.time()}
-    await m.reply_text("Forward the last message of your channel, or send its Telegram message link.\n\nSend /indexcancel to close.")
+    await m.reply_text("Forward the last message of your authorized channel, or send its Telegram message link.\nExample format: https://t.me/c/1234567890/120 (replace with your own link).\n\nSend /indexcancel to close.")
 
 
 async def index_wizard_input(u,c):
@@ -1975,7 +1976,7 @@ async def index_wizard_input(u,c):
         try:
             reference,last=parse_reference(m)
         except ValueError:
-            await m.reply_text("Invalid reference. Forward a channel post or send its /c/ or public message link.")
+            await m.reply_text("Invalid reference. Forward a channel post or send its /c/ or public message link.\nExample format: https://t.me/c/1234567890/120 (use your own link).")
             raise ApplicationHandlerStop
         try:
             chat=await authorized_index_channel(c,reference)
@@ -1983,12 +1984,12 @@ async def index_wizard_input(u,c):
             await m.reply_text(index_channel_error(exc))
             raise ApplicationHandlerStop
         c.user_data["index_wizard"]={"stage":"skip","channel":str(chat.id),"title":chat.title or str(chat.id),"last":last,"at":time.time()}
-        await m.reply_text(f"Channel: {chat.title or chat.id}\nLast message ID: {last}\n\nSend skip message number (0 = start from first message).")
+        await m.reply_text(f"Channel: {chat.title or chat.id}\nLast message ID: {last}\n\nSend skip message number.\nExample: 0 starts from the first message. To skip 100 messages, send 100 (if available).")
     elif state["stage"]=="skip":
         try:
             first=first_after_skip(m.text or "",state["last"])
         except ValueError:
-            await m.reply_text(f"Send a whole number from 0 to {state['last']-1}.")
+            await m.reply_text(f"Send a whole number from 0 to {state['last']-1}. Example: 0 (start from first message).")
             raise ApplicationHandlerStop
         try:
             chat=await authorized_index_channel(c,int(state["channel"]))
@@ -2179,7 +2180,7 @@ async def request_movie(u,c):
         return
     title=" ".join(c.args).strip()
     if not title or len(title)>200:
-        await u.effective_message.reply_text("Use /request Movie Name (max 200 characters).")
+        await u.effective_message.reply_text(usage_examples.usage("request")+"\nMaximum 200 characters.")
         return
     uid=u.effective_user.id
     now=int(time.time())
@@ -2209,10 +2210,7 @@ async def makecode_command(u,c):
         return
     args=list(c.args or [])
     if not 1<=len(args)<=3 or not all(x.isascii() and x.isdecimal() and len(x)<=4 for x in args):
-        await m.reply_text("🎟️ GENERATE REDEEM CODE\n\n"
-                           "/makecode DAYS [USES] [HOURS]\n"
-                           "Example: /makecode 2 (2 days, 1 user, 24h validity)\n"
-                           "Example: /makecode 30 5 24 (30 days, up to 5 users, 24h validity).")
+        await m.reply_text(usage_examples.MAKECODE_HELP)
         return
     days=int(args[0])
     uses=int(args[1]) if len(args)>1 else 1
@@ -2290,7 +2288,7 @@ async def admin(u,c):
                 return
             if cmd=="/verifystages":
                 if a and a[0]!="1":
-                    await m.reply_text("Verification is fixed to one step.")
+                    await m.reply_text("Verification is fixed to one step.\n"+usage_examples.example_line("verifystages"))
                     return
                 sql("UPDATE verification_settings SET stages=1 WHERE id=1")
             elif cmd=="/verifyresetme":
@@ -2314,7 +2312,7 @@ async def admin(u,c):
             if m.chat.type!="private":
                 return
             if not a or len(a)>2:
-                await m.reply_text("Use /fsubadd CHANNEL_ID [JOIN_LINK], or set AUTH_CHANNEL in variables.")
+                await m.reply_text(usage_examples.usage("fsubadd")+"\nOr set AUTH_CHANNEL in deployment variables.")
                 return
             try:
                 channel=force_subscribe.channel_id(a[0])
@@ -2325,7 +2323,7 @@ async def admin(u,c):
                     return
                 link=await force_subscribe.resolve(c.bot,channel,link,existing[0][0] if existing and not link else None)
             except force_subscribe.FsubConfigError as exc:
-                await m.reply_text(str(exc))
+                await m.reply_text(str(exc)+"\n"+usage_examples.example_line("fsubadd"))
                 return
             await db_query("INSERT INTO fsub_channels(id,link,env_managed) VALUES (%s,%s,FALSE) ON CONFLICT(id) DO UPDATE SET link=EXCLUDED.link",(channel,link))
             await m.reply_text("Force Subscribe chat saved. Use /fsubon to enable it. Ensure any supplied private link matches the chat ID.")
@@ -2428,7 +2426,7 @@ async def admin(u,c):
             if a: await movie_posts.create_post(m,c,db_query," ".join(a))
             else:
                 vip_features.set_state(c,"post")
-                await m.reply_text("🎬 Send the movie or series title (optionally year). Example: Movie Name (2026). Use /start to cancel.")
+                await m.reply_text("🎬 Send the movie or series title (optionally year). Example: Example Film (2026). Use /start to cancel.")
             return
         if cmd=="/dashboard":
             if m.chat.type=="private": await vip_features.admin_dashboard(m,db_query)
@@ -2483,7 +2481,7 @@ async def admin(u,c):
                 await asyncio.sleep(0.08)
             await m.reply_text(f"Sent: {sent}")
     except (ValueError,IndexError):
-        await m.reply_text("Invalid command. See /admin")
+        await m.reply_text(usage_examples.usage(cmd))
 
 def index_media(m):
     status,media,kind=classify_message(m)
@@ -2560,7 +2558,7 @@ async def ai_photo_begin(u,c):
     await u.effective_message.reply_text(
         "🤖 AI PHOTO EDITOR\n\nSend a photo you own or have permission to edit, without a caption. "
         "Use only fully clothed, non-intimate photos. No minors or sexual images.\n"
-        "Choose a safe outfit, colour, background or enhancement preset. "
+        "Choose a safe outfit, colour, background or enhancement preset. Example: send your clothed photo and choose a studio background. "
         f"Limits: {PER_USER_DAILY} edit attempts per user/day, {TOTAL_DAILY} for the bot.",
         reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Cancel",callback_data="aiphoto:cancel")]]))
 
@@ -2666,7 +2664,7 @@ async def upload(u,c):
             raise ValueError()
     except ValueError:
         if m.photo:
-            await m.reply_text("Photo received. For payment QR, send with /paymentqr caption.")
+            await m.reply_text("Photo received. Examples: send a photo with caption /welcomephoto for the welcome image, or /paymentqr for the legacy receipt QR. For catalogue metadata, use Example Film | Short description | free.")
             return
         media=m.video or m.document
         if not media:
@@ -2929,7 +2927,7 @@ async def ops_admin_action(u,c,action):
             await m.reply_text("Finish or cancel the index request first.")
             return
         vip_features.set_state(c,"welcome_text")
-        await m.reply_text("Send your new welcome text (max 220 characters). Use /admin to cancel.")
+        await m.reply_text("Send your new welcome text (max 220 characters).\nExample: Welcome to VIP Cinema! Send a movie name to search.\nUse /admin to cancel.")
     elif action=="schedules":
         await operations.schedules(m,db_query)
     elif action=="custom_help":
@@ -2967,14 +2965,14 @@ async def ops_command(u,c):
             if len(c.args)==1 and vip_features.valid_id(c.args[0]):
                 await vip_features.remove_coming(u.effective_message,db_query,int(c.args[0]))
             else:
-                await u.effective_message.reply_text("Use /comingremove ID")
+                await u.effective_message.reply_text(usage_examples.usage("comingremove"))
         elif cmd=="/schedule":
             await operations.schedule_draft(u.effective_message,db_query,c.args)
         elif cmd=="/schedulecancel":
             if len(c.args)==1 and operations.valid_id(c.args[0]):
                 await operations.schedule_action(u.effective_message,db_query,int(c.args[0]),False)
             else:
-                await u.effective_message.reply_text("Use /schedulecancel ID")
+                await u.effective_message.reply_text(usage_examples.usage("schedulecancel"))
 
 
 async def extra_user_action(u,c,action):

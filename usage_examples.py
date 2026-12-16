@@ -1,0 +1,87 @@
+"""Copyable command examples and short explanations; no real credentials or codes."""
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
+
+# Examples use generic sample IDs, placeholders or a fictional catalogue title.
+# Dates for time-sensitive commands are calculated when help is displayed.
+EXAMPLES = {
+    "search": ("TITLE", "/search Example Film 2026", ""),
+    "movies": ("[TITLE]", "/movies Example Film", "Without a title, browse the catalogue."),
+    "details": ("[TITLE]", "/details Example Film 2026", "Use the title and optional year."),
+    "request": ("TITLE", "/request Example Film 2026", "Use the movie or series title."),
+    "gift": ("[USER_ID]", "/gift 123456789", "Replace the sample ID with the recipient's /myid. They must start the bot first."),
+    "redeem": ("[CODE]", "VJ-0123456789ABCDEF", "Sample only. Send your actual issued VJ code directly; no command needed."),
+    "coupon": ("[CODE]", "/coupon VC-0123456789ABCDEF", "Sample only. Use your issued VC coupon; Stars payment is required."),
+    "utr": ("PLAN UTR", "/utr month YOUR_12_DIGIT_UTR", "Use your actual previous receipt. Plans: week, month, quarter, year. Do not submit sample numbers."),
+    "font": ("[TEXT]", "/font Jaynath VIP", ""),
+    "voice": ("[hi/en] [TEXT]", "/voice hi नमस्ते दोस्तों", "hi = Hindi, en = English."),
+    "ban": ("USER_ID", "/ban 123456789", "Replace the sample with the intended user's real ID."),
+    "unban": ("USER_ID", "/unban 123456789", "Replace the sample with the user's real ID."),
+    "setwelcome": ("TEXT", "/setwelcome Welcome to VIP Cinema!", "Changes the welcome text."),
+    "broadcast": ("TEXT", "/broadcast Bot maintenance is complete.", "Sends immediately to registered users; replace the sample text."),
+    "custombroadcast": ("[LABEL | HTTPS_URL]", "/custombroadcast Open website | https://example.com", "Reply to your own text/photo/video; optional button; confirm the draft before sending."),
+    "schedule": ("YYYY-MM-DD HH:MM MESSAGE", "", "India time; 1 minute–30 days ahead. Confirm the opt-in draft."),
+    "schedulecancel": ("ID", "/schedulecancel 3", "Replace 3 with the schedule ID shown in /schedules."),
+    "addmovie": ("NAME | DESCRIPTION | free", "/addmovie Example Film | Short description | free", "Use free or vip; creates a text catalogue entry."),
+    "deletemovie": ("ID", "/deletemovie 42", "Replace 42 with the intended catalogue item ID."),
+    "index": ("[FIRST_ID LAST_ID]", "/index 1 500", "Numeric range uses the configured channel. Use /index alone for the forward/link wizard."),
+    "post": ("[TITLE]", "/post Example Film 2026", "Use a title and optional year to create a manual draft."),
+    "comingadd": ("YYYY-MM-DD TITLE", "", "India date; today through the next 365 days."),
+    "comingremove": ("ID", "/comingremove 3", "Replace 3 with the ID of the upcoming announcement."),
+    "addvip": ("USER_ID PLAN", "/addvip 123456789 month", "Replace the sample ID. Plans: week, month, quarter, year."),
+    "removevip": ("USER_ID", "/removevip 123456789", "Replace the sample with the intended member's ID."),
+    "setprice": ("PLAN PRICE", "/setprice month 29", "Legacy receipt price in rupees; this does not change Telegram Stars prices."),
+    "makecode": ("DAYS [USES] [HOURS]", "/makecode 30 5 24", "30 days VIP for up to 5 members; redeem within 24 hours."),
+    "makecoupon": ("PLAN PERCENT USES HOURS", "/makecoupon month 20 5 24", "20% off the month Stars plan, 5 invoice reservations, valid 24 hours. Plans: week, month, quarter, year."),
+    "setverify": ("HOURS", "/setverify 12", "Hours of free verification access (1–168)."),
+    "verifystages": ("1", "/verifystages 1", "Only one verification step is supported."),
+    "fsubadd": ("CHANNEL_ID [JOIN_LINK]", "/fsubadd -1001234567890", "Replace the sample ID; optionally add its matching Telegram join link. Bot must be admin."),
+    "fsubremove": ("CHANNEL_ID", "/fsubremove -1001234567890", "Replace the sample with the manually configured chat ID."),
+    "setdelete": ("MINUTES", "/setdelete 10", "Delete newly delivered messages after 10 minutes (1–1440)."),
+}
+
+REDEEM_SAMPLE = "VJ-0123456789ABCDEF"
+COUPON_SAMPLE = "VC-0123456789ABCDEF"
+
+def example(command, now=None):
+    command=command.lstrip("/")
+    sample=EXAMPLES.get(command, ("","",""))[1]
+    if command in ("schedule","comingadd"):
+        tomorrow=(now or datetime.now(ZoneInfo("Asia/Kolkata")))+timedelta(days=1)
+        if command=="schedule":
+            sample=f"/schedule {tomorrow:%Y-%m-%d} 18:00 Maintenance update"
+        else:
+            sample=f"/comingadd {tomorrow:%Y-%m-%d} Example Film"
+    return sample
+
+def example_line(command):
+    command=command.lstrip("/")
+    sample=example(command)
+    if not sample:
+        return ""
+    # IDs and codes are illustrative; never encourage sending fake receipts.
+    note=(" (sample only)" if command in ("redeem","coupon") else
+          " (replace sample ID)" if command in ("gift","ban","unban","addvip","removevip","fsubadd","fsubremove","deletemovie","schedulecancel","comingremove") else "")
+    return "Example: "+sample+note
+
+def usage(command):
+    command=command.lstrip("/")
+    if command not in EXAMPLES:
+        return "Invalid command. See /commands for formats and examples."
+    if command=="makecode":
+        return MAKECODE_HELP
+    syntax,_,meaning=EXAMPLES[command]
+    return f"Use /{command} {syntax}\n\n{example_line(command)}"+(f"\n{meaning}" if meaning else "")
+
+MAKECODE_HELP = (
+    "🎟️ GENERATE REDEEM CODE (ADMIN)\n\n"
+    "/makecode DAYS [USES] [HOURS]\n\n"
+    "DAYS = VIP कितने दिन (1–365)\n"
+    "USES = कितने सदस्य इस्तेमाल कर सकते हैं (1–100; default 1)\n"
+    "HOURS = code कितने घंटे तक valid रहेगा (1–720; default 24)\n\n"
+    "Examples / उदाहरण:\n"
+    "/makecode 30 — 30 days VIP, 1 member, valid 24h\n"
+    "/makecode 30 1 — 30 days VIP, 1 member, valid 24h\n"
+    "/makecode 30 5 24 — 30 days VIP, 5 members, valid 24h\n\n"
+    "Member ko generated VJ- code भेजें. Code सीधे bot की private chat में भेजना है; /redeem जरूरी नहीं।"
+)

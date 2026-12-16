@@ -3,6 +3,7 @@ import asyncio
 import logging
 
 import extras
+import usage_examples
 
 # Command, argument hint (not part of Telegram's command name), description.
 MEMBER_SECTIONS = (
@@ -89,7 +90,7 @@ ADMIN_SECTIONS = (
     ("📂 Catalogue & index", (
         ("addmovie", "NAME | DESCRIPTION | free", "Add a text catalogue entry"),
         ("deletemovie", "ID", "Delete a catalogue entry"),
-        ("index", "", "Start the channel index wizard"),
+        ("index", "[FIRST_ID LAST_ID]", "Start the channel index wizard"),
         ("indexstatus", "", "View indexing progress and checkpoint"),
         ("indexpause", "", "Pause an active index"),
         ("indexresume", "", "Resume from the saved checkpoint"),
@@ -153,6 +154,7 @@ def command_text(sections, heading):
     return heading + "\n\n" + "\n\n".join(
         name + "\n" + "\n".join(
             "/" + command + (" " + args if args else "") + " — " + description
+            + ("\n  " + usage_examples.example_line(command) if args and usage_examples.example_line(command) else "")
             for command, args, description in rows
         ) for name, rows in sections
     )

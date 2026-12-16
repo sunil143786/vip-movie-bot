@@ -7,6 +7,7 @@ from zoneinfo import ZoneInfo
 
 from telegram import InlineKeyboardButton as B, InlineKeyboardMarkup as M
 from extras import utf16_limit
+import usage_examples
 
 IST = ZoneInfo("Asia/Kolkata")
 BACKUP_TABLES = ("ops_settings", "ops_day_counts", "ops_ratings", "ops_tickets", "ops_announcements", "ops_schedules")
@@ -319,7 +320,7 @@ async def schedule_draft(m,db,args):
     try:
         due,body=parse_schedule(args)
     except ValueError:
-        await m.reply_text("Use /schedule YYYY-MM-DD HH:MM MESSAGE (India time), from 1 minute to 30 days ahead. Max 1200 characters.")
+        await m.reply_text(usage_examples.usage("schedule")+"\nMax 1200 characters.")
         return
     rows=await db("INSERT INTO ops_schedules(body,due,created) VALUES (%s,%s,%s) RETURNING id",(body,due,int(time.time())))
     job=rows[0][0]
@@ -375,7 +376,7 @@ async def custom_draft(m,db,args,now=None):
     try:
         body,kind,fid,label,url=custom_payload(getattr(m,"reply_to_message",None),args)
     except ValueError as exc:
-        await m.reply_text("Reply to your own message with /custombroadcast [BUTTON LABEL | HTTPS_URL]. Only opted-in members receive it.\n"+str(exc))
+        await m.reply_text(usage_examples.usage("custombroadcast")+"\nOnly opted-in members receive it.\n"+str(exc))
         return
     rows=await db("INSERT INTO ops_schedules(body,due,created,media_kind,media_file_id,button_label,button_url,immediate) VALUES (%s,%s,%s,%s,%s,%s,%s,TRUE) RETURNING id",(body,now+600,now,kind,fid,label,url))
     jid=rows[0][0]
@@ -397,7 +398,7 @@ async def schedules(m,db):
     rows=await db("SELECT id,due,status,sent,attempted FROM ops_schedules ORDER BY created DESC LIMIT 12")
     lines="\n".join(f"#{i} • {datetime.fromtimestamp(d,IST):%d %b %H:%M} IST • {s} • {sent}/{attempted} sent" for i,d,s,sent,attempted in rows) or "No scheduled announcements."
     keys=[[B(f"Cancel #{i}",callback_data=f"adm:ops_schedulecancel:{i}")] for i,_,s,_,_ in rows if s in ("draft","scheduled","running")]
-    await m.reply_text("📅 SCHEDULED ANNOUNCEMENTS\n\n"+lines+"\n\nCreate: /schedule YYYY-MM-DD HH:MM MESSAGE\nOnly opted-in members; times are IST.",
+    await m.reply_text("📅 SCHEDULED ANNOUNCEMENTS\n\n"+lines+"\n\nCreate: /schedule YYYY-MM-DD HH:MM MESSAGE\n"+usage_examples.example_line("schedule")+"\nOnly opted-in members; times are IST.",
                        reply_markup=M(keys) if keys else None)
 
 

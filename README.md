@@ -450,3 +450,8 @@ they do not confirm live Telegram, payment, shortlink, or Neon connectivity.
 The update does not include every upstream feature (such as AI TTS, referrals, separate
 shortener provider credentials or IMDb integrations). No upstream credentials,
 external channel IDs, or promotional branding have been copied.
+
+
+### Command examples in the bot
+
+Open /commands (or /allcommands) for scoped member/admin command examples. Invalid argument prompts display the expected syntax and a concrete example. For redeem code generation, use /makecode 30 (30 days, one member, 24-hour claim window), /makecode 30 1 (same), or /makecode 30 5 24 (up to five members). Only the configured admin can generate codes. Members send their actual issued VJ code directly, without a command. Example IDs/codes are illustrative, never actual user credentials. Date examples for scheduling and Coming Soon are calculated in IST. The input prompts for redeem, discounts, gift VIP, support, search/details, post, index, voice, custom captions and welcome messages include examples too. No new environment variables or schema changes.

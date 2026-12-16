@@ -259,14 +259,14 @@ async def admin_action(m, db, c, action):
             await m.reply_text("Finish or cancel the active index request first.")
             return
         set_state(c,"custom_caption")
-        await m.reply_text(f"Send your custom file caption (max {CAPTION_LIMIT} characters). It is added below the standard file details and notices. /admin cancels.")
+        await m.reply_text(f"Send your custom file caption (max {CAPTION_LIMIT} characters).\nExample: Thanks for using VIP Cinema!\n It is added below the standard file details and notices. /admin cancels.")
         return
     await admin_page(m,db,c)
 
 
 async def save_caption(m, db, c, value):
     if not value or len(value)>CAPTION_LIMIT:
-        await m.reply_text(f"Caption must have 1–{CAPTION_LIMIT} characters. Open Admin → Extra Features to try again.")
+        await m.reply_text(f"Caption must have 1–{CAPTION_LIMIT} characters. Example: Thanks for using VIP Cinema! Open Admin → Extra Features to try again.")
         return
     await db("UPDATE extra_settings SET caption=%s WHERE id=1",(value,))
     await admin_page(m,db,c)

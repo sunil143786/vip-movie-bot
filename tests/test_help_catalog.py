@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, patch
 
 from test_compat import bot
 import help_catalog as hc
+import usage_examples as examples
 
 
 class TestHelpCatalogue(unittest.IsolatedAsyncioTestCase):
@@ -60,7 +61,7 @@ class TestHelpCatalogue(unittest.IsolatedAsyncioTestCase):
     async def test_admin_gets_all_commands_and_button_only_options(self):
         u,c,m=self.update(bot.ADMIN)
         await bot.commands_page(u,c)
-        self.assertEqual(m.reply_text.await_count,2)
+        self.assertGreaterEqual(m.reply_text.await_count,2)
         messages=[call.args[0] for call in m.reply_text.await_args_list]
         for message in messages:
             self.assertLess(len(message.encode("utf-16-le"))//2,4096)
@@ -69,6 +70,46 @@ class TestHelpCatalogue(unittest.IsolatedAsyncioTestCase):
             self.assertRegex(text,r"/"+re.escape(name)+r"(?: |\n|$)")
         self.assertIn("Custom Caption",text)
         self.assertIn("Anti Spam",text)
+
+    def test_every_argument_command_has_example(self):
+        entries=hc.entries(hc.MEMBER_SECTIONS)+hc.entries(hc.ADMIN_SECTIONS)
+        for name,args,_ in entries:
+            if args:
+                with self.subTest(command=name):
+                    self.assertTrue(examples.example_line(name))
+        pages=hc.command_pages(hc.MEMBER_SECTIONS+hc.ADMIN_SECTIONS,"Commands")
+        text="\n".join(pages)
+        self.assertIn("Example: /makecode 30 5 24",text)
+        self.assertIn("/setdelete 10",text)
+        self.assertIn("sample only",text)
+        self.assertIn("YOUR_12_DIGIT_UTR",text)
+        self.assertTrue(all(len(p.encode("utf-16-le"))//2<=3900 for p in pages))
+
+    async def test_invalid_admin_arguments_show_specific_example(self):
+        for name,sample in (("setdelete","/setdelete 10"),("setverify","/setverify 12"),
+                            ("addvip","/addvip 123456789 month"),("fsubadd","/fsubadd -1001234567890")):
+            u,c,m=self.update(bot.ADMIN)
+            c.args=[]
+            m.text="/"+name
+            with patch.object(bot,"sql") as sql,patch.object(bot,"db_query",AsyncMock()) as db:
+                await bot.admin(u,c)
+                sql.assert_not_called()
+                db.assert_not_awaited()
+            self.assertIn(sample,m.reply_text.await_args.args[0])
+
+    def test_scheduled_examples_use_future_dates_in_india(self):
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        now=datetime(2026,12,31,23,55,tzinfo=ZoneInfo("Asia/Kolkata"))
+        command=examples.example("schedule",now)
+        self.assertIn("2027-01-01",command)
+        due,_=bot.operations.parse_schedule(command.split()[1:],int(now.timestamp()))
+        self.assertGreater(due,int(now.timestamp()))
+        self.assertIn("2027-01-01",examples.example("comingadd",now))
+
+    def test_docker_copies_example_module(self):
+        docker=(Path(__file__).resolve().parents[1]/"Dockerfile").read_text()
+        self.assertIn("usage_examples.py",docker)
 
     async def test_group_does_not_show_admin_commands(self):
         u,c,m=self.update(bot.ADMIN,"supergroup")

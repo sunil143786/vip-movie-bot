@@ -136,7 +136,7 @@ def buttons(username,token):
 
 async def create_post(m,c,db,value):
     try:title,year,query=normalize_title(value)
-    except ValueError as exc:await m.reply_text(str(exc));return
+    except ValueError as exc:await m.reply_text(str(exc)+"\nExample: /post Example Film 2026");return
     where,args=build_where("all",query,{})
     matches=(await db("SELECT COUNT(*) FROM catalogue WHERE "+where+" AND file_id IS NOT NULL AND file_id<>'' AND kind IN ('video','document')",args))[0][0]
     result=await metadata(title,year)

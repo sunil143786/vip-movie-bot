@@ -50,6 +50,20 @@ class MakeCodeCommandTests(unittest.IsolatedAsyncioTestCase):
             db.assert_not_awaited()
         self.assertIn("1–365",m.reply_text.await_args.args[0])
 
+    async def test_makecode_help_explains_examples_and_defaults(self):
+        for args in ([],["invalid"],["999"]):
+            u,c,m=self.update(bot.ADMIN,args)
+            with patch.object(bot,"db_query",AsyncMock()) as db:
+                await bot.makecode_command(u,c)
+                db.assert_not_awaited()
+            help=m.reply_text.await_args.args[0]
+            for example in ("/makecode 30 —","/makecode 30 1 —","/makecode 30 5 24","DAYS =","USES =","HOURS =","default 24"):
+                self.assertIn(example,help)
+        u,c,m=self.update(bot.ADMIN,["30","1"])
+        with patch.object(vf,"make_code",AsyncMock()) as create:
+            await bot.makecode_command(u,c)
+            create.assert_awaited_once_with(m,bot.db_query,30,1,24)
+
     async def test_generation_failure_visible(self):
         u,c,m=self.update(bot.ADMIN,["2"])
         with patch.object(bot,"db_query",AsyncMock(side_effect=RuntimeError("offline"))):
