@@ -8,6 +8,7 @@ import logging
 import psycopg
 import asyncio
 from search_filters import FILTERS, PAGE_SIZE, build_where, filter_label, verification_stage
+from index_wizard import WIZARD_TTL, message_id, parse_reference, first_after_skip, classify_message
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update, LabeledPrice
 from telegram.ext import PreCheckoutQueryHandler, ApplicationHandlerStop, ChatJoinRequestHandler, ChatMemberHandler, Application, CommandHandler, CallbackQueryHandler, MessageHandler, filters
 
@@ -79,8 +80,8 @@ def setup():
     sql("CREATE TABLE IF NOT EXISTS index_checkpoint (id INTEGER PRIMARY KEY, channel TEXT, next_id BIGINT, last_id BIGINT)")
     sql("ALTER TABLE index_checkpoint ADD COLUMN IF NOT EXISTS resume_enabled BOOLEAN NOT NULL DEFAULT FALSE")
     sql("ALTER TABLE index_checkpoint ADD COLUMN IF NOT EXISTS paused BOOLEAN NOT NULL DEFAULT FALSE")
-    sql("CREATE TABLE IF NOT EXISTS index_start_settings (id INTEGER PRIMARY KEY, start_id BIGINT NOT NULL DEFAULT 1)")
-    sql("INSERT INTO index_start_settings VALUES (1,1) ON CONFLICT DO NOTHING")
+    sql("ALTER TABLE index_checkpoint ADD COLUMN IF NOT EXISTS job_key TEXT")
+    sql("CREATE TABLE IF NOT EXISTS index_channels (id BIGINT PRIMARY KEY, title TEXT NOT NULL)")
     sql("CREATE TABLE IF NOT EXISTS vip_reminders (uid BIGINT, expiry BIGINT, PRIMARY KEY(uid,expiry))")
     sql("CREATE TABLE IF NOT EXISTS maintenance_jobs (name TEXT PRIMARY KEY, last_run BIGINT NOT NULL)")
     sql("CREATE TABLE IF NOT EXISTS members (id BIGINT PRIMARY KEY, expiry BIGINT)")
@@ -487,60 +488,13 @@ async def buttons(u,c):
                 return
             sql("UPDATE "+table+" SET enabled=NOT enabled WHERE id=1")
         await admin_panel(q.message,edit=False)
-    elif d=="ixpause":
-        if uid!=ADMIN or str(q.message.chat_id)!=LOG_CHANNEL:
-            return
-        if c.bot_data.get("index_running") and c.bot_data.get("index_progress_id")==q.message.message_id:
-            c.bot_data["index_stop"]=True
-            sql("UPDATE index_checkpoint SET resume_enabled=FALSE,paused=TRUE WHERE id=1")
-            await q.message.reply_text("Indexer will pause after the current batch.")
-    elif d=="ixresume":
-        if uid!=ADMIN or str(q.message.chat_id)!=LOG_CHANNEL or c.bot_data.get("index_running"):
-            return
-        rows=sql("SELECT next_id,last_id FROM index_checkpoint WHERE id=1 AND channel=%s AND paused AND next_id<=last_id",(INDEX_CHANNEL,))
-        if not rows:
-            await q.message.reply_text("No paused indexing job.")
-            return
-        c.bot_data["index_running"]=True
-        c.bot_data["index_stop"]=False
-        sql("UPDATE index_checkpoint SET resume_enabled=TRUE,paused=FALSE WHERE id=1")
-        c.application.create_task(range_worker(c,*rows[0]))
-        await q.message.edit_reply_markup(reply_markup=None)
-        await q.message.reply_text("Indexer resumed.")
-    elif d=="ixcancel":
-        if uid!=ADMIN or str(q.message.chat_id)!=LOG_CHANNEL:
-            return
-        if c.bot_data.get("index_running") and c.bot_data.get("index_progress_id")==q.message.message_id:
-            c.bot_data["index_stop"]=True
-            sql("UPDATE index_checkpoint SET resume_enabled=FALSE,paused=FALSE WHERE id=1")
-        elif sql("SELECT paused FROM index_checkpoint WHERE id=1 AND paused=TRUE"):
-            sql("UPDATE index_checkpoint SET resume_enabled=FALSE,paused=FALSE WHERE id=1")
-            await q.message.edit_reply_markup(reply_markup=None)
-            await q.message.reply_text("Index cancellation requested.")
-    elif d.startswith(("ixyes:","ixno:")):
-        if uid!=ADMIN or str(q.message.chat_id)!=LOG_CHANNEL:
-            return
-        action,end=d.split(":")
-        if action=="ixno":
-            await q.edit_message_reply_markup(reply_markup=None)
-            await q.message.reply_text("Index request rejected.")
-            return
-        if c.bot_data.get("index_running"):
-            await q.message.reply_text("Index already running.")
-            return
-        last=int(end)
-        if not INDEX_CHANNEL or last<1:
-            return
-        c.bot_data["index_running"]=True
-        c.bot_data["index_stop"]=False
-        await q.edit_message_reply_markup(reply_markup=None)
-        first=sql("SELECT start_id FROM index_start_settings WHERE id=1")[0][0]
-        if first>last:
-            c.bot_data["index_running"]=False
-            await q.message.reply_text("Start ID exceeds last ID. Use /setskip 0.")
-            return
-        c.application.create_task(range_worker(c,first,last))
-        await q.message.reply_text("Index approved. MTProto history scan started.")
+    elif d.startswith(("ixconfirm:","ixclose:")):
+        await index_confirmation(u,c,d)
+    elif d.startswith("ixctl:"):
+        await index_control(u,c,d)
+    elif d in ("ixpause","ixresume","ixcancel") or d.startswith(("ixyes:","ixno:")):
+        if uid==ADMIN:
+            await q.message.reply_text("Old index control expired. Use /index or /indexresume in private chat.")
     elif d in ("all","free","vip"):
         if q.message.chat.type!="private" or (uid!=ADMIN and not sql("SELECT private_enabled FROM search_preferences WHERE id=1")[0][0]):
             await q.message.reply_text("Private searching is disabled.")
@@ -745,105 +699,224 @@ async def text_search(u,c):
 async def myid(u,c):
     await u.effective_message.reply_text(str(u.effective_user.id))
 
-async def legacy_range_worker(c,first,last):
-    import asyncio
-    from telegram.error import RetryAfter, BadRequest, Forbidden
-    storage=os.getenv("INDEX_STORAGE_ID","").strip()
-    if not storage or not storage.startswith("-100") or not storage[1:].isdigit() or storage in (INDEX_CHANNEL,LOG_CHANNEL):
-        c.bot_data["index_running"]=False
-        await c.bot.send_message(ADMIN,"Configure a separate private INDEX_STORAGE_ID channel.")
-        return
-    added=skipped=0
-    fetched=duplicates=missing=nonmedia=errors=0
-    progress=None
-    last_update=0
-    next_id=first
-    async def show_progress(final=False):
-        nonlocal progress,last_update
-        if not LOG_CHANNEL:
-            return
-        now=time.monotonic()
-        if not final and now-last_update<10:
-            return
-        last_update=now
-        status=("Completed" if next_id>last else "Stopped") if final else "Running"
-        msg=f"⚡ VJ • SMART INDEXER | {status}\n\nMessage IDs checked: {next_id-first}/{last-first+1}\nTotal messages fetched: {fetched}\nTotal files saved: {added}\nDuplicate files skipped: {duplicates}\nMissing messages skipped: {missing}\nNon-media / unnamed skipped: {nonmedia}\nErrors occurred: {errors}\nNext ID: {next_id}"
-        markup=None if final else InlineKeyboardMarkup([[InlineKeyboardButton("Cancel Indexing",callback_data="ixcancel")]])
-        try:
-            if progress:
-                await progress.edit_text(msg,reply_markup=markup)
-            else:
-                progress=await c.bot.send_message(int(LOG_CHANNEL),msg,reply_markup=markup)
-                c.bot_data["index_progress_id"]=progress.message_id
-        except Exception:
-            logging.warning("Index progress update failed")
-    sql("INSERT INTO index_checkpoint(id,channel,next_id,last_id,resume_enabled) VALUES (1,%s,%s,%s,TRUE) ON CONFLICT(id) DO UPDATE SET channel=EXCLUDED.channel,next_id=EXCLUDED.next_id,last_id=EXCLUDED.last_id,resume_enabled=TRUE",(INDEX_CHANNEL,first,last))
-    try:
-        await show_progress()
-        for mid in range(first,last+1):
-            next_id=mid
-            if c.bot_data.get("index_stop"):
-                break
-            try:
-                forwarded=await c.bot.forward_message(chat_id=int(storage),from_chat_id=int(INDEX_CHANNEL),message_id=mid,disable_notification=True)
-            except RetryAfter as exc:
-                errors+=1
-                await asyncio.sleep(float(exc.retry_after)+1)
-                break
-            except Forbidden:
-                errors+=1
-                await send_log(c,f"Index stopped at {mid}: channel access denied. Check source and storage permissions.")
-                sql("UPDATE index_checkpoint SET resume_enabled=FALSE WHERE id=1")
-                break
-            except BadRequest as exc:
-                logging.warning("Index message %s: %s",mid,str(exc))
-                if mid==first or "protected" in str(exc).lower() or "can\'t be forwarded" in str(exc).lower():
-                    await send_log(c,f"Index diagnostic at message {mid}: {str(exc)[:300]}")
-                if "protected" in str(exc).lower() or "can't be forwarded" in str(exc).lower():
-                    errors+=1
-                    sql("UPDATE index_checkpoint SET resume_enabled=FALSE WHERE id=1")
-                    break
-                if "not found" in str(exc).lower():
-                    missing+=1
-                else:
-                    errors+=1
-                skipped+=1
-                next_id=mid+1
-                sql("UPDATE index_checkpoint SET next_id=%s WHERE id=1",(next_id,))
-                await show_progress()
-                await asyncio.sleep(1.1)
-                continue
-            try:
-                fetched+=1
-                media=forwarded.video or forwarded.document
-                rows=index_media(forwarded)
-                if not rows:
-                    if media and (media.file_name or (forwarded.caption or "").strip()):
-                        duplicates+=1
-                    else:
-                        nonmedia+=1
-                added+=bool(rows)
-                skipped+=not bool(rows)
-                next_id=mid+1
-                sql("UPDATE index_checkpoint SET next_id=%s WHERE id=1",(next_id,))
-            finally:
-                try:
-                    await forwarded.delete()
-                except Exception:
-                    pass
-            await show_progress()
-            await asyncio.sleep(1.1)
-    finally:
-        await show_progress(final=True)
-        c.bot_data.pop("index_progress_id",None)
-        c.bot_data["index_running"]=False
-        summary=f"Index ended. Added: {added}; skipped: {skipped}; next ID: {next_id}; end ID: {last}"
-        await c.bot.send_message(ADMIN,summary)
-        await send_log(c,summary)
+def index_credentials_ready():
+    api_id=os.getenv("API_ID","").strip()
+    return bool(api_id.isascii() and api_id.isdecimal() and int(api_id)>0 and os.getenv("API_HASH","").strip())
 
-async def range_worker(c,first,last):
+
+async def authorized_index_channel(c,reference):
+    """Resolve to a channel ID and require bot-owner and bot admin privileges."""
+    chat=await c.bot.get_chat(reference)
+    if chat.type!="channel":
+        raise ValueError("Only channels can be indexed.")
+    if getattr(chat,"has_protected_content",False):
+        raise ValueError("This channel restricts saving content.")
+    for user_id in (ADMIN,c.bot.id):
+        member=await c.bot.get_chat_member(chat.id,user_id)
+        if member.status not in ("administrator","creator"):
+            raise ValueError("You and the bot must be channel admins.")
+    return chat
+
+
+def index_wizard_state(c):
+    return c.user_data.get("index_wizard")
+
+
+def index_wizard_clear(c):
+    c.user_data.pop("index_wizard",None)
+
+
+async def index_confirm(m,c,chat,first,last):
+    nonce=secrets.token_hex(6)
+    c.user_data["index_wizard"]={"stage":"confirm","channel":str(chat.id),"title":chat.title or str(chat.id),
+                                 "first":first,"last":last,"nonce":nonce,"at":time.time()}
+    old=sql("SELECT channel,next_id,last_id FROM index_checkpoint WHERE id=1 AND next_id<=last_id")
+    warning="\nThis will replace the unfinished checkpoint, not any saved files." if old else ""
+    await m.reply_text(
+        f"Index this channel?\n\nChannel: {chat.title or chat.id}\nLast message ID: {last}\n"
+        f"Skip: {first-1}\nMessages to check: {last-first+1}{warning}\n\nConfirm you have permission to distribute these files.",
+        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("✅ YES",callback_data=f"ixconfirm:{nonce}")],
+                                          [InlineKeyboardButton("❌ CLOSE",callback_data=f"ixclose:{nonce}")]]))
+
+
+async def index_command(u,c):
+    m=u.effective_message
+    if u.effective_user.id!=ADMIN or m.chat.type!="private":
+        return
+    if c.bot_data.get("index_running"):
+        await m.reply_text("Wait until the current indexing process completes, or use /indexstop.")
+        return
+    if not index_credentials_ready():
+        await m.reply_text("Indexing requires your existing API_ID and API_HASH.")
+        return
+    index_wizard_clear(c)
+    if c.args:
+        # Keep the old optional numeric syntax for the configured channel.
+        try:
+            if not INDEX_CHANNEL or len(c.args) not in (1,2):
+                raise ValueError()
+            first,last=(1,message_id(c.args[0])) if len(c.args)==1 else tuple(message_id(i) for i in c.args)
+            if first>last:
+                raise ValueError()
+            chat=await authorized_index_channel(c,int(INDEX_CHANNEL))
+        except Exception:
+            await m.reply_text("Use /index without arguments, or /index FIRST_ID LAST_ID with your configured channel.")
+            return
+        await index_confirm(m,c,chat,first,last)
+        return
+    c.user_data["index_wizard"]={"stage":"reference","at":time.time()}
+    await m.reply_text("Forward the last message of your channel, or send its Telegram message link.\n\nSend /indexcancel to close.")
+
+
+async def index_wizard_input(u,c):
+    """Intercept only the owner's active private index conversation."""
+    if not u.effective_user or u.effective_user.id!=ADMIN or u.effective_chat.type!="private":
+        return
+    state=index_wizard_state(c)
+    if not state:
+        return
+    m=u.effective_message
+    if time.time()-state["at"]>WIZARD_TTL:
+        index_wizard_clear(c)
+        await m.reply_text("Index request expired. Start again with /index.")
+        raise ApplicationHandlerStop
+    if c.bot_data.get("index_running"):
+        index_wizard_clear(c)
+        await m.reply_text("An index is already running. Wait or use /indexstop.")
+        raise ApplicationHandlerStop
+    if state["stage"]=="reference":
+        try:
+            reference,last=parse_reference(m)
+        except ValueError:
+            await m.reply_text("Invalid reference. Forward a channel post or send its /c/ or public message link.")
+            raise ApplicationHandlerStop
+        try:
+            chat=await authorized_index_channel(c,reference)
+        except Exception:
+            await m.reply_text("Channel unavailable, protected or not authorized. Make sure you and the bot are admins of the channel.")
+            raise ApplicationHandlerStop
+        c.user_data["index_wizard"]={"stage":"skip","channel":str(chat.id),"title":chat.title or str(chat.id),"last":last,"at":time.time()}
+        await m.reply_text(f"Channel: {chat.title or chat.id}\nLast message ID: {last}\n\nSend skip message number (0 = start from first message).")
+    elif state["stage"]=="skip":
+        try:
+            first=first_after_skip(m.text or "",state["last"])
+        except ValueError:
+            await m.reply_text(f"Send a whole number from 0 to {state['last']-1}.")
+            raise ApplicationHandlerStop
+        try:
+            chat=await authorized_index_channel(c,int(state["channel"]))
+        except Exception:
+            index_wizard_clear(c)
+            await m.reply_text("Channel access changed. Start again with /index.")
+            raise ApplicationHandlerStop
+        await index_confirm(m,c,chat,first,state["last"])
+    else:
+        await m.reply_text("Tap YES or CLOSE on the confirmation, or use /indexcancel.")
+    raise ApplicationHandlerStop
+
+
+async def launch_index(c,channel,first,last,progress_message=None,register=False,title=None):
+    if c.bot_data.get("index_running"):
+        return False
+    job=secrets.token_hex(8)
+    # Save the checkpoint before scheduling the background job.
+    if register:
+        sql("INSERT INTO index_channels(id,title) VALUES (%s,%s) ON CONFLICT(id) DO UPDATE SET title=EXCLUDED.title",(int(channel),title or channel))
+    sql("INSERT INTO index_checkpoint(id,channel,next_id,last_id,resume_enabled,paused,job_key) "
+        "VALUES (1,%s,%s,%s,TRUE,FALSE,%s) ON CONFLICT(id) DO UPDATE SET channel=EXCLUDED.channel,"
+        "next_id=EXCLUDED.next_id,last_id=EXCLUDED.last_id,resume_enabled=TRUE,paused=FALSE,job_key=EXCLUDED.job_key",
+        (str(channel),first,last,job))
+    c.bot_data.update(index_running=True,index_stop=False,index_job=job)
+    c.bot_data["resume_task"]=asyncio.create_task(range_worker(c,first,last,str(channel),job,progress_message))
+    return True
+
+
+async def index_confirmation(u,c,d):
+    q=u.callback_query
+    if u.effective_user.id!=ADMIN or q.message.chat.type!="private":
+        return
+    action,nonce=d.split(":",1)
+    state=index_wizard_state(c)
+    if not state or state["stage"]!="confirm" or state["nonce"]!=nonce or time.time()-state["at"]>WIZARD_TTL:
+        await q.message.reply_text("This index request has expired. Use /index again.")
+        return
+    if action=="ixclose":
+        index_wizard_clear(c)
+        await q.edit_message_text("Index request closed.")
+        return
+    if c.bot_data.get("index_running"):
+        await q.message.reply_text("Index already running.")
+        return
+    try:
+        chat=await authorized_index_channel(c,int(state["channel"]))
+    except Exception:
+        index_wizard_clear(c)
+        await q.edit_message_text("Channel unavailable or authorization changed.")
+        return
+    index_wizard_clear(c)
+    started=await launch_index(c,str(chat.id),state["first"],state["last"],q.message,register=True,title=chat.title)
+    if not started:
+        await q.message.reply_text("Index already running.")
+
+
+async def resume_index(c,m,job=None):
+    if c.bot_data.get("index_running"):
+        await m.reply_text("Index already running.")
+        return
+    rows=sql("SELECT channel,next_id,last_id,job_key,paused FROM index_checkpoint WHERE id=1 AND next_id<=last_id")
+    if not rows:
+        await m.reply_text("No unfinished index.")
+        return
+    channel,first,last,old_job,paused=rows[0]
+    if job is not None and (job!=old_job or not paused):
+        await m.reply_text("That index control is no longer active.")
+        return
+    try:
+        await authorized_index_channel(c,int(channel))
+    except Exception:
+        await m.reply_text("Channel access is unavailable. Make sure you and the bot are admins.")
+        return
+    await launch_index(c,channel,first,last)
+
+
+async def index_control(u,c,d):
+    q=u.callback_query
+    if u.effective_user.id!=ADMIN or (q.message.chat.type!="private" and str(q.message.chat_id)!=LOG_CHANNEL):
+        return
+    _,action,job=d.split(":",2)
+    if action=="resume":
+        await resume_index(c,q.message,job)
+        return
+    if action not in ("pause","cancel"):
+        return
+    if c.bot_data.get("index_running") and c.bot_data.get("index_job")==job:
+        c.bot_data["index_stop"]=True
+        sql("UPDATE index_checkpoint SET resume_enabled=FALSE,paused=%s WHERE id=1 AND job_key=%s",(action=="pause",job))
+        await q.message.reply_text(("Pausing" if action=="pause" else "Cancelling")+" indexing after the current batch.")
+    elif action=="cancel":
+        rows=sql("UPDATE index_checkpoint SET resume_enabled=FALSE,paused=FALSE WHERE id=1 AND job_key=%s AND paused RETURNING id",(job,))
+        if rows:
+            await q.edit_message_reply_markup(reply_markup=None)
+            await q.message.reply_text("Index cancelled. Already saved files were kept.")
+
+
+async def range_worker(c,first,last,channel,job,progress_message=None):
     from history_index import history_worker
-    await history_worker(c,first,last,sql,INDEX_CHANNEL,LOG_CHANNEL,INDEX_ACCESS,ADMIN,send_log)
+    await history_worker(c,first,last,sql,channel,LOG_CHANNEL,INDEX_ACCESS,ADMIN,send_log,job,progress_message)
+
+
+async def indexed_channels(u,c):
+    m=u.effective_message
+    if u.effective_user.id!=ADMIN or m.chat.type!="private":
+        return
+    rows=sql("SELECT id,title FROM index_channels ORDER BY title LIMIT 100")
+    names=[f"{title or channel} ({channel})" for channel,title in rows]
+    if INDEX_CHANNEL and not any(str(i)==INDEX_CHANNEL for i,_ in rows):
+        names.append(f"Configured channel ({INDEX_CHANNEL})")
+    text="Indexed channels:\n\n"+("\n".join(names)[:3500] if names else "No channels yet. Use /index to add one.")
+    await m.reply_text(text)
+
+
 
 async def admin_panel(m,edit=False):
     users=sql("SELECT COUNT(*),COUNT(*) FILTER (WHERE joined_at>%s) FROM users",(int(time.time())-86400,))[0]
@@ -998,53 +1071,34 @@ async def admin(u,c):
             await m.reply_text(f"Force subscribe: {enabled}\n"+ "\n".join(str(i) for i,link in sql("SELECT id,link FROM fsub_channels")))
             return
         if cmd=="/setskip":
-            if m.chat.type!="private" or len(a)!=1:
-                raise ValueError()
-            skip=int(a[0])
-            if not 0<=skip<=2000000000:
-                raise ValueError()
-            sql("UPDATE index_start_settings SET start_id=%s WHERE id=1",(skip+1,))
-            await m.reply_text(f"Next forwarded index starts at message {skip+1}. Reset with /setskip 0.")
+            await m.reply_text("Use /index. It will ask how many messages to skip before confirmation.")
             return
-        if cmd=="/indexpause":
-            c.bot_data["index_stop"]=True
-            sql("UPDATE index_checkpoint SET resume_enabled=FALSE,paused=TRUE WHERE id=1")
-            await m.reply_text("Index pause requested.")
-            return
-        if cmd=="/indexresume":
-            if m.chat.type!="private" or c.bot_data.get("index_running"):
+        if cmd in ("/indexpause","/indexresume","/index","/indexstop","/indexcancel","/channel"):
+            if m.chat.type!="private":
                 return
-            rows=sql("SELECT next_id,last_id FROM index_checkpoint WHERE id=1 AND channel=%s AND next_id<=last_id",(INDEX_CHANNEL,))
-            if not rows:
-                await m.reply_text("No unfinished index.")
-                return
-            c.bot_data["index_running"]=True
-            c.bot_data["index_stop"]=False
-            sql("UPDATE index_checkpoint SET resume_enabled=TRUE,paused=FALSE WHERE id=1")
-            c.application.create_task(range_worker(c,*rows[0]))
-            await m.reply_text("Index resumed.")
-            return
-        if cmd=="/index":
-            if m.chat.type!="private" or not INDEX_CHANNEL:
-                await m.reply_text("Configure index channel and use private chat.")
-                return
-            if c.bot_data.get("index_running"):
-                await m.reply_text("Index already running.")
-                return
-            if len(a) not in (1,2):
-                raise ValueError()
-            first,last=(1,int(a[0])) if len(a)==1 else map(int,a)
-            if first<1 or last<first or last>2000000000:
-                raise ValueError()
-            c.bot_data["index_running"]=True
-            c.bot_data["index_stop"]=False
-            c.application.create_task(range_worker(c,first,last))
-            await m.reply_text("Index started. Only import media you have distribution rights to. Use /indexstop to stop.")
-            return
-        if cmd=="/indexstop":
-            c.bot_data["index_stop"]=True
-            sql("UPDATE index_checkpoint SET resume_enabled=FALSE,paused=FALSE WHERE id=1")
-            await m.reply_text("Cancel requested.")
+            if cmd=="/index":
+                await index_command(u,c)
+            elif cmd=="/channel":
+                await indexed_channels(u,c)
+            elif cmd=="/indexresume":
+                await resume_index(c,m)
+            elif cmd in ("/indexstop","/indexcancel"):
+                if index_wizard_state(c):
+                    index_wizard_clear(c)
+                    await m.reply_text("Index request closed.")
+                    if cmd=="/indexcancel":
+                        return
+                if c.bot_data.get("index_running"):
+                    c.bot_data["index_stop"]=True
+                sql("UPDATE index_checkpoint SET resume_enabled=FALSE,paused=FALSE WHERE id=1")
+                await m.reply_text("Index cancellation requested. Already saved files are kept.")
+            elif cmd=="/indexpause":
+                if not c.bot_data.get("index_running"):
+                    await m.reply_text("No active index.")
+                    return
+                c.bot_data["index_stop"]=True
+                sql("UPDATE index_checkpoint SET resume_enabled=FALSE,paused=TRUE WHERE id=1")
+                await m.reply_text("Index will pause after the current batch.")
             return
         if cmd=="/logtest":
             await send_log(c,"Log channel test")
@@ -1052,8 +1106,8 @@ async def admin(u,c):
             return
         if cmd=="/indexstatus":
             count=sql("SELECT COUNT(*) FROM catalogue WHERE unique_file_id IS NOT NULL")[0][0]
-            checkpoint=sql("SELECT next_id,last_id,paused,resume_enabled FROM index_checkpoint WHERE id=1")
-            state=("none" if not checkpoint else f"{checkpoint[0][0]} / {checkpoint[0][1]} (paused={checkpoint[0][2]}, auto_resume={checkpoint[0][3]})")
+            checkpoint=sql("SELECT channel,next_id,last_id,paused,resume_enabled FROM index_checkpoint WHERE id=1")
+            state=("none" if not checkpoint else f"Channel {checkpoint[0][0]}: {checkpoint[0][1]} / {checkpoint[0][2]} (paused={checkpoint[0][3]}, auto_resume={checkpoint[0][4]})")
             configured=bool(os.getenv("API_ID") and os.getenv("API_HASH"))
             await m.reply_text(f"Index channel configured: {bool(INDEX_CHANNEL)}\nMTProto credentials configured: {configured}\nIndexed files: {count}\nCheckpoint: {state}\nRunning: {bool(c.bot_data.get('index_running'))}\nDefault access: {INDEX_ACCESS}")
             return
@@ -1084,7 +1138,7 @@ async def admin(u,c):
                 await admin_panel(m)
             return
         if cmd=="/commands":
-            await m.reply_text("/addmovie Name | Description | free\nUpload owned/licensed media with caption Name | Description | vip\n/deletemovie ID\n/addvip USER_ID month\n/removevip USER_ID\n/setprice week 9\n/members\n/users\n/broadcast Message\n/verifyon\n/verifyoff\n/setverify 12\n/indexstatus\n/logtest\n/index START_ID END_ID\n/indexpause\n/indexresume\n/setskip 0\n/indexstop\n/fsubadd CHANNEL_ID JOIN_LINK\n/fsubremove CHANNEL_ID\n/fsubon\n/fsuboff\n/fsublist\n/deleteon\n/deleteoff\n/setdelete MINUTES\n/verifystages 3 4 4\n/verifystatus\n/groupfilteron (in group)\n/groupfilteroff\n/pmsearchon | /pmsearchoff\n/protecton | /protectoff")
+            await m.reply_text("/addmovie Name | Description | free\nUpload owned/licensed media with caption Name | Description | vip\n/deletemovie ID\n/addvip USER_ID month\n/removevip USER_ID\n/setprice week 9\n/members\n/users\n/broadcast Message\n/verifyon\n/verifyoff\n/setverify 12\n/indexstatus\n/logtest\n/index (forward last message or link)\n/channel\n/indexpause\n/indexresume\n/indexstop\n/fsubadd CHANNEL_ID JOIN_LINK\n/fsubremove CHANNEL_ID\n/fsubon\n/fsuboff\n/fsublist\n/deleteon\n/deleteoff\n/setdelete MINUTES\n/verifystages 3 4 4\n/verifystatus\n/groupfilteron (in group)\n/groupfilteroff\n/pmsearchon | /pmsearchoff\n/protecton | /protectoff")
             return
         if cmd=="/addmovie":
             n,d,v=map(str.strip," ".join(a).split("|",2))
@@ -1131,10 +1185,9 @@ async def admin(u,c):
         await m.reply_text("Invalid command. See /admin")
 
 def index_media(m):
-    media=m.video or m.document
-    if not media:
+    status,media,kind=classify_message(m)
+    if status!="supported":
         return []
-    kind="video" if m.video else "document"
     filename=media.file_name or ""
     caption=(m.caption or "").strip()
     name=filename or (caption.splitlines()[0] if caption else "")
@@ -1164,18 +1217,8 @@ async def upload(u,c):
         await m.reply_text("Set BHARATPE_QR_FILE_ID in Koyeb to:\n"+m.photo[-1].file_id)
         return
     origin=m.forward_origin
-    if INDEX_CHANNEL and origin and getattr(origin,"chat",None) and str(origin.chat.id)==INDEX_CHANNEL:
-        if LOG_CHANNEL and getattr(origin,"message_id",None):
-            end=origin.message_id
-            try:
-                await c.bot.send_message(int(LOG_CHANNEL),f"#IndexRequest\nChannel ID: {INDEX_CHANNEL}\nLast Message ID: {end}\nOnly approve owned or licensed media.",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Accept Index",callback_data=f"ixyes:{end}")],[InlineKeyboardButton("Reject Index",callback_data=f"ixno:{end}")]]))
-                await m.reply_text("Thank you for the contribution. Wait for admin approval.")
-            except Exception:
-                await m.reply_text("Log channel unavailable. Check configuration.")
-            return
-        rows=index_media(m)
-        await send_log(c, f"Imported file ID: {rows[0][0]}" if rows else "Duplicate or unnamed file skipped")
-        await m.reply_text("Indexed: "+str(rows[0][0]) if rows else "Already indexed or no named video/document.")
+    if origin and getattr(getattr(origin,"chat",None),"type",None)=="channel":
+        await m.reply_text("Use /index first, then forward the last message of the authorized channel.")
         return
     try:
         n,d,a=map(str.strip,(m.caption or "").split("|",2))
@@ -1215,7 +1258,7 @@ async def delete_worker(app):
 
 async def backup_data(bot):
     import io,json,gzip
-    tables=("users","members","plans","catalogue","stars_orders","payment_requests","fsub_channels","fsub_settings","delete_settings","pending_deletes","verification_settings","verified_users","filter_groups","search_preferences","selected_payment_plan","index_checkpoint","vip_reminders","bot_preferences","banned_users","movie_requests","movie_popularity")
+    tables=("users","members","plans","catalogue","stars_orders","payment_requests","fsub_channels","fsub_settings","delete_settings","pending_deletes","verification_settings","verified_users","filter_groups","search_preferences","selected_payment_plan","index_checkpoint","index_channels","vip_reminders","bot_preferences","banned_users","movie_requests","movie_popularity")
     with psycopg.connect(os.environ["DATABASE_URL"],sslmode="require") as db:
         with db.cursor() as cur:
             cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
@@ -1276,13 +1319,17 @@ async def startup(app):
     import asyncio
     app.bot_data["delete_task"]=asyncio.create_task(delete_worker(app))
     app.bot_data["maintenance_task"]=asyncio.create_task(maintenance_worker(app))
-    if INDEX_CHANNEL:
-        rows=sql("SELECT next_id,last_id FROM index_checkpoint WHERE id=1 AND channel=%s AND resume_enabled AND next_id<=last_id",(INDEX_CHANNEL,))
-        if rows:
-            from types import SimpleNamespace
-            app.bot_data["index_running"]=True
-            app.bot_data["index_stop"]=False
-            app.bot_data["resume_task"]=asyncio.create_task(range_worker(SimpleNamespace(bot=app.bot,bot_data=app.bot_data),*rows[0]))
+    rows=sql("SELECT channel,next_id,last_id FROM index_checkpoint WHERE id=1 AND resume_enabled AND next_id<=last_id")
+    if rows:
+        from types import SimpleNamespace
+        channel,first,last=rows[0]
+        ctx=SimpleNamespace(bot=app.bot,bot_data=app.bot_data)
+        try:
+            await authorized_index_channel(ctx,int(channel))
+            await launch_index(ctx,channel,first,last)
+        except Exception:
+            sql("UPDATE index_checkpoint SET resume_enabled=FALSE,paused=TRUE WHERE id=1")
+            logging.warning("Automatic index resume needs admin intervention")
     from datetime import datetime
     from zoneinfo import ZoneInfo
     if LOG_CHANNEL:
@@ -1324,6 +1371,7 @@ async def paysupport(u,c):
 def main():
     setup()
     app=Application.builder().token(os.environ["BOT_TOKEN"]).post_init(startup).post_stop(shutdown_delete).build()
+    app.add_handler(MessageHandler(filters.ChatType.PRIVATE & filters.User(ADMIN) & ~filters.COMMAND & ~filters.SUCCESSFUL_PAYMENT,index_wizard_input),group=-3)
     app.add_handler(PreCheckoutQueryHandler(stars_checkout),group=-2)
     app.add_handler(MessageHandler(filters.SUCCESSFUL_PAYMENT,stars_paid),group=-2)
     app.add_handler(CommandHandler("paysupport",paysupport),group=-2)
@@ -1340,7 +1388,7 @@ def main():
     app.add_handler(CommandHandler("myid",myid))
     app.add_handler(CommandHandler("search",search))
     app.add_handler(CommandHandler("movies",search))
-    app.add_handler(CommandHandler(["ban","unban","maintenanceon","maintenanceoff","setwelcome","requests","admin","commands","addmovie","deletemovie","addvip","removevip","setprice","members","users","broadcast","verifyon","verifyoff","setverify","indexstatus","logtest","index","indexstop","indexpause","indexresume","setskip","fsubadd","fsubremove","fsubon","fsuboff","fsublist","deleteon","deleteoff","setdelete","verifystages","verifystatus","groupfilteron","groupfilteroff","pmsearchon","pmsearchoff","protecton","protectoff"],admin))
+    app.add_handler(CommandHandler(["ban","unban","maintenanceon","maintenanceoff","setwelcome","requests","admin","commands","addmovie","deletemovie","addvip","removevip","setprice","members","users","broadcast","verifyon","verifyoff","setverify","indexstatus","logtest","index","indexstop","indexpause","indexresume","indexcancel","channel","setskip","fsubadd","fsubremove","fsubon","fsuboff","fsublist","deleteon","deleteoff","setdelete","verifystages","verifystatus","groupfilteron","groupfilteroff","pmsearchon","pmsearchoff","protecton","protectoff"],admin))
     app.add_handler(ChatJoinRequestHandler(join_request))
     app.add_handler(ChatMemberHandler(membership_changed,ChatMemberHandler.CHAT_MEMBER))
     app.add_handler(CallbackQueryHandler(buttons))

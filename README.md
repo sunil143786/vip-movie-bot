@@ -11,7 +11,7 @@ Keep your existing Dockerfile-based service, branch, environment variables, and 
 The database migration only adds settings and columns; it does not clear existing files,
 users, members, UTR requests, Stars orders, or previous verification validity.
 Use a private database backup before a production update. Don't run two webhook bots with the
-same token. The Dockerfile now includes the history indexer and filter helper.
+same token. The Dockerfile includes the history indexer, index wizard and filter helper.
 
 Existing variables are unchanged:
 
@@ -60,16 +60,30 @@ Never commit their values. The app uses the existing requirements.txt unchanged.
   per confirmed action in private chat.
 - /pmsearchon and /pmsearchoff — private text search toggle
 - /protecton and /protectoff — Telegram file forward protection
-- /index START_ID END_ID — index the authorized configured channel; /indexstatus shows
-  state; /indexpause, /indexresume, /indexstop. Forwarding an authorized channel post
-  to the bot also supports existing approval-based history indexing.
+- **Biisal-style indexing:** in private chat, send /index, forward the channel's
+  last message (any message type) or paste its Telegram post link, then enter the
+  number of message IDs to skip (0 starts at ID 1). Tap YES to begin or CLOSE to
+  cancel. Both the owner and the bot must be admins of the channel; protected
+  channels are not indexed. Index only media you have distribution rights to.
+  The confirmation is replaced with live progress showing saved, duplicate,
+  deleted/missing, non-media, unsupported, error and elapsed-time counts. Pause,
+  Resume and Cancel controls work in private chat, with an optional log-channel mirror.
+  Only MP4/MKV video/document files are added by the channel index. Existing files
+  are not removed; duplicate unique file IDs are skipped.
+  /channel lists configured or confirmed historical channels; /indexstatus shows
+  the checkpoint, and /indexpause, /indexresume and /indexstop also work.
+  /indexcancel closes the active wizard, or cancels an ongoing index.
+  /index FIRST_ID LAST_ID remains available for the configured channel, with confirmation.
+  The former auto-forward approval workflow and legacy worker have been removed.
+  The configured INDEX_CHANNEL_ID still handles future channel posts; choosing a
+  different historical channel does not alter that variable.
 - /backup — send admin a private compressed database snapshot; keep it secure.
 - Existing force-subscribe, membership, broadcast, UTR approval/rejection, delete,
   request, maintenance and ban commands remain.
 
 ## Checks and limitations
 
-Run `python -m unittest discover -s tests -v` and `python -m py_compile bot.py history_index.py search_filters.py`.
+Run `python -m unittest discover -s tests -v` and `python -m py_compile bot.py history_index.py search_filters.py index_wizard.py`.
 Tests use local doubles for Telegram and PostgreSQL when dependencies are not available;
 they do not confirm live Telegram, payment, shortlink, or Neon connectivity.
 The update does not include every upstream feature (such as AI TTS, referrals, separate
