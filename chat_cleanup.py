@@ -5,9 +5,15 @@ import time
 QUEUE_SQL = (
     "INSERT INTO pending_deletes(chat,message,due) "
     "SELECT %s,%s,%s+minutes*60 FROM delete_settings WHERE id=1 AND enabled "
-    "AND (%s OR (EXISTS (SELECT 1 FROM filter_groups WHERE id=%s AND enabled) "
+    "AND (%s OR (COALESCE((SELECT enabled FROM filter_groups WHERE id=%s),TRUE) "
     "AND NOT EXISTS (SELECT 1 FROM index_channels WHERE id=%s))) "
     "ON CONFLICT DO NOTHING"
+)
+# Private input and legacy explicitly opted-in groups keep their prior cleanup
+# policy; automatically enabled groups schedule only actual matches and bot replies.
+MEMBER_QUEUE_SQL = QUEUE_SQL.replace(
+    "COALESCE((SELECT enabled FROM filter_groups WHERE id=%s),TRUE)",
+    "EXISTS (SELECT 1 FROM filter_groups WHERE id=%s AND enabled AND delete_members)"
 )
 # Limit inbound cleanup to member content (not service/payment messages).
 CONTENT_FIELDS = (
@@ -27,7 +33,7 @@ def excluded_chats(*values):
     return frozenset(ids)
 
 
-async def queue_message(db, message, excluded=frozenset()):
+async def queue_message(db, message, excluded=frozenset(), member_content=False):
     chat = getattr(message, "chat", None)
     chat_id = getattr(chat, "id", None)
     chat_type = getattr(chat, "type", None)
@@ -37,7 +43,7 @@ async def queue_message(db, message, excluded=frozenset()):
     if not isinstance(chat_id, int) or chat_id in excluded or not isinstance(msg_id, int) or msg_id <= 0:
         return
     try:
-        await db(QUEUE_SQL, (chat_id, msg_id, int(time.time()), chat_type == "private", chat_id, chat_id))
+        await db(MEMBER_QUEUE_SQL if member_content else QUEUE_SQL, (chat_id, msg_id, int(time.time()), chat_type == "private", chat_id, chat_id))
     except Exception:
         # A cleanup database error must never cause a successful send to be retried.
         logging.warning("Chat auto-delete scheduling failed")
@@ -58,7 +64,7 @@ def incoming_handler(db, excluded=frozenset()):
             return
         if not any(getattr(m, field, None) for field in CONTENT_FIELDS):
             return
-        await queue_message(db, m, excluded)
+        await queue_message(db, m, excluded, member_content=True)
     return incoming
 
 
@@ -92,7 +98,7 @@ async def drain_due(db, bot, excluded, permanent_errors):
     """Consume a bounded batch, grouping Telegram deletions by chat."""
     rows = await db(
         "SELECT p.chat,p.message,EXISTS(SELECT 1 FROM delete_settings WHERE id=1 AND enabled) "
-        "AND (p.chat>0 OR (EXISTS(SELECT 1 FROM filter_groups WHERE id=p.chat AND enabled) "
+        "AND (p.chat>0 OR (COALESCE((SELECT enabled FROM filter_groups WHERE id=p.chat),TRUE) "
         "AND NOT EXISTS(SELECT 1 FROM index_channels WHERE id=p.chat))) "
         "FROM pending_deletes p WHERE p.due<=%s ORDER BY p.due LIMIT 100",
         (int(time.time()),),

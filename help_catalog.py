@@ -131,8 +131,8 @@ ADMIN_SECTIONS = (
         ("fsubon", "", "Enable Force Subscribe"),
         ("fsuboff", "", "Disable Force Subscribe"),
         ("fsublist", "", "List required channels and setup status"),
-        ("groupfilteron", "", "Enable auto-filter in the current group"),
-        ("groupfilteroff", "", "Disable auto-filter in the current group"),
+        ("groupfilteron", "", "Re-enable auto-filter in the current group (group administrator)"),
+        ("groupfilteroff", "", "Disable auto-filter in the current group (group administrator)"),
         ("pmsearchon", "", "Enable private search"),
         ("pmsearchoff", "", "Disable private search"),
     )),
@@ -209,7 +209,7 @@ def features_text():
         "• Movie / series search, Smart Search & spelling suggestions\n"
         "• Language, Quality, Year, Season & Episode filters\n"
         "• Recent, Trending, result links/buttons & pagination\n"
-        "• Send All (current page) and group auto-filter\n"
+        "• Send All (current page) and automatic group search (no enable command; Telegram group permissions required)\n"
         "• Movie Details, optional poster / IMDb metadata, official trailer search\n\n"
         "📂 FILE DELIVERY\n"
         "• Telegram files, member messages and bot replies auto-delete\n"

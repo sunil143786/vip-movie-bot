@@ -371,14 +371,16 @@ The compact /start menu has one **⚡ Advanced Features** button for Smart Searc
   Active Premium bypasses verification, but a non-premium admin follows the
   same file access gate as other non-premium users. Admin-only /verifyresetme
   clears only the admin's own verification for testing (not their membership).
-- /groupfilteron in an authorized group enables text auto-filter for that group.
-  Make the bot an admin with **Delete Messages** permission so it receives and can clean up group messages; /groupfilteroff disables filtering and cancels pending group cleanup.
-  Files are delivered in private chat; Send All sends at most eight current-page files
-  when the original searcher opens the private batch link.
+- **Automatic group auto-filter:** members may add the bot to groups where bots are allowed. Filtering defaults to ON when the bot is added (also for existing groups with no settings). Type a title directly; no /groupfilteron command required. For example, `Example Film 2026` returns matching catalogue entries. Unmatched conversation is ignored. The bot announces the feature when newly added, if it can send messages.
+  To receive ordinary group text, make the bot a group administrator or have the bot owner disable Group Privacy using BotFather /setprivacy, then re-add the bot. Enable group joining in BotFather if necessary. Telegram group administrators must allow the addition; the bot cannot add itself or bypass Telegram rights.
+  Only the group's administrators can change its settings with /groupfilteroff or /groupfilteron. OFF persists and cancels queued group cleanup. Database/log/storage and indexed chats are excluded from automatic searches.
+  Files are delivered in private chat under existing subscription, verification and Premium checks; Send All is still bound to the original searcher. No extra deployment variable is needed.
 - **Chat auto-delete:** automatically ON for 10 minutes on first deployment of
-  this update. Both ordinary member/admin messages (including commands, searches
-  and media) and bot replies/files expire in private chats and enabled auto-filter
-  groups. It only applies to new messages; channel posts, database/log/storage
+  this update. Both ordinary member/admin messages and bot replies/files expire in private chats.
+  In newly auto-enabled groups, only matched title searches, explicit search commands and bot replies
+  are scheduled; ordinary unrelated group messages are not deleted. Previously explicitly enabled
+  groups preserve their existing cleanup preference. Group-member deletion requires Telegram
+  Delete Messages permission. It only applies to new messages; channel posts, database/log/storage
   channels, service/payment messages and private backup files are excluded.
   /deleteon enables cleanup, /deleteoff disables it and cancels queued deletions,
   and /setdelete 10 sets the delay for new messages. No extra variable needed.

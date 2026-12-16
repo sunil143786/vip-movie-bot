@@ -187,6 +187,10 @@ def setup():
     sql("ALTER TABLE verification_tokens ADD COLUMN IF NOT EXISTS movie_id BIGINT")
     sql("ALTER TABLE verification_tokens ADD COLUMN IF NOT EXISTS batch_key TEXT")
     sql("CREATE TABLE IF NOT EXISTS filter_groups (id BIGINT PRIMARY KEY, enabled BOOLEAN NOT NULL DEFAULT TRUE)")
+    # Preserve old explicitly enabled groups' cleanup policy. New groups only
+    # expire bot replies and actual searches, never arbitrary group chatter.
+    sql("ALTER TABLE filter_groups ADD COLUMN IF NOT EXISTS delete_members BOOLEAN NOT NULL DEFAULT TRUE")
+    sql("ALTER TABLE filter_groups ALTER COLUMN delete_members SET DEFAULT FALSE")
     sql("CREATE TABLE IF NOT EXISTS search_preferences (id INTEGER PRIMARY KEY, private_enabled BOOLEAN NOT NULL DEFAULT TRUE, protect BOOLEAN NOT NULL DEFAULT FALSE)")
     sql("INSERT INTO search_preferences(id) VALUES (1) ON CONFLICT DO NOTHING")
     sql("ALTER TABLE search_preferences ADD COLUMN IF NOT EXISTS result_links BOOLEAN NOT NULL DEFAULT TRUE")
@@ -465,7 +469,11 @@ async def start(u,c):
     reset_support(c)
     vip_features.clear_state(c)
     if u.effective_chat.type!="private":
-        await u.effective_message.reply_text("Open the bot to search and receive files.",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Open Bot",url=f"https://t.me/{c.bot.username}")]]))
+        enabled=await asyncio.to_thread(group_filter_enabled,u.effective_chat.id)
+        await u.effective_message.reply_text(
+            "✅ Group auto-filter ON. Type a title directly; receive matching files in private chat." if enabled else
+            "Group auto-filter is OFF. Ask a group administrator if you want to enable it.",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Open Bot",url=f"https://t.me/{c.bot.username}")]]))
         return
     if getattr(c,"user_data",None) is not None:
         c.user_data.pop("font_until",None)
@@ -542,7 +550,7 @@ def size_label(size):
             return f"[{size/divisor:.1f} {unit}] "
     return f"[{size} B] "
 
-def search_result_data(mode,name,page,selections,strict=False):
+def search_result_data(mode,name,page,selections,strict=False,suggest=True):
     import re
     where,args=build_where(mode,name,selections)
     if strict:
@@ -552,7 +560,7 @@ def search_result_data(mode,name,page,selections,strict=False):
     corrected=""
     suggestions=[]
     # Do not suggest a different title simply because a selected filter has no matches.
-    if not strict and not total and all(v=="all" for v in selections.values()) and terms and len("".join(terms))>=3:
+    if suggest and not strict and not total and all(v=="all" for v in selections.values()) and terms and len("".join(terms))>=3:
         from difflib import SequenceMatcher
         candidates=sql("SELECT DISTINCT name FROM catalogue WHERE (%s='all' OR access=%s) AND name IS NOT NULL ORDER BY name LIMIT 5000",(mode,mode))
         query=" ".join(terms)
@@ -586,11 +594,13 @@ def search_result_data(mode,name,page,selections,strict=False):
     return total,pages,page,rows,corrected,suggestions,links_mode
 
 
-async def listing(m,c,mode="all",name="",page=0,edit=False,quality="all",language="all",season="all",episode="all",year="all",strict=False):
+async def listing(m,c,mode="all",name="",page=0,edit=False,quality="all",language="all",season="all",episode="all",year="all",strict=False,quiet=False):
     from html import escape
     selections=dict(quality=quality,language=language,season=season,episode=episode,year=year)
     name=name.strip()[:150]
-    total,pages,page,rows,corrected,suggestions,links_mode=await asyncio.to_thread(search_result_data,mode,name,page,selections,strict)
+    total,pages,page,rows,corrected,suggestions,links_mode=await asyncio.to_thread(search_result_data,mode,name,page,selections,strict,not quiet)
+    if quiet and not rows:
+        return False
     if name and not edit:
         try: await vip_features.record_search(db_query)
         except Exception: logging.warning("Search counter unavailable")
@@ -654,6 +664,7 @@ async def listing(m,c,mode="all",name="",page=0,edit=False,quality="all",languag
         await m.edit_text(text,parse_mode="HTML",disable_web_page_preview=True,reply_markup=InlineKeyboardMarkup(keys))
     else:
         await m.reply_text(text,parse_mode="HTML",disable_web_page_preview=True,reply_markup=InlineKeyboardMarkup(keys))
+    return True
 
 
 async def search_callback(u,c,d):
@@ -1391,15 +1402,96 @@ async def deliver_file(u,c,movie_id,batch_key=None):
     return False
 
 def group_filter_enabled(chat_id):
-    return bool(sql("SELECT id FROM filter_groups WHERE id=%s AND enabled",(chat_id,)))
+    if chat_id in CLEANUP_EXCLUDED:
+        return False
+    # Unconfigured groups (including groups that already had the bot) are ON.
+    # An explicit OFF setting is persistent across updates and re-joins.
+    rows=sql("SELECT COALESCE((SELECT enabled FROM filter_groups WHERE id=%s),TRUE) "
+             "AND NOT EXISTS(SELECT 1 FROM index_channels WHERE id=%s)",(chat_id,chat_id))
+    return bool(rows and rows[0][0])
+
+
+def group_member_present(member):
+    return member.status in ("member","administrator","creator") or (
+        member.status=="restricted" and getattr(member,"is_member",False))
+
+
+async def bot_group_membership(u,c):
+    change=getattr(u,"my_chat_member",None)
+    if not change or change.chat.type not in ("group","supergroup"):
+        return
+    chat_id=change.chat.id
+    old=group_member_present(change.old_chat_member)
+    new=group_member_present(change.new_chat_member)
+    if old and not new:
+        await db_query("DELETE FROM pending_deletes WHERE chat=%s",(chat_id,))
+        return
+    if old or not new or not await asyncio.to_thread(group_filter_enabled,chat_id):
+        return
+    await db_query("INSERT INTO filter_groups(id,enabled,delete_members) VALUES (%s,TRUE,FALSE) ON CONFLICT(id) DO NOTHING",(chat_id,))
+    try:
+        await c.bot.send_message(chat_id,"✅ Auto-filter ON • Type a title directly to search. "
+            "Open matching results to receive files privately. No enable command needed.\n"
+            "If plain text is not detected, a group admin can make the bot admin, or the bot owner can disable Group Privacy in BotFather. "
+            "Group admins can use /groupfilteroff to stop filtering.")
+    except Exception:
+        logging.warning("Group auto-filter welcome could not be delivered")
+
+
+async def group_settings(u,c):
+    m=u.effective_message
+    chat=u.effective_chat
+    uid=getattr(u.effective_user,"id",None)
+    if chat.type not in ("group","supergroup"):
+        if is_admin(uid):
+            await m.reply_text("Use this command in your group. New groups are already enabled automatically.")
+        raise ApplicationHandlerStop
+    if not uid or getattr(m,"sender_chat",None):
+        raise ApplicationHandlerStop
+    # A group member can search but only that group's administrator can
+    # change its settings. This command never grants global bot admin rights.
+    try:
+        member=await c.bot.get_chat_member(chat.id,uid)
+    except Exception:
+        await m.reply_text("Could not verify group administrator permissions.")
+        raise ApplicationHandlerStop
+    if member.status not in ("administrator","creator"):
+        await m.reply_text("Only this group's administrators can change its filter setting.")
+        raise ApplicationHandlerStop
+    if chat.id in CLEANUP_EXCLUDED or await db_query("SELECT 1 FROM index_channels WHERE id=%s",(chat.id,)):
+        await m.reply_text("Filtering cannot be enabled in a database, log or storage chat.")
+        raise ApplicationHandlerStop
+    enabled=m.text.split()[0].split("@")[0].lower()=="/groupfilteron"
+    await db_query("INSERT INTO filter_groups(id,enabled,delete_members) VALUES (%s,%s,FALSE) "
+                   "ON CONFLICT(id) DO UPDATE SET enabled=EXCLUDED.enabled",(chat.id,enabled))
+    if not enabled:
+        await db_query("DELETE FROM pending_deletes WHERE chat=%s",(chat.id,))
+    await m.reply_text("✅ Group auto-filter ON. Send a title directly." if enabled else "Group auto-filter and scheduled group cleanup OFF.")
+    raise ApplicationHandlerStop
 
 
 async def group_search(u,c):
-    if not (await asyncio.to_thread(group_filter_enabled, u.effective_chat.id)) or not u.effective_user or u.effective_user.is_bot:
+    if not u.effective_user or u.effective_user.is_bot:
         return
-    name=u.effective_message.text.strip()
-    if 2<=len(name)<=150 and not name.startswith(("http://","https://","@","#")):
-        await listing(u.effective_message,c,name=name)
+    m=u.effective_message
+    if getattr(m,"sender_chat",None) or getattr(m,"is_automatic_forward",False):
+        return
+    name=m.text.strip()
+    if not (2<=len(name)<=150) or name.startswith(("http://","https://","@","#")):
+        return
+    if not await asyncio.to_thread(group_filter_enabled,u.effective_chat.id):
+        return
+    uid=u.effective_user.id
+    if not is_admin(uid):
+        allowed,_=extras.spam_check(c,uid)
+        if not allowed:
+            return
+        banned,maintenance=(await db_query("SELECT EXISTS(SELECT 1 FROM banned_users WHERE uid=%s),maintenance FROM bot_preferences WHERE id=1",(uid,)))[0]
+        if banned or maintenance:
+            return
+    # Ordinary conversation should not cause 'no results' spam or be deleted.
+    if await listing(m,c,name=name,quiet=True):
+        await chat_cleanup.queue_message(db_query,m,CLEANUP_EXCLUDED)
 
 
 async def plans_command(u,c):
@@ -1440,6 +1532,8 @@ async def search(u,c):
     if u.effective_chat.type!="private" and not (await asyncio.to_thread(group_filter_enabled, u.effective_chat.id)):
         return
     await listing(u.effective_message,c,name=" ".join(c.args) if c.args else "")
+    if u.effective_chat.type in ("group","supergroup"):
+        await chat_cleanup.queue_message(db_query,u.effective_message,CLEANUP_EXCLUDED)
 
 async def submit_utr(u,c):
     reset_support(c)
@@ -2285,8 +2379,11 @@ async def access_guard(u,c):
         return
     if not (u.message or u.callback_query):
         return
-    if u.effective_chat.type!="private" and not (await asyncio.to_thread(group_filter_enabled, u.effective_chat.id)):
-        return
+    if u.effective_chat.type!="private":
+        if u.message and not u.callback_query and not (getattr(u.message,"text","") or "").startswith("/"):
+            return
+        if not await asyncio.to_thread(group_filter_enabled,u.effective_chat.id):
+            return
     allowed,warn=extras.spam_check(c,u.effective_user.id)
     if not allowed:
         if u.callback_query:
@@ -2409,17 +2506,6 @@ async def admin(u,c):
                 await m.reply_text(("\n".join(f"#{i}: {title}" for i,title in rows) or "No pending requests.")+"\n\nManual match: /requestdone REQUEST_ID FILE_ID\nExample: /requestdone 12 42 (replace both IDs).")
                 return
             await m.reply_text("Updated.")
-            return
-        if cmd in ("/groupfilteron","/groupfilteroff"):
-            if m.chat.type not in ("group","supergroup"):
-                await m.reply_text("Use this command in the group you want to configure.")
-                return
-            sql("INSERT INTO filter_groups VALUES (%s,%s) ON CONFLICT(id) DO UPDATE SET enabled=EXCLUDED.enabled",(m.chat_id,cmd=="/groupfilteron"))
-            if cmd=="/groupfilteroff":
-                sql("DELETE FROM pending_deletes WHERE chat=%s",(m.chat_id,))
-                await m.reply_text("Group filter and scheduled group chat cleanup disabled.")
-            else:
-                await m.reply_text("Group filter enabled. If Auto Delete is ON, member messages and bot replies will expire. Give the bot admin permission to Delete Messages.")
             return
         if cmd in ("/streamon","/streamoff","/streamstatus"):
             if m.chat.type!="private":
@@ -3200,6 +3286,7 @@ def run_bot():
     app.add_handler(MessageHandler(filters.UpdateType.MESSAGE & (filters.ChatType.PRIVATE | filters.ChatType.GROUPS),chat_cleanup.incoming_handler(db_query,CLEANUP_EXCLUDED)),group=-5)
     app.add_handler(MessageHandler(filters.ChatType.PRIVATE & filters.COMMAND,support_reset_on_command),group=-4)
     app.add_handler(MessageHandler(filters.ChatType.PRIVATE & filters.User(admin_ids()) & ~filters.COMMAND & ~filters.SUCCESSFUL_PAYMENT,index_wizard_input),group=-3)
+    app.add_handler(CommandHandler(["groupfilteron","groupfilteroff"],group_settings),group=-2)
     app.add_handler(PreCheckoutQueryHandler(stars_checkout),group=-2)
     app.add_handler(MessageHandler(filters.SUCCESSFUL_PAYMENT,stars_paid),group=-2)
     app.add_handler(CommandHandler("paysupport",paysupport),group=-2)
@@ -3233,9 +3320,10 @@ def run_bot():
     app.add_handler(CommandHandler("aiphotocancel",ai_photo_cancel))
     app.add_handler(CommandHandler("search",search))
     app.add_handler(CommandHandler("movies",search))
-    app.add_handler(CommandHandler(["ban","unban","maintenanceon","maintenanceoff","setwelcome","requests","admin","addmovie","deletemovie","addvip","removevip","setprice","setplans","setstars","members","users","broadcast","verifyon","verifyoff","setverify","indexstatus","logtest","index","indexstop","indexpause","indexresume","indexcancel","channel","setskip","fsubadd","fsubremove","fsubon","fsuboff","fsublist","deleteon","deleteoff","setdelete","verifystages","verifystatus","verifyresetme","groupfilteron","groupfilteroff","pmsearchon","pmsearchoff","protecton","protectoff","streamon","streamoff","streamstatus","clone","giveclone","dashboard","post"],admin))
+    app.add_handler(CommandHandler(["ban","unban","maintenanceon","maintenanceoff","setwelcome","requests","admin","addmovie","deletemovie","addvip","removevip","setprice","setplans","setstars","members","users","broadcast","verifyon","verifyoff","setverify","indexstatus","logtest","index","indexstop","indexpause","indexresume","indexcancel","channel","setskip","fsubadd","fsubremove","fsubon","fsuboff","fsublist","deleteon","deleteoff","setdelete","verifystages","verifystatus","verifyresetme","pmsearchon","pmsearchoff","protecton","protectoff","streamon","streamoff","streamstatus","clone","giveclone","dashboard","post"],admin))
     app.add_handler(ChatJoinRequestHandler(join_request))
     app.add_handler(ChatMemberHandler(membership_changed,ChatMemberHandler.CHAT_MEMBER))
+    app.add_handler(ChatMemberHandler(bot_group_membership,ChatMemberHandler.MY_CHAT_MEMBER))
     app.add_handler(CallbackQueryHandler(buttons))
     app.add_handler(MessageHandler(filters.UpdateType.CHANNEL_POST & (filters.VIDEO | filters.Document.ALL),channel_index))
     app.add_handler(MessageHandler(filters.ChatType.PRIVATE & (filters.VIDEO | filters.Document.ALL | filters.PHOTO),upload))
@@ -3244,7 +3332,7 @@ def run_bot():
     if use_stream:
         asyncio.run(media_stream.run_webhook_and_media(app,db_query,admin_ids(),startup,shutdown_delete))
         return
-    app.run_webhook(listen="0.0.0.0",port=int(os.getenv("PORT","8000")),url_path="telegram",webhook_url=(media_stream.browser_base() or os.environ["WEBHOOK_URL"].strip().rstrip("/"))+"/telegram",secret_token=os.environ["WEBHOOK_SECRET"],bootstrap_retries=5,allowed_updates=["message","callback_query","channel_post","chat_join_request","chat_member","pre_checkout_query"])
+    app.run_webhook(listen="0.0.0.0",port=int(os.getenv("PORT","8000")),url_path="telegram",webhook_url=(media_stream.browser_base() or os.environ["WEBHOOK_URL"].strip().rstrip("/"))+"/telegram",secret_token=os.environ["WEBHOOK_SECRET"],bootstrap_retries=5,allowed_updates=["message","callback_query","channel_post","chat_join_request","chat_member","my_chat_member","pre_checkout_query"])
 
 if __name__=="__main__":
     main()
