@@ -107,7 +107,7 @@ STARS_PLANS = {'week': (10,7), 'month': (30,30), 'quarter': (80,90), 'year': (30
 def setup():
     sql("CREATE TABLE IF NOT EXISTS support_rate (uid BIGINT PRIMARY KEY,last_sent BIGINT NOT NULL,day BIGINT NOT NULL,daily_count INTEGER NOT NULL)")
     sql("CREATE TABLE IF NOT EXISTS stream_settings (id INTEGER PRIMARY KEY, enabled BOOLEAN NOT NULL DEFAULT TRUE)")
-    sql("INSERT INTO stream_settings VALUES (1,TRUE) ON CONFLICT(id) DO UPDATE SET enabled=TRUE")
+    sql("INSERT INTO stream_settings VALUES (1,TRUE) ON CONFLICT(id) DO NOTHING")
     sql("CREATE TABLE IF NOT EXISTS stream_grants (digest TEXT PRIMARY KEY, uid BIGINT NOT NULL, movie_id BIGINT NOT NULL, expiry BIGINT NOT NULL, file_digest TEXT NOT NULL)")
     sql("CREATE INDEX IF NOT EXISTS stream_grants_expiry ON stream_grants(expiry)")
     sql("CREATE TABLE IF NOT EXISTS ai_photo_usage (day DATE PRIMARY KEY, total INTEGER NOT NULL, user_counts JSONB NOT NULL)")
@@ -162,11 +162,23 @@ def setup():
     sql("CREATE TABLE IF NOT EXISTS search_preferences (id INTEGER PRIMARY KEY, private_enabled BOOLEAN NOT NULL DEFAULT TRUE, protect BOOLEAN NOT NULL DEFAULT FALSE)")
     sql("INSERT INTO search_preferences(id) VALUES (1) ON CONFLICT DO NOTHING")
     sql("ALTER TABLE search_preferences ADD COLUMN IF NOT EXISTS result_links BOOLEAN NOT NULL DEFAULT TRUE")
+    apply_media_defaults()
     sql("ALTER TABLE catalogue ADD COLUMN IF NOT EXISTS file_size BIGINT")
     sql("ALTER TABLE catalogue ADD COLUMN IF NOT EXISTS unique_file_id TEXT")
     sql("CREATE UNIQUE INDEX IF NOT EXISTS catalogue_unique_file ON catalogue(unique_file_id)")
     for plan in [('week',9,7),('month',29,30),('quarter',79,90),('year',299,365)]:
         sql("INSERT INTO plans VALUES (%s,%s,%s) ON CONFLICT DO NOTHING", plan)
+
+def apply_media_defaults():
+    # One-time administrator-requested migration. Future ON/OFF choices survive
+    # deploys, and old grants cannot be resurrected by the protection change.
+    sql("WITH first_run AS (INSERT INTO maintenance_jobs(name,last_run) VALUES (%s,%s) "
+        "ON CONFLICT(name) DO NOTHING RETURNING name), "
+        "reset_protection AS (UPDATE search_preferences SET protect=FALSE WHERE id=1 "
+        "AND EXISTS(SELECT 1 FROM first_run) RETURNING id), "
+        "revoke_grants AS (DELETE FROM stream_grants WHERE EXISTS(SELECT 1 FROM first_run)) "
+        "UPDATE stream_settings SET enabled=TRUE WHERE id=1 AND EXISTS(SELECT 1 FROM first_run)",
+        ("media_defaults_20261216_v1",int(time.time())))
 
 def active(uid):
     return bool(sql("SELECT id FROM members WHERE id=%s AND expiry>%s",(uid,int(time.time()))))
@@ -714,12 +726,20 @@ async def buttons(u,c):
         if uid!=ADMIN or q.message.chat.type!="private":
             return
         action=d[4:]
-        if action in ("pm","protect","resultmode"):
-            column={"pm":"private_enabled","protect":"protect","resultmode":"result_links"}[action]
+        if action in ("pm","resultmode"):
+            column={"pm":"private_enabled","resultmode":"result_links"}[action]
             sql("UPDATE search_preferences SET "+column+"=NOT "+column+" WHERE id=1")
+        if action=="protect":
+            rows=await db_query("UPDATE search_preferences SET protect=NOT protect WHERE id=1 RETURNING protect")
+            if rows and rows[0][0]:
+                await db_query("DELETE FROM stream_grants")
         if action=="verifystatus":
             await show_verification_status(u,c)
             return
+        if action=="stream":
+            rows=await db_query("UPDATE stream_settings SET enabled=NOT enabled WHERE id=1 RETURNING enabled")
+            if rows and not rows[0][0]:
+                await db_query("DELETE FROM stream_grants")
         if action=="mediastatus":
             enabled,protected=(await db_query("SELECT ss.enabled,sp.protect FROM stream_settings ss JOIN search_preferences sp ON sp.id=1 WHERE ss.id=1"))[0]
             missing=media_stream.configuration_issue()
@@ -733,7 +753,7 @@ async def buttons(u,c):
                 f"Quality Preview: {'Configured (not yet a live decoding test)' if preview and preview.available else 'Check API_ID, API_HASH and FFmpeg'}\n"
                 f"Last preview: {c.bot_data.get('last_preview_status','No result since restart')}\n"
                 f"File protection: {'ON — browser blocked' if protected else 'OFF'}\n"
-                "Video buttons appear automatically. Request a new file after deployment.")
+                "Video buttons appear automatically on newly delivered videos. Locked buttons explain why browser access is unavailable.")
             return
         toggles={"fsub":("fsub_settings",),"verify":("verification_settings",),"delete":("delete_settings",)}
         if action in toggles:
@@ -881,7 +901,8 @@ async def browser_buttons(c,uid,movie_id,name,fid,kind,size,protected,delete_ena
     try:
         rows=await db_query(
             "INSERT INTO stream_grants(digest,uid,movie_id,expiry,file_digest) "
-            "SELECT %s,%s,%s,%s,%s WHERE EXISTS(SELECT 1 FROM stream_settings WHERE id=1 AND enabled) RETURNING digest",
+            "SELECT %s,%s,%s,%s,%s WHERE EXISTS(SELECT 1 FROM stream_settings WHERE id=1 AND enabled) "
+            "AND EXISTS(SELECT 1 FROM search_preferences WHERE id=1 AND NOT protect) RETURNING digest",
             (media_stream.digest(token),uid,movie_id,expiry,media_stream.digest(fid)))
     except Exception:
         logging.warning("Browser link creation failed")
@@ -889,7 +910,7 @@ async def browser_buttons(c,uid,movie_id,name,fid,kind,size,protected,delete_ena
     if not rows:
         return []
     base=media_stream.browser_base()
-    return [[InlineKeyboardButton("▶️ Watch Online",url=base+"/watch/"+token),
+    return [[InlineKeyboardButton("▶️ Streaming",url=base+"/watch/"+token),
              InlineKeyboardButton("⬇️ Download",url=base+"/download/"+token)]]
 
 
@@ -949,9 +970,11 @@ async def recover_callback_size(u,movie_id,row):
 
 async def file_action_keys(c,uid,movie_id,name,fid,kind,size,protected,enabled,minutes,is_premium):
     keys=await browser_buttons(c,uid,movie_id,name,fid,kind,size,protected,enabled,minutes)
-    if not keys and media_stream.video_candidate(name,kind) and not protected:
-        keys=[[InlineKeyboardButton("▶️ Watch Online",callback_data=f"browser:watch:{movie_id}"),
-               InlineKeyboardButton("⬇️ Download",callback_data=f"browser:download:{movie_id}")]]
+    if not keys and media_stream.video_candidate(name,kind):
+        # Always render recognizable video actions. Protected media gets locked
+        # callback controls (never URLs); browser_request rechecks current settings.
+        keys=[[InlineKeyboardButton("🔒 Streaming" if protected else "▶️ Streaming",callback_data=f"browser:watch:{movie_id}"),
+               InlineKeyboardButton("🔒 Download" if protected else "⬇️ Download",callback_data=f"browser:download:{movie_id}")]]
     preview=quality_button(c,is_premium,movie_id,name,kind,size)
     if preview:
         keys.append(preview)
@@ -975,8 +998,14 @@ async def browser_request(u,c,movie_id,action):
         return
     name,fid,kind,_=rows[0][:4]
     protected=(await db_query("SELECT protect FROM search_preferences WHERE id=1"))[0][0]
-    if protected:
-        await m.reply_text("Browser access is disabled for protected files. Play the file in Telegram.")
+    if protected or getattr(m,"has_protected_content",False):
+        message=("🔒 File Protection is ON. Browser streaming and download are disabled. Play the file in Telegram." if protected else
+                 "🔒 This older delivery is protected. Request a new video delivery to use your current settings.")
+        if uid==ADMIN:
+            message+="\nFor your own or licensed videos, use Admin → Protect files to turn protection OFF if you want browser access. Request a new delivery afterward."
+            await m.reply_text(message,reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("⚙️ Admin settings",callback_data="adm:refresh")]]))
+        else:
+            await m.reply_text(message)
         return
     if not c.bot_data.get("stream_server") or not media_stream.configured():
         await m.reply_text(unavailable_media_message(uid,"Browser streaming/download"))
@@ -988,7 +1017,15 @@ async def browser_request(u,c,movie_id,action):
     enabled,minutes=(await db_query("SELECT enabled,minutes FROM delete_settings WHERE id=1"))[0]
     keys=await browser_buttons(c,uid,movie_id,name,fid,kind,size,protected,enabled,minutes)
     if not keys:
-        await m.reply_text(unavailable_media_message(uid,"Browser streaming/download"))
+        settings=await db_query("SELECT enabled FROM stream_settings WHERE id=1")
+        if settings and not settings[0][0]:
+            message="Browser streaming and downloading are currently OFF."
+            if uid==ADMIN:
+                await m.reply_text(message+" Turn it ON in Admin settings.",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("⚙️ Admin settings",callback_data="adm:refresh")]]))
+            else:
+                await m.reply_text(message)
+        else:
+            await m.reply_text(unavailable_media_message(uid,"Browser streaming/download"))
         return
     button=keys[0][0 if action=="watch" else 1]
     await m.reply_text("Open your private, expiring browser link. Do not share it.",reply_markup=InlineKeyboardMarkup([[button]]))
@@ -1154,8 +1191,8 @@ async def deliver_file(u,c,movie_id,batch_key=None):
                 caption+=f"\n⚠️ This message will be deleted after {minutes} minutes."
             protected=(await db_query("SELECT protect FROM search_preferences WHERE id=1"))[0][0]
             keys=await file_action_keys(c,uid,movie_id,n,fid,kind,file_size,protected,enabled,minutes,is_premium)
-            if media_stream.video_candidate(n,kind) and not protected:
-                caption+="\n🔗 Private browser links expire; do not share them."
+            if media_stream.video_candidate(n,kind):
+                caption+=("\n🔒 Browser access disabled by file protection." if protected else "\n🔗 Private browser links expire; do not share them.")
             sent=await send(fid,caption=caption,protect_content=protected,reply_markup=InlineKeyboardMarkup(keys))
             if media_stream.video_candidate(n,kind) and not media_stream.eligible(n,kind,file_size):
                 # Old catalogue entries may have been indexed without file_size.
@@ -1870,17 +1907,19 @@ async def admin_panel(m,edit=False):
         "(SELECT enabled FROM delete_settings WHERE id=1),"
         "(SELECT private_enabled FROM search_preferences WHERE id=1),"
         "(SELECT protect FROM search_preferences WHERE id=1),"
-        "(SELECT result_links FROM search_preferences WHERE id=1) FROM users",
+        "(SELECT result_links FROM search_preferences WHERE id=1),"
+        "(SELECT enabled FROM stream_settings WHERE id=1) FROM users",
         (now-86400,now)))[0]
     users=stats[:2]
-    members,files,fsub,verify,delete,private_enabled,protect,result_links=stats[2:]
+    members,files,fsub,verify,delete,private_enabled,protect,result_links,stream_enabled=stats[2:]
     keys=[]
     for label,action,enabled in (("Force Subscribe","fsub",fsub),("Verification","verify",verify),("Auto Delete","delete",delete)):
         keys.append([InlineKeyboardButton(label+": "+("ON" if enabled else "OFF"),callback_data="adm:"+action)])
     keys.append([InlineKeyboardButton("Private search: "+("ON" if private_enabled else "OFF"),callback_data="adm:pm"),InlineKeyboardButton("Protect files: "+("ON" if protect else "OFF"),callback_data="adm:protect")])
     keys.append([InlineKeyboardButton("Result mode: "+("LINKS" if result_links else "BUTTONS"),callback_data="adm:resultmode")])
     keys.append([InlineKeyboardButton("Verification details",callback_data="adm:verifystatus"),InlineKeyboardButton("Refresh Stats",callback_data="adm:refresh")])
-    keys.append([InlineKeyboardButton("🎬 Media Status",callback_data="adm:mediastatus")])
+    keys.append([InlineKeyboardButton("Streaming: "+("ON" if stream_enabled else "OFF"),callback_data="adm:stream"),
+                 InlineKeyboardButton("🎬 Media Status",callback_data="adm:mediastatus")])
     await m.reply_text(f"⚙️ ADMIN CONTROL PANEL\nUsers: {users[0]}\nNew users (24h): {users[1]}\nActive VIP: {members}\nCatalogue: {files}\nUse /commands for advanced controls. /logs for errors. /speed for response checks.",reply_markup=InlineKeyboardMarkup(keys))
 
 async def access_guard(u,c):
@@ -1965,13 +2004,15 @@ async def admin(u,c):
             missing=media_stream.configuration_issue()
             detail="YES" if server else ("NO — check "+missing if missing else "NO — check deployment logs")
             preview=c.bot_data.get("preview_service")
-            await m.reply_text(f"Browser streaming: {'ON' if enabled else 'OFF'}\nServer configured: {detail}\nQuality Preview: {'CONFIGURED (not a live decoding test)' if preview and preview.available else 'UNAVAILABLE — check API_ID, API_HASH and FFmpeg'}\nLast preview: {c.bot_data.get('last_preview_status','No result since restart')}\nFile protection: {'ON (browser links blocked)' if protected else 'OFF'}\nConcurrent transfers: {media_stream.MAX_STREAMS}\nVideo actions appear automatically; streaming turns ON after deployment.")
+            await m.reply_text(f"Browser streaming: {'ON' if enabled else 'OFF'}\nServer configured: {detail}\nQuality Preview: {'CONFIGURED (not a live decoding test)' if preview and preview.available else 'UNAVAILABLE — check API_ID, API_HASH and FFmpeg'}\nLast preview: {c.bot_data.get('last_preview_status','No result since restart')}\nFile protection: {'ON (browser links blocked)' if protected else 'OFF'}\nConcurrent transfers: {media_stream.MAX_STREAMS}\nVideo actions appear automatically on newly delivered videos. Streaming is ON by default; admin settings persist across deployments.")
             return
         if cmd in ("/pmsearchon","/pmsearchoff","/protecton","/protectoff"):
             if m.chat.type!="private":
                 return
             column="private_enabled" if cmd.startswith("/pmsearch") else "protect"
             sql("UPDATE search_preferences SET "+column+"=%s WHERE id=1",(cmd.endswith("on"),))
+            if cmd=="/protecton":
+                await db_query("DELETE FROM stream_grants")
             await m.reply_text("Setting updated.")
             return
         if cmd in ("/verifystages","/verifystatus","/verifyresetme"):

@@ -172,16 +172,22 @@ Force Subscribe variables below simplify setup.
   The configured INDEX_CHANNEL_ID still handles future channel posts; choosing a
   different historical channel does not alter that variable.
 - **Browser player/download:** /streamstatus reports configuration and protection
-  status; the admin panel also has a Media Status button. Browser streaming is
-  automatically ON on deploy; /streamoff is an emergency disable until the next
-  deployment or /streamon. Eligible unprotected videos always show Watch Online
-  and Download. Existing API_ID, API_HASH, HTTPS WEBHOOK_URL (root or /telegram)
+  status; the admin panel also has Streaming ON/OFF and Media Status buttons.
+  Streaming defaults to ON on first deploy, and the administrator setting is
+  preserved across deployments. This update performs a one-time migration to
+  Streaming ON and the bot delivery File Protection OFF, revoking old browser
+  grants; subsequent admin choices persist. Source-channel restrictions remain
+  in effect. Previously delivered protected messages must be requested again.
+  All eligible video deliveries show Streaming
+  and Download, including locked explanatory controls for protected media. Existing API_ID, API_HASH, HTTPS WEBHOOK_URL (root or /telegram)
   and WEBHOOK_SECRET are required for working browser URLs. A bare public
   Koyeb service hostname is normalized to HTTPS; a full HTTPS URL is preferred. If a legacy catalogue
   row lacks size, Telegram delivery fills it automatically and refreshes the
   buttons. Otherwise a callback offers a secure link or reports what is missing,
   instead of silently hiding the buttons. No new variables are required. Protected
-  file mode disables browser links; Home is removed from delivery keyboards. Links are private, bearer-style URLs valid for at most three hours
+  file mode disables browser links: locked callbacks explain the setting without
+  issuing any URL. Admins can enable browser access for authorized content by
+  turning protection OFF and requesting a new file. Home is removed from delivery keyboards. Links are private, bearer-style URLs valid for at most three hours
   (or the file auto-delete duration, whichever is shorter); do not share them.
   Every new request checks current verification, membership, bans, force-subscribe,
   protection and grant expiry. Existing in-flight transfers can finish.

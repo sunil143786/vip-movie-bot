@@ -25,9 +25,62 @@ class TestVideoButtons(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("quality:42",keydata(keys))
         self.assertNotIn("home",keydata(keys))
 
-    async def test_protected_does_not_offer_browser(self):
-        keys=await bot.file_action_keys(NS(bot_data={}),202,42,"movie.mkv",FID,"video",500,True,True,10,True)
-        self.assertEqual(keydata(keys),["quality:42","plans"])
+    async def test_protected_has_locked_controls_but_never_urls(self):
+        with patch.object(bot,"db_query",AsyncMock()) as db:
+            keys=await bot.file_action_keys(NS(bot_data={"stream_server":True}),202,42,"movie.mkv",FID,"video",500,True,True,10,True)
+        self.assertEqual(keydata(keys),["browser:watch:42","browser:download:42","quality:42","plans"])
+        self.assertEqual([button.text for button in keys[0]],["🔒 Streaming","🔒 Download"])
+        self.assertTrue(all(not getattr(button,"url",None) for button in keys[0]))
+        db.assert_not_awaited()
+
+    async def test_protected_callback_no_grant_even_if_current_setting_now_off(self):
+        for setting,old_delivery in ((True,False),(False,True)):
+            m=NS(reply_text=AsyncMock(),has_protected_content=old_delivery)
+            u=NS(effective_chat=NS(type="private"),effective_user=NS(id=bot.ADMIN),effective_message=m)
+            c=NS(bot_data={"stream_server":True})
+            with patch.dict(os.environ,ENV),patch.object(bot,"subscription_ok",AsyncMock(return_value=True)),patch.object(bot,"active",return_value=True),patch.object(bot,"db_query",AsyncMock(side_effect=[[("sample.mkv",FID,"video",100,None)],[(setting,)]])) as query,patch.object(bot,"browser_buttons",AsyncMock()) as grant:
+                await bot.browser_request(u,c,42,"watch")
+            self.assertIn("🔒",m.reply_text.await_args.args[0])
+            self.assertEqual(keydata(m.reply_text.await_args.kwargs["reply_markup"].inline_keyboard),["adm:refresh"])
+            self.assertEqual(query.await_count,2)
+            grant.assert_not_awaited()
+
+    async def test_admin_stream_toggle_only_and_revoke(self):
+        for uid in (bot.ADMIN,202):
+            m=NS(chat=NS(type="private"),reply_text=AsyncMock())
+            q=NS(message=m,data="adm:stream",answer=AsyncMock())
+            u=NS(callback_query=q,effective_user=NS(id=uid))
+            c=NS(user_data={},bot_data={})
+            with patch.object(bot,"db_query",AsyncMock(side_effect=[[(False,)],[]])) as query,patch.object(bot,"admin_panel",AsyncMock()) as panel:
+                await bot.buttons(u,c)
+            if uid==bot.ADMIN:
+                self.assertEqual(query.await_count,2)
+                self.assertIn("NOT enabled",query.await_args_list[0].args[0])
+                self.assertEqual(query.await_args_list[1].args[0],"DELETE FROM stream_grants")
+                panel.assert_awaited_once()
+            else:
+                query.assert_not_awaited()
+                panel.assert_not_awaited()
+
+    async def test_admin_has_both_toggles(self):
+        m=NS(reply_text=AsyncMock())
+        with patch.object(bot,"db_query",AsyncMock(return_value=[(15,3,2,100,False,True,True,True,False,True,True)])):
+            await bot.admin_panel(m)
+        keys=m.reply_text.await_args.kwargs["reply_markup"].inline_keyboard
+        labels={getattr(button,"callback_data",None):button.text for row in keys for button in row}
+        self.assertEqual(labels["adm:stream"],"Streaming: ON")
+        self.assertEqual(labels["adm:protect"],"Protect files: OFF")
+
+    def test_one_time_media_defaults(self):
+        with patch.object(bot,"sql") as db:
+            bot.apply_media_defaults()
+        q,args=db.call_args.args
+        self.assertIn("ON CONFLICT(name) DO NOTHING RETURNING name",q)
+        self.assertIn("SET protect=FALSE",q)
+        self.assertIn("DELETE FROM stream_grants",q)
+        self.assertIn("SET enabled=TRUE",q)
+        self.assertEqual(q.count("EXISTS(SELECT 1 FROM first_run)"),3)
+        self.assertEqual(args[0],"media_defaults_20261216_v1")
 
     def test_webhook_endpoint_normalized(self):
         with patch.dict(os.environ,ENV):
@@ -63,6 +116,7 @@ class TestVideoButtons(unittest.IsolatedAsyncioTestCase):
         self.assertIn("quality:42",keydata(initial))
         self.assertNotIn("home",keydata(initial))
         refreshed=sent.edit_reply_markup.await_args.kwargs["reply_markup"].inline_keyboard
+        self.assertEqual(refreshed[0][0].text,"▶️ Streaming")
         self.assertTrue(refreshed[0][0].url.startswith("https://example.invalid/watch/"))
         self.assertTrue(refreshed[0][1].url.startswith("https://example.invalid/download/"))
         self.assertTrue(any(call.args[1]==(3_000_000_000,42,FID) for call in db.await_args_list if call.args[0].startswith("UPDATE catalogue SET file_size")))
