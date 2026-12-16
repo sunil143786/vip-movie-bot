@@ -81,7 +81,7 @@ async def welcome_status(db,uid):
 
 def menu_labels(lang):
     return [[B(tr(lang,"🔎 Smart Search","🔎 स्मार्ट सर्च"),callback_data="vf:search"),B(tr(lang,"🎬 Movie Details","🎬 फ़िल्म जानकारी"),callback_data="vf:details")],
-            [B(tr(lang,"❤️ Watchlist","❤️ पसंदीदा"),callback_data="vf:watchlist"),B(tr(lang,"📜 History","📜 हिस्ट्री"),callback_data="vf:history")],
+            [B(tr(lang,"❤️ Favourites / Watchlist","❤️ पसंदीदा"),callback_data="vf:watchlist"),B(tr(lang,"📜 History","📜 हिस्ट्री"),callback_data="vf:history")],
             [B(tr(lang,"🎟️ Redeem Code","🎟️ कूपन"),callback_data="vf:redeem"),B(tr(lang,"🎁 Gift VIP","🎁 VIP गिफ्ट"),callback_data="vf:gift")],
             [B(tr(lang,"🔔 New Movie Alerts","🔔 नई फ़िल्म की सूचना"),callback_data="vf:alerts"),B(tr(lang,"🌐 Language","🌐 भाषा"),callback_data="vf:language")],
             [B(tr(lang,"👑 My VIP","👑 मेरा VIP"),callback_data="vf:vip"),B(tr(lang,"🎟️ Discount Coupon","🎟️ डिस्काउंट कूपन"),callback_data="vf:coupon")],

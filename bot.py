@@ -18,6 +18,7 @@ import usage_examples
 import price_settings
 import operations
 import chat_cleanup
+import member_plus
 from search_filters import FILTERS, PAGE_SIZE, build_where, filter_label
 from font_styles import generate_styles, MAX_FONT_TEXT, FONT_TTL
 from ai_photo import edit_photo, PRESETS as AI_PHOTO_PRESETS, MAX_PHOTO_BYTES, PHOTO_TTL, PER_USER_DAILY, TOTAL_DAILY, PhotoError
@@ -189,6 +190,7 @@ def setup():
     extras.setup(sql)
     operations.setup(sql)
     price_settings.setup(sql)
+    member_plus.setup(sql)
 
 def apply_media_defaults():
     # One-time administrator-requested migration. Future ON/OFF choices survive
@@ -224,6 +226,7 @@ def advanced_menu(lang="en"):
         *vip_features.menu_labels(lang),
         *extras.menu(lang),
         *operations.menu(lang),
+        *member_plus.menu(lang),
         [InlineKeyboardButton(t("💬 sᴜᴘᴘᴏʀᴛ","💬 सहायता"),callback_data="support")],
         [InlineKeyboardButton(t("🔙 Back to Main Menu","🔙 मुख्य मेनू"),callback_data="home")],
     ])
@@ -791,6 +794,10 @@ async def buttons(u,c):
     uid=u.effective_user.id
     d=q.data
     vip_features.clear_state(c)
+    if d.startswith("mp:"):
+        reset_support(c)
+        await member_plus.route(u,c,db_query,ADMIN,d)
+        return
     if d.startswith("vf:"):
         reset_support(c)
         plans=await price_settings.stars_plans(db_query) if d.startswith("vf:giftplan:") and q.message.chat.type=="private" else STARS_PLANS
@@ -1011,7 +1018,7 @@ async def buttons(u,c):
         else:
             await q.message.reply_text("Trending files • last 7 days",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(n[:65]+f" ({count})",callback_data=f"movie:{i}")] for i,n,count in rows]+[[InlineKeyboardButton("Home",callback_data="home")]]))
     elif d=="requestmovie":
-        await q.message.reply_text("Send /request followed by the movie title. Only licensed or authorized content can be added.")
+        await member_plus.route(u,c,db_query,ADMIN,"mp:requestnew")
     elif d.startswith("browser:"):
         parts=d.split(":")
         if len(parts)==3 and parts[1] in ("watch","download") and parts[2].isascii() and parts[2].isdecimal() and len(parts[2])<=18 and int(parts[2])>0:
@@ -1110,6 +1117,7 @@ async def file_action_keys(c,uid,movie_id,name,fid,kind,size,protected,enabled,m
     if preview:
         keys.append(preview)
     keys.append(vip_features.delivery_keys(movie_id))
+    keys.append(member_plus.file_buttons(movie_id,name))
     if media_stream.video_candidate(name,kind):
         trailer=extras.trailer_url(name)
         if trailer:
@@ -1650,6 +1658,8 @@ async def text_search(u,c):
         if u.effective_user.id==ADMIN and u.effective_chat.type=="private" and state.get("until",0)>time.time():
             await movie_posts.create_post(u.effective_message,c,db_query,value)
         return
+    if await member_plus.input_text(u,c,db_query,value,request_submit):
+        return
     plans=await price_settings.stars_plans(db_query) if state and state.get("kind")=="gift" and state.get("until",0)>time.time() else STARS_PLANS
     if await vip_features.input_text(u,c,db_query,value,plans):
         return
@@ -2155,6 +2165,7 @@ async def admin_panel(m,edit=False):
     keys.append([InlineKeyboardButton("🤖 Clone Bot",callback_data="adm:clone"),InlineKeyboardButton("📊 VIP Dashboard",callback_data="adm:dashboard")])
     keys.append([InlineKeyboardButton("🛡 Extra Features",callback_data="adm:extras"),InlineKeyboardButton("📋 All Commands",callback_data="commands")])
     keys.append([InlineKeyboardButton("🛠 Bot Management",callback_data="adm:ops_menu"),InlineKeyboardButton("📅 Coming Soon",callback_data="adm:comingmanage")])
+    keys.append([InlineKeyboardButton("🚩 File Reports",callback_data="mp:adminreports")])
     await m.reply_text(f"⚙️ ADMIN CONTROL PANEL\nUsers: {users[0]}\nNew users (24h): {users[1]}\nActive VIP: {members}\nCatalogue: {files}\nUse /commands for advanced controls. /logs for errors. /speed for response checks.",reply_markup=InlineKeyboardMarkup(keys))
 
 async def access_guard(u,c):
@@ -2184,17 +2195,40 @@ async def request_movie(u,c):
     if u.effective_chat.type!="private":
         return
     title=" ".join(c.args).strip()
-    if not title or len(title)>200:
+    if not title:
+        await member_plus.route(u,c,db_query,ADMIN,"mp:requestnew")
+        return
+    await request_submit(u,c,title)
+
+
+async def request_submit(u,c,title):
+    if u.effective_chat.type!="private":
+        return
+    title=" ".join(title.split())
+    if not title or len(title)>200 or not member_plus.normalize(title):
         await u.effective_message.reply_text(usage_examples.usage("request")+"\nMaximum 200 characters.")
         return
     uid=u.effective_user.id
     now=int(time.time())
-    if sql("SELECT id FROM movie_requests WHERE uid=%s AND created>%s LIMIT 1",(uid,now-300)):
-        await u.effective_message.reply_text("Please wait 5 minutes before another request.")
+    rows=await db_query("INSERT INTO movie_requests(uid,title,created) SELECT %s,%s,%s WHERE NOT EXISTS(SELECT 1 FROM movie_requests WHERE uid=%s AND created>%s) AND (SELECT count(*) FROM movie_requests r WHERE r.uid=%s AND r.created>%s AND NOT EXISTS(SELECT 1 FROM member_request_status s WHERE s.request_id=r.id))<20 RETURNING id",(uid,title,now,uid,now-300,uid,now-90*86400))
+    if not rows:
+        await u.effective_message.reply_text("Please wait 5 minutes before another request, or cancel an old request (20 pending requests maximum).",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("My Requests",callback_data="mp:requests")]]))
         return
-    rid=sql("INSERT INTO movie_requests(uid,title,created) VALUES (%s,%s,%s) RETURNING id",(uid,title,now))[0][0]
+    rid=rows[0][0]
     await send_log(c,f"#MovieRequest {rid}\nTitle: {title}")
-    await u.effective_message.reply_text(f"Request #{rid} saved.")
+    await u.effective_message.reply_text(f"✅ Request #{rid} saved. We will notify you privately if a matching catalogue file becomes available. Only owned or licensed content may be added.",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("📮 My Requests",callback_data="mp:requests")]]))
+
+
+async def member_plus_command(u,c):
+    if not vip_features.private(u): return
+    cmd=u.effective_message.text.split()[0].split("@")[0].lower().lstrip("/")
+    if cmd in ("filereports","requestdone","setcast"):
+        await member_plus.owner_command(u,c,db_query,ADMIN,cmd)
+        return
+    action={"myrequests":"requests","episodes":"episodes","favourite":"actors","myreports":"reports"}.get(cmd)
+    if action:
+        await member_plus.route(u,c,db_query,ADMIN,"mp:"+action)
+
 
 async def makecode_command(u,c):
     """Owner-only code creation with explicit feedback instead of silent denial."""
@@ -2259,8 +2293,8 @@ async def admin(u,c):
                     raise ValueError()
                 sql("UPDATE bot_preferences SET welcome=%s WHERE id=1",(welcome,))
             else:
-                rows=sql("SELECT id,title FROM movie_requests ORDER BY id DESC LIMIT 15")
-                await m.reply_text("\n".join(f"{i}: {title}" for i,title in rows) or "No requests.")
+                rows=sql("SELECT r.id,r.title FROM movie_requests r WHERE NOT EXISTS (SELECT 1 FROM member_request_status s WHERE s.request_id=r.id) ORDER BY r.id DESC LIMIT 15")
+                await m.reply_text(("\n".join(f"#{i}: {title}" for i,title in rows) or "No pending requests.")+"\n\nManual match: /requestdone REQUEST_ID FILE_ID\nExample: /requestdone 12 42 (replace both IDs).")
                 return
             await m.reply_text("Updated.")
             return
@@ -2701,7 +2735,7 @@ async def delete_worker(app):
 
 def backup_payload():
     import json,gzip
-    tables=("support_rate","users","members","plans","catalogue","stars_orders","payment_requests","fsub_channels","fsub_settings","fsub_env_state","delete_settings","pending_deletes","verification_settings","verified_users","filter_groups","search_preferences","selected_payment_plan","index_checkpoint","index_channels","vip_reminders","bot_preferences","banned_users","movie_requests","movie_popularity","ai_photo_usage","stream_settings")+vip_features.BACKUP_TABLES+movie_posts.BACKUP_TABLES+extras.BACKUP_TABLES+operations.BACKUP_TABLES
+    tables=("support_rate","users","members","plans","catalogue","stars_orders","payment_requests","fsub_channels","fsub_settings","fsub_env_state","delete_settings","pending_deletes","verification_settings","verified_users","filter_groups","search_preferences","selected_payment_plan","index_checkpoint","index_channels","vip_reminders","bot_preferences","banned_users","movie_requests","movie_popularity","ai_photo_usage","stream_settings")+vip_features.BACKUP_TABLES+movie_posts.BACKUP_TABLES+extras.BACKUP_TABLES+operations.BACKUP_TABLES+member_plus.BACKUP_TABLES
     with psycopg.connect(os.environ["DATABASE_URL"],sslmode="require") as db:
         with db.cursor() as cur:
             cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
@@ -2748,6 +2782,10 @@ async def maintenance_worker(app):
                     continue
         except Exception:
             logging.warning("VIP reminder worker failed")
+        try:
+            await member_plus.worker_once(app.bot,db_query,now)
+        except Exception:
+            logging.warning("Member request / episode alert worker failed")
         try:
             await vip_features.alert_worker_once(app.bot,db_query,now)
         except Exception:
@@ -3055,6 +3093,7 @@ def run_bot():
     app.add_handler(MessageHandler(filters.ChatType.PRIVATE | filters.ChatType.GROUPS,access_guard),group=-1)
     app.add_handler(CallbackQueryHandler(access_guard),group=-1)
     app.add_handler(CommandHandler("request",request_movie))
+    app.add_handler(CommandHandler(["myrequests","episodes","favourite","myreports","filereports","requestdone","setcast"],member_plus_command))
     app.add_handler(CommandHandler("support",support_begin))
     app.add_handler(CommandHandler("supportcancel",support_cancel))
     app.add_handler(CommandHandler("utr",submit_utr))

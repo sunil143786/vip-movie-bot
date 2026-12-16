@@ -18,7 +18,7 @@ MEMBER_SECTIONS = (
         ("movies", "[TITLE]", "Browse or search catalogue files"),
         ("smartsearch", "", "Smart search and spelling suggestions"),
         ("details", "[TITLE]", "Movie information and trailer search"),
-        ("request", "TITLE", "Request a title"),
+        ("request", "TITLE", "Request a title and get a matching-file alert"),
         ("myid", "", "Show your Telegram user ID"),
     )),
     ("💎 Access & VIP", (
@@ -42,7 +42,11 @@ MEMBER_SECTIONS = (
         ("aiphotocancel", "", "Exit AI photo mode"),
     )),
     ("📚 Personal tools & help", (
-        ("watchlist", "", "Manage saved movies"),
+        ("watchlist", "", "Manage saved movies / favourites"),
+        ("favourite", "", "Save favourite actors and look up tagged catalogue files"),
+        ("myrequests", "", "View and cancel requests; check matching uploads"),
+        ("episodes", "", "Follow series and manage new episode alerts"),
+        ("myreports", "", "View your file reports"),
         ("history", "", "Manage private delivery history"),
         ("alerts", "", "Manage new movie and series alerts"),
         ("coming", "", "See owner-announced upcoming titles"),
@@ -73,7 +77,10 @@ ADMIN_SECTIONS = (
         ("setwelcome", "TEXT", "Set the welcome message"),
         ("broadcast", "TEXT", "Send a message to registered users"),
         ("custombroadcast", "[LABEL | HTTPS_URL]", "Reply to your own text, photo or video to draft an opt-in broadcast"),
-        ("requests", "", "View submitted title requests"),
+        ("requests", "", "View pending title requests"),
+        ("requestdone", "REQUEST_ID FILE_ID", "Match a request to a catalogue file and queue notification"),
+        ("filereports", "", "Review and close member file reports"),
+        ("setcast", "FILE_ID ACTOR, ACTOR", "Set favourite-actor search cast tags for a file"),
         ("clone", "", "Independent clone bot setup guide"),
         ("backup", "", "Send a private database backup"),
         ("logs", "", "Read recent sanitized bot error logs"),
@@ -221,7 +228,10 @@ def features_text():
         "• Recommended files from saves and popularity, anonymous Referral Leaderboard\n"
         "• Feedback / Rate Bot (1–5 stars), private Support Tickets & opt-in Announcements\n"
         "• English / Hindi / Tamil / Telugu welcome and menu language\n"
-        "• Movie Requests, Live Bot Status & private Support\n\n"
+        "• Movie Requests with private match notifications, My Requests, and cancellation\n"
+        "• Follow Series / New Episode Alerts, Favourite Actors and saved movies\n"
+        "• Report File (wrong file, audio, quality, playback), private admin review\n"
+        "• Live Bot Status & private Support\n\n"
         "🛡️ ADMIN & BOT MANAGEMENT\n"
         "• Anti-spam cooldown and ban / unban\n"
         "• Admin panel, VIP dashboard, user and file statistics\n"

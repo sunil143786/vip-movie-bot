@@ -472,3 +472,30 @@ Open /commands (or /allcommands) for scoped member/admin command examples. Inval
 - /setstars displays the independent new-purchase Telegram Stars prices. Example: /setstars 21 41 81 149 349 599. /setstars month 41 also works. These are Stars, not rupees.
 - Existing four durations and stored INR prices are retained; new 60-day and 180-day defaults are ₹59/₹149 for historical receipts and 60/150 Stars for new checkout. The admin can edit them. Prices persist in PostgreSQL; startup fills only missing values. Already issued invoices, previously submitted receipts and active expiry dates are not rewritten. New personal/gift invoices and coupon generation use the current Stars prices; existing coupon values are preserved.
 - Use actual historic receipts only and review their received amount before manual approval. No new variables or QR purchase mechanism.
+
+### Member request alerts, episodes, reports and favourites
+
+- **My Requests**: use Request or /request Example Film 2026, then use
+  /myrequests to view or cancel it. A new live upload with a contiguous title
+  match (at least five characters) queues a private possible-match notification.
+  A bounded background check also finds newly indexed and existing catalogue matches.
+  Short titles and ambiguous matches can be matched by the
+  owner using /requestdone REQUEST_ID FILE_ID (example: /requestdone 12 42).
+- **Episode Alerts**: tap Follow Series on a delivered named episode such as
+  Example.Series.S01E02.mkv, or open /episodes and add an exact series name.
+  The bot alerts for newly uploaded numbered episodes, once per follow/season/episode;
+  bulk historical indexing and unrecognized/multi-episode names do not alert.
+  Unfollow any series to cancel its future alerts.
+- **Report File**: on a delivered file, choose the problem (wrong title, audio,
+  quality, playback, other). Reports are persistent and sent privately to the
+  owner when possible. Members can view /myreports; owner can review and close
+  from /filereports or the admin panel. Maximum five reports a day, one per file.
+- **Favourite Actors**: /favourite saves actor names and searches exact-name
+  matches in media descriptions or admin cast tags; the Existing Watchlist remains
+  a separate saved-movie list. Owner can add/replace tags with /setcast 42
+  Example Actor, Another Actor (replace sample ID/names). Untagged files with
+  no actor metadata will not appear; description matches are not verified cast.
+- No new deployment variables. New buttons and commands are in Advanced Features;
+  the background worker checks for alerts approximately every five minutes while
+  running. Notifications use ordinary file-access checks, not VIP bypasses.
+  Private auto-delete still applies to notification messages; status lists persist.
