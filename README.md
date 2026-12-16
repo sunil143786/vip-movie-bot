@@ -200,10 +200,14 @@ Force Subscribe variables below simplify setup.
   preview is resized as needed). Membership and force-subscribe access are
   checked at request and delivery; free verified users do not get the feature.
   Browser streaming may be off or file protection on; no public preview link
-  is exposed. One preview at a time, per-user cooldown, 60-second operation
+  is exposed. One preview at a time, per-user cooldown, 100-second operation
   timeout, and a 64 MiB MTProto read budget avoid downloading an entire large
-  video. Preview processing runs in the background; unavailable or unseekable
-  files may not produce a frame. Existing auto-delete settings apply.
+  video. Preview processing runs in the background and initializes the Telegram media
+  connection before decoding, uses a fresh matching delivery reference where
+  possible, and reports a safe failure reason. If actual decoding fails, an
+  available Telegram thumbnail may be sent with an explicit thumbnail-only label;
+  it is not represented as an actual quality frame. Unavailable or unseekable
+  files may still not produce a frame. Existing auto-delete settings apply.
 - /backup — send admin a private compressed database snapshot; keep it secure.
 - Existing force-subscribe, membership, broadcast, UTR approval/rejection, delete,
   request, maintenance and ban commands remain.

@@ -726,9 +726,12 @@ async def buttons(u,c):
             server=bool(c.bot_data.get("stream_server")) and media_stream.configured()
             preview=c.bot_data.get("preview_service")
             detail="Ready" if server else ("Check "+missing if missing else "Server not active; redeploy and check logs")
+            if "HTTPS WEBHOOK_URL" in missing:
+                detail+=" — use the public https://your-service.koyeb.app domain"
             await q.message.reply_text(
                 f"🎬 MEDIA STATUS\nStreaming: {'ON' if enabled else 'OFF'}\nBrowser server: {detail}\n"
-                f"Quality Preview: {'Ready' if preview and preview.available else 'Check API_ID, API_HASH and FFmpeg'}\n"
+                f"Quality Preview: {'Configured (not yet a live decoding test)' if preview and preview.available else 'Check API_ID, API_HASH and FFmpeg'}\n"
+                f"Last preview: {c.bot_data.get('last_preview_status','No result since restart')}\n"
                 f"File protection: {'ON — browser blocked' if protected else 'OFF'}\n"
                 "Video buttons appear automatically. Request a new file after deployment.")
             return
@@ -903,6 +906,9 @@ def unavailable_media_message(uid,feature,require_web=True):
     text=f"{feature} is not available right now. You can still play or download the original video directly in Telegram."
     if uid==ADMIN and missing:
         text+="\nCheck existing Koyeb variables: "+missing+"."
+        if require_web and "HTTPS WEBHOOK_URL" in missing:
+            text+="\nWEBHOOK_URL must be the public HTTPS service domain, e.g. https://your-service.koyeb.app (not a Dashboard URL)."
+
     elif uid==ADMIN:
         text+="\nThe media service is unavailable. Check the latest deployment and bot logs."
     return text
@@ -921,14 +927,22 @@ async def save_delivered_size(movie_id,fid,media):
         return None
 
 
+def matching_delivery(u,row):
+    _,fid,kind,_=row[:4]
+    media=getattr(u.effective_message,kind,None) if kind in ("video","document") else None
+    unique=row[4] if len(row)>4 else None
+    # Callback data may be forged. Only reuse metadata from the same file.
+    if media and (getattr(media,"file_id",None)==fid or (unique and getattr(media,"file_unique_id",None)==unique)):
+        return media
+    return None
+
+
 async def recover_callback_size(u,movie_id,row):
     name,fid,kind,size=row[:4]
     if media_stream.eligible(name,kind,size):
         return size
-    media=getattr(u.effective_message,kind,None) if kind in ("video","document") else None
-    unique=row[4] if len(row)>4 else None
-    # Callback data may be forged; never save metadata from a different file.
-    if media and (getattr(media,"file_id",None)==fid or (unique and getattr(media,"file_unique_id",None)==unique)):
+    media=matching_delivery(u,row)
+    if media:
         return await save_delivered_size(movie_id,fid,media)
     return None
 
@@ -1004,27 +1018,71 @@ async def quality_request(u,c,movie_id):
         await m.reply_text("File size could not be recovered. Request the file again for Quality Preview.")
         return
     media=tuple(rows[0][:3])+(size,)
+    delivered=matching_delivery(u,rows[0])
     blocked=service.reserve(uid)
     if blocked:
         await m.reply_text(blocked)
         return
     try:
         await m.reply_text("📸 Preparing an actual frame from the video. Please wait…")
-        c.application.create_task(quality_worker(u,c,movie_id,media,service),update=u)
+        c.application.create_task(quality_worker(u,c,movie_id,media,service,delivered),update=u)
     except BaseException:
         service.release()
         raise
 
 
-async def quality_worker(u,c,movie_id,media,service):
+async def telegram_thumbnail(c,delivered):
+    """A clearly-labelled thumbnail fallback, never a fake decoded frame."""
+    if delivered is None:
+        return None
+    thumb=getattr(delivered,"thumbnail",None)
+    if thumb is None or not getattr(thumb,"file_id",None):
+        return None
+    size=getattr(thumb,"file_size",None)
+    if isinstance(size,int) and size>1024*1024:
+        return None
+    try:
+        file=await asyncio.wait_for(c.bot.get_file(thumb.file_id),timeout=8)
+        size=getattr(file,"file_size",None)
+        if isinstance(size,int) and size>1024*1024:
+            return None
+        image=bytes(await asyncio.wait_for(file.download_as_bytearray(),timeout=10))
+        if not (0<len(image)<=1024*1024 and image.startswith(b"\xff\xd8") and image.endswith(b"\xff\xd9")):
+            return None
+        return image
+    except Exception:
+        return None
+
+
+async def quality_worker(u,c,movie_id,media,service,delivered=None):
     import io
+    from quality_preview import failure_code,PREVIEW_REASONS
+    uid=u.effective_user.id
+    m=u.effective_message
     try:
         name,fid,kind,size=media
-        frame=await service.generate(name,fid,kind,size)
-        uid=u.effective_user.id
-        m=u.effective_message
-        # Do not send a result if membership expired, access was revoked, or
-        # the catalogue entry changed while FFmpeg was working.
+        frame=None
+        thumbnail=None
+        error=None
+        fresh_id=getattr(delivered,"file_id",None)
+        unique_id=getattr(delivered,"file_unique_id",None)
+        mid=getattr(m,"message_id",None)
+        # Only read the bot's already-delivered matching message in its private chat.
+        delivery=(uid,mid,unique_id) if unique_id and isinstance(mid,int) and mid>0 else None
+        try:
+            frame=await service.generate(name,fid,kind,size,fresh_id=fresh_id,delivery=delivery)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            error=failure_code(exc)
+            getattr(c,"bot_data",{})["last_preview_status"]=PREVIEW_REASONS[error]
+            logging.warning("Quality preview failed: %s",error)
+            thumbnail=await telegram_thumbnail(c,delivered)
+            if thumbnail is None:
+                message="Could not prepare an actual video frame. "+PREVIEW_REASONS[error]+" Open the original file in Telegram or retry."
+                await m.reply_text(message)
+                return
+        # Recheck access *after* any media read, including a thumbnail fallback.
         gate=await db_query(
             "SELECT EXISTS(SELECT 1 FROM members WHERE id=%s AND expiry>%s),"
             "EXISTS(SELECT 1 FROM banned_users WHERE uid=%s),maintenance FROM bot_preferences WHERE id=1",
@@ -1036,12 +1094,21 @@ async def quality_worker(u,c,movie_id,media,service):
             return
         if not await subscription_ok(u,c,movie_id):
             return
-        minutes,seconds=divmod(int(frame.timestamp),60)
-        hours,minutes=divmod(minutes,60)
-        caption=f"📸 QUALITY PREVIEW • PREMIUM\n\n{(name or 'Video')[:600]}\nSource: {frame.width} × {frame.height} • {frame.codec.upper()}\nFrame: {hours:02d}:{minutes:02d}:{seconds:02d}\nActual video frame (preview image resized if needed)."
-        photo=io.BytesIO(frame.image)
-        photo.name="quality-preview.jpg"
-        sent=await m.reply_photo(photo=photo,caption=caption,protect_content=True)
+        if frame:
+            minutes,seconds=divmod(int(frame.timestamp),60)
+            hours,minutes=divmod(minutes,60)
+            caption=f"📸 QUALITY PREVIEW • PREMIUM\n\n{(name or 'Video')[:600]}\nSource: {frame.width} × {frame.height} • {frame.codec.upper()}\nFrame: {hours:02d}:{minutes:02d}:{seconds:02d}\nActual video frame (preview image resized if needed)."
+            photo=io.BytesIO(frame.image)
+            photo.name="quality-preview.jpg"
+        else:
+            caption=f"🖼 Telegram thumbnail • Premium\n\n{(name or 'Video')[:600]}\nActual frame unavailable: {PREVIEW_REASONS[error]}\nThis is the file's Telegram thumbnail, not proof of video quality."
+            width,height=getattr(delivered,"width",None),getattr(delivered,"height",None)
+            if isinstance(width,int) and isinstance(height,int) and width>0 and height>0:
+                caption+=f"\nReported video dimensions: {width} × {height}"
+            photo=io.BytesIO(thumbnail)
+            photo.name="telegram-thumbnail.jpg"
+        sent=await m.reply_photo(photo=photo,caption=caption[:1000],protect_content=True)
+        getattr(c,"bot_data",{})["last_preview_status"]="Actual frame sent" if frame else "Thumbnail sent; actual frame unavailable: "+PREVIEW_REASONS[error]
         settings=await db_query("SELECT enabled,minutes FROM delete_settings WHERE id=1")
         if settings and settings[0][0]:
             await db_query("INSERT INTO pending_deletes VALUES (%s,%s,%s) ON CONFLICT DO NOTHING",
@@ -1049,9 +1116,9 @@ async def quality_worker(u,c,movie_id,media,service):
     except asyncio.CancelledError:
         raise
     except Exception:
-        logging.warning("Quality preview generation or delivery failed")
+        logging.warning("Quality preview delivery failed")
         try:
-            await u.effective_message.reply_text("Could not prepare a video frame right now. Try again later or open the file in Telegram.")
+            await m.reply_text("Could not send the preview photo. Try again later or open the file in Telegram.")
         except Exception:
             pass
     finally:
@@ -1898,7 +1965,7 @@ async def admin(u,c):
             missing=media_stream.configuration_issue()
             detail="YES" if server else ("NO — check "+missing if missing else "NO — check deployment logs")
             preview=c.bot_data.get("preview_service")
-            await m.reply_text(f"Browser streaming: {'ON' if enabled else 'OFF'}\nServer configured: {detail}\nQuality Preview: {'READY' if preview and preview.available else 'UNAVAILABLE — check API_ID, API_HASH and FFmpeg'}\nFile protection: {'ON (browser links blocked)' if protected else 'OFF'}\nConcurrent transfers: {media_stream.MAX_STREAMS}\nVideo actions appear automatically; streaming turns ON after deployment.")
+            await m.reply_text(f"Browser streaming: {'ON' if enabled else 'OFF'}\nServer configured: {detail}\nQuality Preview: {'CONFIGURED (not a live decoding test)' if preview and preview.available else 'UNAVAILABLE — check API_ID, API_HASH and FFmpeg'}\nLast preview: {c.bot_data.get('last_preview_status','No result since restart')}\nFile protection: {'ON (browser links blocked)' if protected else 'OFF'}\nConcurrent transfers: {media_stream.MAX_STREAMS}\nVideo actions appear automatically; streaming turns ON after deployment.")
             return
         if cmd in ("/pmsearchon","/pmsearchoff","/protecton","/protectoff"):
             if m.chat.type!="private":

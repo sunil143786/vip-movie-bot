@@ -17,13 +17,36 @@ from aiohttp import web
 from media_stream import CHUNK, byte_range, media_headers, range_chunks, eligible
 
 MAX_FETCH_BYTES=64*1024*1024
-MAX_REQUEST_SECONDS=60
+MAX_REQUEST_SECONDS=100
 COOLDOWN=30
 FORMATS={".mp4":"mov",".m4v":"mov",".mov":"mov",".mkv":"matroska",".webm":"matroska"}
 
 
 class PreviewError(Exception):
-    pass
+    """Only predefined diagnostic codes are passed to the user."""
+    def __init__(self,message="Preview failed",code="decode_failed"):
+        super().__init__(message)
+        self.code=code
+
+
+PREVIEW_REASONS={
+    "mtproto_connect":"Telegram media connection failed. Check API_ID/API_HASH and hosting connectivity.",
+    "file_read":"Telegram did not return media data. The file reference may be stale or unavailable.",
+    "media_timeout":"Reading/decoding the video timed out.",
+    "busy":"Media transfer slots are busy. Try again shortly.",
+    "decode_failed":"FFmpeg could not decode a frame from this video.",
+    "unsupported":"This video container is not supported.",
+    "metadata":"The video metadata could not be read.",
+    "budget":"Preview reached the bounded media-read limit.",
+}
+
+
+def failure_code(exc):
+    if isinstance(exc,asyncio.TimeoutError):
+        return "media_timeout"
+    if isinstance(exc,PreviewError) and exc.code in PREVIEW_REASONS:
+        return exc.code
+    return "decode_failed"
 
 
 @dataclass(frozen=True)
@@ -35,14 +58,19 @@ class Preview:
     timestamp: float
 
 
-def input_options(name,kind):
-    suffix=os.path.splitext(name or "")[1].lower()
+def input_options(name,kind,prefix=b""):
+    suffix=os.path.splitext((name or "").strip())[1].lower()
     demuxer=FORMATS.get(suffix,"mov" if kind=="video" else None)
+    # Real file signatures are more reliable than a possibly inaccurate label.
+    if prefix.startswith(b"\x1a\x45\xdf\xa3"):
+        demuxer="matroska"
+    elif len(prefix)>=8 and prefix[4:8] in (b"ftyp",b"moov",b"mdat",b"wide",b"free"):
+        demuxer="mov"
     if not demuxer:
-        raise PreviewError("Unsupported file")
+        raise PreviewError("Unsupported file","unsupported")
     # Force a local video container demuxer instead of interpreting arbitrary
     # playlists/manifests, and disallow external data references in MOV/MP4.
-    args=["-f",demuxer,"-protocol_whitelist","http,tcp","-rw_timeout","8000000",
+    args=["-f",demuxer,"-protocol_whitelist","http,tcp","-rw_timeout","20000000",
           "-probesize","5000000","-analyzeduration","5000000"]
     if demuxer=="mov":
         args+=["-enable_drefs","0"]
@@ -65,10 +93,10 @@ async def run_media_tool(args,timeout):
             await proc.communicate()
 
 
-async def extract_frame(url,name,kind):
-    options=input_options(name,kind)
+async def extract_frame(url,name,kind,prefix=b""):
+    options=input_options(name,kind,prefix)
     probe=await run_media_tool(["ffprobe","-v","error",*options,"-select_streams","V:0",
-        "-show_entries","stream=width,height,codec_name:format=duration","-of","json",url],15)
+        "-show_entries","stream=width,height,codec_name:format=duration","-of","json",url],25)
     try:
         metadata=json.loads(probe)
         video=metadata["streams"][0]
@@ -83,10 +111,11 @@ async def extract_frame(url,name,kind):
         if not math.isfinite(duration) or duration<=0:
             duration=0
     except (KeyError,IndexError,TypeError,ValueError) as exc:
-        raise PreviewError("Video metadata unavailable") from exc
+        raise PreviewError("Video metadata unavailable","metadata") from exc
     # Prefer a frame from within the film (not a cover or title). A near-start
     # frame is a genuine fallback for containers that cannot seek accurately.
-    target=min(duration*0.18,max(0,duration-0.2)) if duration else 5
+    # Early frames avoid expensive seeks hundreds of MB into long media.
+    target=min(10,duration*0.18,max(0,duration-0.2)) if duration else 5
     fallback=min(1,max(0,duration/2)) if duration else 0
     timestamps=list(dict.fromkeys([round(target,2),round(fallback,2)]))
     for stamp in timestamps:
@@ -95,7 +124,7 @@ async def extract_frame(url,name,kind):
                 "-max_alloc","134217728","-threads","1","-filter_threads","1",
                 "-ss",str(stamp),*options,"-i",url,"-map","0:V:0","-an","-sn","-dn",
                 "-frames:v","1","-vf","scale='min(1280,iw)':'min(960,ih)':force_original_aspect_ratio=decrease,setsar=1",
-                "-c:v","mjpeg","-q:v","2","-threads","1","-f","image2pipe","pipe:1"],20)
+                "-c:v","mjpeg","-q:v","2","-threads","1","-f","image2pipe","pipe:1"],25)
             if not (jpeg.startswith(b"\xff\xd8") and jpeg.endswith(b"\xff\xd9") and len(jpeg)<=5*1024*1024):
                 raise PreviewError("Invalid frame")
             return Preview(jpeg,width,height,codec,stamp)
@@ -132,20 +161,68 @@ class PreviewService:
     def release(self):
         self.busy=False
 
-    async def generate(self,name,fid,kind,size):
+    async def generate(self,name,fid,kind,size,fresh_id=None,delivery=None):
         if not eligible(name,kind,size) or not fid:
-            raise PreviewError("Unsupported media")
+            raise PreviewError("Unsupported media","unsupported")
         async with asyncio.timeout(MAX_REQUEST_SECONDS):
-            return await self._generate(name,fid,kind,size)
+            return await self._generate(name,fid,kind,size,fresh_id,delivery)
 
-    async def _generate(self,name,fid,kind,size):
-        # One ephemeral local-only endpoint per preview. It is neither a public
-        # route nor a browser grant. Budget counts actual MTProto chunk reads.
-        path="/"+secrets.token_urlsafe(24)
+    async def _first_chunk(self,client,fid,size):
+        if self.stream.slots.locked():
+            raise PreviewError("Transfer slots busy","busy")
+        async with self.stream.slots:
+            chunks=range_chunks(client,fid,size,0,min(size,CHUNK)-1)
+            try:
+                return await asyncio.wait_for(anext(chunks),timeout=20)
+            finally:
+                await chunks.aclose()
+
+    async def _generate(self,name,fid,kind,size,fresh_id=None,delivery=None):
+        # Authenticate before FFprobe's HTTP reader starts, so a slow first
+        # Telegram login doesn't consume the decoder's short network timeout.
+        try:
+            client=await asyncio.wait_for(self.stream.get_client(),timeout=35)
+        except (Exception,asyncio.TimeoutError) as exc:
+            raise PreviewError("MTProto startup failed","mtproto_connect") from exc
         remaining=MAX_FETCH_BYTES
+        chosen=None
+        prefix=None
+        # Read the freshest verified delivery id first; fall back to catalogue id.
+        for candidate in dict.fromkeys(x for x in (fresh_id,fid) if x):
+            remaining-=CHUNK
+            try:
+                prefix=await self._first_chunk(client,candidate,size)
+                chosen=candidate
+                break
+            except PreviewError as exc:
+                if exc.code=="busy":
+                    raise
+            except Exception:
+                pass
+        if chosen is None and delivery:
+            # Obtain a fresh MTProto reference from the bot's own delivered
+            # message; only use it if its identity matches the expected file.
+            chat_id,message_id,unique_id=delivery
+            if unique_id and hasattr(client,"get_messages"):
+                try:
+                    msg=await asyncio.wait_for(client.get_messages(chat_id,message_id),timeout=12)
+                    media=getattr(msg,kind,None)
+                    if media and getattr(media,"file_unique_id",None)==unique_id and getattr(media,"file_size",None)==size:
+                        chosen_id=media.file_id
+                        remaining-=CHUNK
+                        prefix=await self._first_chunk(client,chosen_id,size)
+                        chosen=chosen_id
+                except Exception:
+                    pass
+        if chosen is None or not prefix:
+            raise PreviewError("Telegram media read failed","file_read")
+        # Only loopback sees the temporary reader, and the prefetched chunk
+        # answers metadata reads immediately without repeating network I/O.
+        path="/"+secrets.token_urlsafe(24)
+        last_error=None
 
         async def read(request):
-            nonlocal remaining
+            nonlocal remaining,last_error
             try:
                 start,end,partial=byte_range(request.headers.get("Range"),size)
             except ValueError:
@@ -156,28 +233,50 @@ class PreviewService:
                 await response.prepare(request)
                 await response.write_eof()
                 return response
-            if self.stream.slots.locked() or remaining<CHUNK:
+            if self.stream.slots.locked():
+                last_error="busy"
                 raise web.HTTPServiceUnavailable()
             async with self.stream.slots:
                 chunks=None
                 try:
-                    client=await self.stream.get_client()
-                    chunks=range_chunks(client,fid,size,start,end)
                     await response.prepare(request)
-                    while remaining>=CHUNK:
-                        # Reserve a whole MTProto chunk before fetching it.
-                        remaining-=CHUNK
-                        try:
-                            piece=await asyncio.wait_for(anext(chunks),timeout=10)
-                        except StopAsyncIteration:
+                    if start<len(prefix):
+                        stop=min(end+1,len(prefix))
+                        await asyncio.wait_for(response.write(prefix[start:stop]),timeout=20)
+                        start=stop
+                        if start>end:
                             await response.write_eof()
                             return response
-                        await asyncio.wait_for(response.write(piece),timeout=10)
-                    if request.transport is not None:
+                    chunks=range_chunks(client,chosen,size,start,end)
+                    sent=start
+                    while sent<=end:
+                        if remaining<CHUNK:
+                            last_error="budget"
+                            break
+                        remaining-=CHUNK
+                        try:
+                            piece=await asyncio.wait_for(anext(chunks),timeout=20)
+                        except StopAsyncIteration:
+                            last_error="file_read"
+                            break
+                        await asyncio.wait_for(response.write(piece),timeout=20)
+                        sent+=len(piece)
+                    if sent>end:
+                        await response.write_eof()
+                    elif request.transport is not None:
                         request.transport.close()
                 except asyncio.CancelledError:
                     raise
+                except (ConnectionError,BrokenPipeError):
+                    # FFmpeg may intentionally close a range while seeking.
+                    if request.transport is not None:
+                        request.transport.close()
+                except asyncio.TimeoutError:
+                    last_error="media_timeout"
+                    if request.transport is not None:
+                        request.transport.close()
                 except Exception:
+                    last_error="file_read"
                     if response.prepared:
                         if request.transport is not None:
                             request.transport.close()
@@ -196,6 +295,11 @@ class PreviewService:
             site=web.TCPSite(runner,"127.0.0.1",0)
             await site.start()
             address=runner.addresses[0]
-            return await extract_frame(f"http://127.0.0.1:{address[1]}{path}",name,kind)
+            try:
+                return await extract_frame(f"http://127.0.0.1:{address[1]}{path}",name,kind,prefix)
+            except (PreviewError,asyncio.TimeoutError) as exc:
+                if last_error:
+                    raise PreviewError("Preview read interrupted",last_error) from exc
+                raise
         finally:
             await runner.cleanup()

@@ -161,7 +161,7 @@ class StreamService:
             if self.mt is not None:
                 return self.mt
             from pyrogram import Client
-            client=Client("vj-browser-stream",api_id=int(os.environ["API_ID"]),api_hash=os.environ["API_HASH"],
+            client=Client("vj-browser-stream",api_id=int(os.environ["API_ID"]),api_hash=os.environ["API_HASH"].strip(),
                           bot_token=os.environ["BOT_TOKEN"],in_memory=True,no_updates=True)
             try:
                 await asyncio.wait_for(client.start(),timeout=30)
