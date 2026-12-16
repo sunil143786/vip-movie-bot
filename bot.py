@@ -917,7 +917,7 @@ async def index_confirm(m,c,chat,first,last):
                                  "first":first,"last":last,"nonce":nonce,"at":time.time(),"transport":transport}
     old=sql("SELECT channel,next_id,last_id FROM index_checkpoint WHERE id=1 AND next_id<=last_id")
     warning="\nThis will replace the unfinished checkpoint, not any saved files." if old else ""
-    mode="MTProto • fast scan" if transport=="mtproto" else "Bot API • no API_ID/API_HASH required. Temporary silent forwards appear in your private admin chat and are deleted after reading. Slower than MTProto."
+    mode="MTProto • fast scan (100 messages per batch)" if transport=="mtproto" else "Bot API • no API_ID/API_HASH required. Temporary silent forwards appear in your private admin chat and are deleted after reading. Slower than MTProto."
     await m.reply_text(
         f"Index this channel?\n\nChannel: {chat.title or chat.id}\nLast message ID: {last}\n"
         f"Skip: {first-1}\nMessages to check: {last-first+1}{warning}\nMode: {mode}\n\nConfirm you have permission to distribute these files.",
@@ -1082,6 +1082,9 @@ async def resume_index(c,m,job=None):
         # Explicit YES for changed transport; saved rows stay in place.
         await index_confirm(m,c,chat,first,last)
         return
+    if transport=="botapi" and index_credentials_ready():
+        transport="mtproto"
+        await m.reply_text("⚡ API_ID and API_HASH detected. Resuming in fast MTProto mode from the saved checkpoint.")
     await launch_index(c,channel,first,last,transport=transport)
 
 
@@ -1528,6 +1531,8 @@ async def startup(app):
             await authorized_index_channel(ctx,int(channel))
             if transport=="mtproto" and not index_credentials_ready():
                 raise ValueError("MTProto credentials unavailable")
+            if transport=="botapi" and index_credentials_ready():
+                transport="mtproto"
             await launch_index(ctx,channel,first,last,transport=transport)
         except Exception:
             sql("UPDATE index_checkpoint SET resume_enabled=FALSE,paused=TRUE WHERE id=1")

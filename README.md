@@ -78,7 +78,12 @@ Never commit their values. The app uses the existing requirements.txt unchanged.
   number of message IDs to skip (0 starts at ID 1). Tap YES to begin or CLOSE to
   cancel. Both the owner and the bot must be admins of the channel; protected
   channels are not indexed. Index only media you have distribution rights to.
-  With API_ID/API_HASH set, MTProto is used. Without these optional credentials,
+  With API_ID/API_HASH set, fast MTProto reads up to 100 message IDs at once.
+  Each batch saves metadata and advances its checkpoint in one database transaction;
+  progress includes actual scan speed and estimated time. Telegram FloodWait limits
+  are respected. An existing Bot API checkpoint upgrades to MTProto on resume
+  when both credentials become available, without rescanning saved IDs.
+  Without these optional credentials,
   Bot API mode scans confirmed channel message IDs via silent temporary forwards
   to the bot owner's private chat and deletes the forward after reading it.
   This is slower, may briefly show temporary messages and respects Telegram rate

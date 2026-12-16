@@ -1,4 +1,5 @@
 import os
+import threading
 import sys
 import types
 import unittest
@@ -119,8 +120,8 @@ class TestHistoryWorker(unittest.IsolatedAsyncioTestCase):
         queries=[]
         def query(q,args=()):
             queries.append((q,args))
-            if q.startswith("INSERT INTO catalogue"):
-                return [(1,)] # Second file is a duplicate.
+            if q.startswith("WITH checkpoint"):
+                return [(1,1)] # Checkpoint advanced; second file is a duplicate.
             if q.startswith("SELECT paused"):
                 return [(False,)]
             return []
@@ -135,7 +136,11 @@ class TestHistoryWorker(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Deleted / missing messages skipped: 2",final)
         self.assertIn("Non-media messages skipped: 1",final)
         self.assertIn("Unsupported media skipped: 1",final)
-        self.assertTrue(any(q.startswith("UPDATE index_checkpoint SET next_id") and args==(7,job) for q,args in queries))
+        writes=[(q,args) for q,args in queries if q.startswith("WITH checkpoint")]
+        self.assertEqual(len(writes),1)
+        self.assertEqual(writes[0][1][:2],(7,job))
+        self.assertIn("ON CONFLICT(unique_file_id) DO NOTHING",writes[0][0])
+        self.assertFalse(any(q.startswith("UPDATE index_checkpoint SET next_id") for q,_ in queries))
         self.assertFalse(c.bot_data["index_running"])
         self.assertFalse(any("DELETE FROM catalogue" in q for q,_ in queries))
 
@@ -150,4 +155,60 @@ class TestHistoryWorker(unittest.IsolatedAsyncioTestCase):
         with patch.dict(sys.modules,{"pyrogram":pyrogram,"pyrogram.errors":errors}),patch.dict(os.environ,{"API_ID":"123","API_HASH":"test-placeholder","BOT_TOKEN":"test-placeholder"}):
             await history_worker(c,1,6,lambda q,args=():[(False,)] if q.startswith("SELECT paused") else [],"-1001234567890","","free",bot.ADMIN,AsyncMock(),job,progress)
         self.assertIn("INDEXING CANCELLED",progress.edit_text.await_args.args[0])
+        self.assertFalse(c.bot_data["index_running"])
+
+
+class TestFastIndex(unittest.IsolatedAsyncioTestCase):
+    async def test_resume_upgrades_to_mtproto_without_restarting(self):
+        c=NS(bot_data={})
+        m=NS(chat=NS(type="private"),reply_text=AsyncMock())
+        with patch.dict(os.environ,{"API_ID":"123","API_HASH":"test-placeholder"}),patch.object(bot,"sql",return_value=[("-10012345",201,500,"old-job",True,"botapi")]),patch.object(bot,"authorized_index_channel",AsyncMock(return_value=NS(id=-10012345))),patch.object(bot,"launch_index",AsyncMock(return_value=True)) as launch:
+            await bot.resume_index(c,m)
+        launch.assert_awaited_once_with(c,"-10012345",201,500,transport="mtproto")
+        self.assertIn("fast MTProto mode",m.reply_text.await_args.args[0])
+
+    async def test_atomic_batches_include_empty_ranges_and_do_not_block_event_loop(self):
+        job="fast-test"
+        current_thread=threading.get_ident()
+        client=NS(start=AsyncMock(),stop=AsyncMock(),get_messages=AsyncMock(return_value=[]))
+        pyrogram=types.ModuleType("pyrogram")
+        pyrogram.Client=lambda *a,**kw:client
+        errors=types.ModuleType("pyrogram.errors")
+        errors.FloodWait=type("FloodWait",(Exception,),{})
+        progress=NS(edit_text=AsyncMock())
+        c=NS(bot_data={"index_job":job,"index_running":True,"index_stop":False},bot=NS())
+        writes=[]
+        def sql(q,args=()):
+            if q.startswith("WITH checkpoint"):
+                writes.append((args,threading.get_ident()))
+                return [(1,0)]
+            if q.startswith("SELECT paused"):
+                return [(False,)]
+            return []
+        with patch.dict(sys.modules,{"pyrogram":pyrogram,"pyrogram.errors":errors}),patch.dict(os.environ,{"API_ID":"123","API_HASH":"test-placeholder","BOT_TOKEN":"test-placeholder"}):
+            await history_worker(c,5,255,sql,"-10012345","","free",bot.ADMIN,AsyncMock(),job,progress,"mtproto")
+        self.assertEqual([call.args[1] for call in client.get_messages.await_args_list],[list(range(5,105)),list(range(105,205)),list(range(205,256))])
+        self.assertEqual([args[0] for args,_ in writes],[105,205,256])
+        self.assertTrue(all(t!=current_thread for _,t in writes))
+        self.assertTrue(all(args[1:]==(job,[],[],[],[],[],[],[]) for args,_ in writes))
+        self.assertIn("INDEXING COMPLETE",progress.edit_text.await_args.args[0])
+
+    async def test_failed_atomic_save_does_not_advance_cursor(self):
+        job="failed-save"
+        client=NS(start=AsyncMock(),stop=AsyncMock(),get_messages=AsyncMock(return_value=[]))
+        pyrogram=types.ModuleType("pyrogram")
+        pyrogram.Client=lambda *a,**kw:client
+        errors=types.ModuleType("pyrogram.errors")
+        errors.FloodWait=type("FloodWait",(Exception,),{})
+        progress=NS(edit_text=AsyncMock())
+        c=NS(bot_data={"index_job":job,"index_running":True,"index_stop":False},bot=NS())
+        def sql(q,args=()):
+            if q.startswith("WITH checkpoint"):raise OSError("database unavailable")
+            if q.startswith("SELECT paused"):return [(True,)]
+            return []
+        with patch.dict(sys.modules,{"pyrogram":pyrogram,"pyrogram.errors":errors}),patch.dict(os.environ,{"API_ID":"123","API_HASH":"test-placeholder","BOT_TOKEN":"test-placeholder"}):
+            await history_worker(c,1,200,sql,"-10012345","","free",bot.ADMIN,AsyncMock(),job,progress,"mtproto")
+        client.get_messages.assert_awaited_once()
+        self.assertIn("INDEXING PAUSED",progress.edit_text.await_args.args[0])
+        self.assertIn("Next message ID: 1",progress.edit_text.await_args.args[0])
         self.assertFalse(c.bot_data["index_running"])

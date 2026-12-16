@@ -12,6 +12,9 @@ import time
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 from index_wizard import classify_message
 
+MTPROTO_BATCH_SIZE = 100
+MTPROTO_BATCH_DELAY = 0.15
+
 
 async def history_worker(c, first, last, sql, channel, log_channel, access, admin_id, send_log, job, progress_message=None, transport=None):
     counts = dict(fetched=0, saved=0, duplicates=0, missing=0, nonmedia=0, unsupported=0, errors=0)
@@ -69,6 +72,11 @@ async def history_worker(c, first, last, sql, channel, log_channel, access, admi
             f"Next message ID: {cursor}\n"
             f"Time taken: {elapsed//3600}h {(elapsed%3600)//60}m {elapsed%60}s"
         )
+        checked=max(0,min(last-first+1,cursor-first))
+        rate=checked/max(now-started,0.001)
+        if checked and elapsed and not final:
+            remaining=int(max(0,last-cursor+1)/rate)
+            message += f"\nSpeed: {rate:.1f} messages/sec | ETA: {remaining//60}m {remaining%60}s"
         if failure:
             message += "\nIssue: "+failure
         if final and paused:
@@ -129,6 +137,28 @@ async def history_worker(c, first, last, sql, channel, log_channel, access, admi
             "ON CONFLICT(unique_file_id) DO NOTHING RETURNING id",columns)
         counts["saved"]+=len(results)
         counts["duplicates"]+=len(values)-len(results)
+
+    async def save_mtproto_batch(values,next_id):
+        # One DB connection and atomic transaction for both the inserts and checkpoint.
+        # An old/replaced job must not write data or advance a newer checkpoint.
+        columns=[[row[i] for row in values] for i in range(7)]
+        query=(
+            "WITH checkpoint AS (UPDATE index_checkpoint SET next_id=%s "
+            "WHERE id=1 AND job_key=%s RETURNING id), "
+            "inserted AS (INSERT INTO catalogue(name,description,file_id,kind,access,unique_file_id,file_size) "
+            "SELECT v.* FROM unnest(%s::text[],%s::text[],%s::text[],%s::text[],"
+            "%s::text[],%s::text[],%s::bigint[]) AS v "
+            "WHERE EXISTS (SELECT 1 FROM checkpoint) "
+            "ON CONFLICT(unique_file_id) DO NOTHING RETURNING id) "
+            "SELECT (SELECT count(*) FROM checkpoint),(SELECT count(*) FROM inserted)"
+        )
+        # Database latency should not block the Telegram event loop and pause controls.
+        result=await asyncio.to_thread(sql,query,(next_id,job,*columns))
+        if not result or result[0][0]!=1:
+            raise RuntimeError("Index checkpoint no longer active")
+        saved=result[0][1]
+        counts["saved"]+=saved
+        counts["duplicates"]+=len(values)-saved
 
     async def remove_temporary(message):
         mid=getattr(message,"message_id",0)
@@ -239,7 +269,7 @@ async def history_worker(c, first, last, sql, channel, log_channel, access, admi
             if should_stop():
                 stopped=True
                 break
-            end=min(cursor+99,last)
+            end=min(cursor+MTPROTO_BATCH_SIZE-1,last)
             requested=list(range(cursor,end+1))
             messages=None
             for attempt in range(4):
@@ -251,6 +281,8 @@ async def history_worker(c, first, last, sql, channel, log_channel, access, admi
                     break
                 except FloodWait as exc:
                     counts["errors"]+=1
+                    failure="Telegram rate limit; waiting before retry"
+                    await progress_update()
                     await wait_interruptibly(max(1,int(exc.value)+1))
                 except Exception as exc:
                     counts["errors"]+=1
@@ -272,13 +304,13 @@ async def history_worker(c, first, last, sql, channel, log_channel, access, admi
                 row=catalogue_row(by_id.get(mid))
                 if row:
                     values.append(row)
-            save_rows(values)
-            # Checkpoint advancement always follows successful inserts.
+            await save_mtproto_batch(values,end+1)
+            # Advance only after the transaction commits successfully.
             cursor=end+1
-            sql("UPDATE index_checkpoint SET next_id=%s WHERE id=1 AND job_key=%s",(cursor,job))
             failure=""
             await progress_update()
-            await wait_interruptibly(0.5)
+            if cursor<=last:
+                await wait_interruptibly(MTPROTO_BATCH_DELAY)
     except asyncio.CancelledError:
         cancelled_by_shutdown=True
         raise
