@@ -1,7 +1,8 @@
 """Single Biisal-style history index worker with durable PostgreSQL checkpoints.
 
 The controller confirms bot-owner/channel authorization before creating a job.
-It uses the existing bot-token MTProto session, never a personal session.
+Uses bot-token MTProto when configured, otherwise authorized Bot API forwards.
+Never uses a personal session or bypasses protected content.
 """
 import asyncio
 import logging
@@ -12,7 +13,7 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 from index_wizard import classify_message
 
 
-async def history_worker(c, first, last, sql, channel, log_channel, access, admin_id, send_log, job, progress_message=None):
+async def history_worker(c, first, last, sql, channel, log_channel, access, admin_id, send_log, job, progress_message=None, transport=None):
     counts = dict(fetched=0, saved=0, duplicates=0, missing=0, nonmedia=0, unsupported=0, errors=0)
     cursor = first
     started = time.monotonic()
@@ -25,6 +26,10 @@ async def history_worker(c, first, last, sql, channel, log_channel, access, admi
     log_progress = None
     mt = None
     connected = False
+    api_id=os.getenv("API_ID","").strip()
+    api_hash=os.getenv("API_HASH","").strip()
+    has_credentials=bool(api_id.isascii() and api_id.isdecimal() and int(api_id)>0 and api_hash)
+    transport=transport or ("mtproto" if has_credentials else "botapi")
 
     def should_stop():
         return c.bot_data.get("index_stop") or c.bot_data.get("index_job") != job
@@ -52,7 +57,7 @@ async def history_worker(c, first, last, sql, channel, log_channel, access, admi
         else:
             state = "INDEXING INTERRUPTED"
         message = (
-            f"📂 {state}\n\nChannel: {channel}\n"
+            f"📂 {state}\n\nChannel: {channel}\nMode: {'Bot API (no API keys)' if transport=='botapi' else 'MTProto'}\n"
             f"Messages checked: {min(last-first+1,max(0,cursor-first))}/{last-first+1}\n"
             f"Messages fetched: {counts['fetched']}\n"
             f"Files saved: {counts['saved']}\n"
@@ -95,19 +100,135 @@ async def history_worker(c, first, last, sql, channel, log_channel, access, admi
             except Exception:
                 logging.warning("Log channel index progress update failed")
 
+    def catalogue_row(msg):
+        status,media,kind=classify_message(msg)
+        if status=="missing":
+            counts["missing"]+=1
+            return None
+        counts["fetched"]+=1
+        if status!="supported":
+            counts[status]+=1
+            return None
+        caption=(getattr(msg,"caption",None) or "").strip()
+        name=getattr(media,"file_name",None) or (caption.splitlines()[0] if caption else "")
+        fid=getattr(media,"file_id",None)
+        unique=getattr(media,"file_unique_id",None)
+        if not name or not fid or not unique:
+            counts["unsupported"]+=1
+            return None
+        return (name,caption,fid,kind,access,unique,getattr(media,"file_size",None))
+
+    def save_rows(values):
+        if not values:
+            return
+        columns=[[row[i] for row in values] for i in range(7)]
+        results=sql(
+            "INSERT INTO catalogue(name,description,file_id,kind,access,unique_file_id,file_size) "
+            "SELECT * FROM unnest(%s::text[],%s::text[],%s::text[],%s::text[],"
+            "%s::text[],%s::text[],%s::bigint[]) "
+            "ON CONFLICT(unique_file_id) DO NOTHING RETURNING id",columns)
+        counts["saved"]+=len(results)
+        counts["duplicates"]+=len(values)-len(results)
+
+    async def remove_temporary(message):
+        mid=getattr(message,"message_id",0)
+        if not mid:
+            return
+        try:
+            await c.bot.delete_message(chat_id=admin_id,message_id=mid)
+        except Exception:
+            # Retry only our own temporary message in the private admin chat.
+            try:
+                sql("INSERT INTO pending_deletes VALUES (%s,%s,%s) ON CONFLICT DO NOTHING",(admin_id,mid,int(time.time())))
+            except Exception:
+                logging.warning("Temporary index forward could not be scheduled for cleanup")
+
+    async def scan_botapi():
+        nonlocal cursor, failure, stopped
+        from telegram.error import BadRequest,Forbidden,RetryAfter
+        # The Bot API cannot read chat history directly. For the authorized channel,
+        # forward one known message ID into the bot owner's PRIVATE chat, read the
+        # returned Message metadata, and delete only the temporary forward.
+        while cursor<=last:
+            if should_stop():
+                stopped=True
+                break
+            temporary=None
+            skipped=False
+            for attempt in range(4):
+                if should_stop():
+                    stopped=True
+                    break
+                try:
+                    temporary=await c.bot.forward_message(
+                        chat_id=admin_id,from_chat_id=int(channel),message_id=cursor,
+                        disable_notification=True)
+                    break
+                except RetryAfter as exc:
+                    counts["errors"]+=1
+                    delay=exc.retry_after
+                    seconds=delay.total_seconds() if hasattr(delay,"total_seconds") else float(delay)
+                    failure="Telegram rate limit; waiting before retry"
+                    await progress_update()
+                    await wait_interruptibly(max(1,seconds+1))
+                except Forbidden:
+                    counts["errors"]+=1
+                    failure="Bot API access denied; check channel and bot permissions"
+                    break
+                except BadRequest as exc:
+                    error=str(exc).casefold()
+                    if "message to forward not found" in error or "message_id_invalid" in error or "message not found" in error:
+                        counts["missing"]+=1
+                        skipped=True
+                    elif any(phrase in error for phrase in ("message can't be forwarded","message cannot be forwarded","message can not be forwarded","protected content","message is protected")):
+                        counts["unsupported"]+=1
+                        skipped=True
+                    else:
+                        counts["errors"]+=1
+                        failure="Bot API rejected the forward; check channel access"
+                    break
+                except Exception as exc:
+                    counts["errors"]+=1
+                    failure=type(exc).__name__
+                    await wait_interruptibly(min(15,2**attempt))
+            if temporary is None and not skipped:
+                if should_stop():
+                    stopped=True
+                else:
+                    failure=failure or "Forward retry limit"
+                break
+            if temporary is not None:
+                try:
+                    if getattr(temporary,"message_id",0)<=0:
+                        raise ValueError("Forward not ready")
+                    row=catalogue_row(temporary)
+                    if row:
+                        save_rows([row])
+                finally:
+                    await remove_temporary(temporary)
+            # Complete or definitive skip: checkpoint is advanced only after DB save.
+            cursor+=1
+            sql("UPDATE index_checkpoint SET next_id=%s WHERE id=1 AND job_key=%s",(cursor,job))
+            failure=""
+            await progress_update()
+            await wait_interruptibly(1.15)
+
     try:
-        from pyrogram import Client
-        from pyrogram.errors import FloodWait
-        api_id = os.getenv("API_ID","").strip()
-        api_hash = os.getenv("API_HASH","").strip()
-        if not api_id.isascii() or not api_id.isdecimal() or not api_hash:
-            raise ValueError("MTProto credentials unavailable")
         if not str(channel).startswith("-100") or not str(channel)[1:].isdigit():
             raise ValueError("Invalid channel ID")
         await progress_update()
         if should_stop():
             stopped=True
             return
+        if transport=="botapi":
+            await scan_botapi()
+            return
+        if transport!="mtproto" or not has_credentials:
+            failure="MTProto credentials unavailable; resume privately to confirm Bot API mode"
+            counts["errors"]+=1
+            return
+        from pyrogram import Client
+        from pyrogram.errors import FloodWait
         mt=Client("vj-bot-history",api_id=int(api_id),api_hash=api_hash,
                   bot_token=os.environ["BOT_TOKEN"],in_memory=True,no_updates=True)
         await mt.start()
@@ -148,32 +269,10 @@ async def history_worker(c, first, last, sql, channel, log_channel, access, admi
             by_id={getattr(msg,"id",None):msg for msg in messages if msg is not None}
             values=[]
             for mid in requested:
-                msg=by_id.get(mid)
-                status,media,kind=classify_message(msg)
-                if status=="missing":
-                    counts["missing"]+=1
-                    continue
-                counts["fetched"]+=1
-                if status!="supported":
-                    counts[status]+=1
-                    continue
-                caption=(getattr(msg,"caption",None) or "").strip()
-                name=getattr(media,"file_name",None) or (caption.splitlines()[0] if caption else "")
-                fid=getattr(media,"file_id",None)
-                unique=getattr(media,"file_unique_id",None)
-                if not name or not fid or not unique:
-                    counts["unsupported"]+=1
-                    continue
-                values.append((name,caption,fid,kind,access,unique,getattr(media,"file_size",None)))
-            if values:
-                columns=[[row[i] for row in values] for i in range(7)]
-                results=sql(
-                    "INSERT INTO catalogue(name,description,file_id,kind,access,unique_file_id,file_size) "
-                    "SELECT * FROM unnest(%s::text[],%s::text[],%s::text[],%s::text[],"
-                    "%s::text[],%s::text[],%s::bigint[]) "
-                    "ON CONFLICT(unique_file_id) DO NOTHING RETURNING id",columns)
-                counts["saved"]+=len(results)
-                counts["duplicates"]+=len(values)-len(results)
+                row=catalogue_row(by_id.get(mid))
+                if row:
+                    values.append(row)
+            save_rows(values)
             # Checkpoint advancement always follows successful inserts.
             cursor=end+1
             sql("UPDATE index_checkpoint SET next_id=%s WHERE id=1 AND job_key=%s",(cursor,job))

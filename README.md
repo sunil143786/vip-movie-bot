@@ -1,6 +1,6 @@
 # VJ Smart Filter Bot
 
-A PostgreSQL-compatible Telegram media catalogue with Biisal-inspired search and verification
+A PostgreSQL-compatible Telegram media catalogue with Biisal-inspired search and single-step verification
 features. This is a compatibility implementation, not an unmodified clone of
 [Biisal Filter Bot](https://github.com/biisal/biisal-filter-bot).
 Only index and distribute media you own or are authorized to distribute.
@@ -17,7 +17,7 @@ Existing variables are unchanged:
 
 - BOT_TOKEN, ADMIN_ID, DATABASE_URL
 - WEBHOOK_URL, WEBHOOK_SECRET, PORT (default 8000)
-- INDEX_CHANNEL_ID, API_ID, API_HASH, LOG_CHANNEL_ID
+- INDEX_CHANNEL_ID, LOG_CHANNEL_ID; API_ID and API_HASH are optional for faster MTProto history scans
 - SOFTURL_API, VERIFY_HOURS (used for initial setup; existing settings remain)
 - WELCOME_PHOTO_ID, BHARATPE_QR_FILE_ID, AUTO_BACKUP, INDEX_STORAGE_ID (legacy)
 
@@ -41,7 +41,7 @@ Never commit their values. The app uses the existing requirements.txt unchanged.
   verification success offers Get All Files and continues the remaining batch.
   Premium bypasses verification. No additional secrets are needed.
 - /verify — request a verification link, when required. The verification confirmation
-  offers the original requested file. Active Premium skips all verification stages.
+  offers the original requested file. Active Premium skips verification.
 - /plans — Premium durations and Telegram Stars checkout, plus a previous-payment receipt
   review button when the existing BharatPe and log-channel settings are configured.
 - Already paid via BharatPe? Use the previous-payment button, choose the previously
@@ -55,15 +55,15 @@ Never commit their values. The app uses the existing requirements.txt unchanged.
 ## Admin
 
 - /admin — settings and counters; Result mode switches between clickable file links and individual file buttons. /commands — advanced commands; /logs — recent errors
-- /verifyon and /verifyoff — keep existing global toggle
-- /verifystatus — show verification policy; /setverify HOURS — validity window
-- /verifystages 3 4 4 — up to three challenges, second and third after four
-  hours each, only when another file is requested. /verifystages 1 returns to one
-  challenge. All stages use your existing SoftURL API (no new keys needed).
-  During the first update, existing windows over eight hours receive three stages;
-  over four hours receive two; shorter windows receive one. Already verified users
-  retain their previous expiry. Unlike upstream's daily reset and separate providers,
-  this version retains the existing configurable timed window and single provider.
+- /verifyon and /verifyoff — keep existing ON/OFF toggle.
+- /verifystatus — show the single-step policy, existing validity window,
+  whether SOFTURL_API is configured, your Premium/verification status and last
+  link check (never secrets). /setverify HOURS changes the validity window.
+- Verification is fixed to one step. Existing unexpired verification grants stay
+  valid, so a user who already verified won't be prompted again until expiry.
+  Active Premium bypasses verification, but a non-premium admin follows the
+  same file access gate as other non-premium users. Admin-only /verifyresetme
+  clears only the admin's own verification for testing (not their membership).
 - /groupfilteron in an authorized group enables text auto-filter for that group.
   Make the bot an admin so it receives group messages; /groupfilteroff disables it.
   Files are delivered in private chat; Send All sends at most eight current-page files
@@ -75,6 +75,12 @@ Never commit their values. The app uses the existing requirements.txt unchanged.
   number of message IDs to skip (0 starts at ID 1). Tap YES to begin or CLOSE to
   cancel. Both the owner and the bot must be admins of the channel; protected
   channels are not indexed. Index only media you have distribution rights to.
+  With API_ID/API_HASH set, MTProto is used. Without these optional credentials,
+  Bot API mode scans confirmed channel message IDs via silent temporary forwards
+  to the bot owner's private chat and deletes the forward after reading it.
+  This is slower, may briefly show temporary messages and respects Telegram rate
+  limits. It never uses protected-channel workarounds. A failed deletion is scheduled
+  for retry. /index can also be sent as a reply to an already-forwarded channel post.
   The confirmation is replaced with live progress showing saved, duplicate,
   deleted/missing, non-media, unsupported, error and elapsed-time counts. Pause,
   Resume and Cancel controls work in private chat, with an optional log-channel mirror.

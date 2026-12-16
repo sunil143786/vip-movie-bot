@@ -7,7 +7,7 @@ from urllib.parse import urlparse
 import logging
 import psycopg
 import asyncio
-from search_filters import FILTERS, PAGE_SIZE, build_where, filter_label, verification_stage
+from search_filters import FILTERS, PAGE_SIZE, build_where, filter_label
 from index_wizard import WIZARD_TTL, message_id, parse_reference, first_after_skip, classify_message
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update, LabeledPrice
 from telegram.ext import PreCheckoutQueryHandler, ApplicationHandlerStop, ChatJoinRequestHandler, ChatMemberHandler, Application, CommandHandler, CallbackQueryHandler, MessageHandler, filters
@@ -81,6 +81,7 @@ def setup():
     sql("ALTER TABLE index_checkpoint ADD COLUMN IF NOT EXISTS resume_enabled BOOLEAN NOT NULL DEFAULT FALSE")
     sql("ALTER TABLE index_checkpoint ADD COLUMN IF NOT EXISTS paused BOOLEAN NOT NULL DEFAULT FALSE")
     sql("ALTER TABLE index_checkpoint ADD COLUMN IF NOT EXISTS job_key TEXT")
+    sql("ALTER TABLE index_checkpoint ADD COLUMN IF NOT EXISTS transport TEXT NOT NULL DEFAULT 'mtproto'")
     sql("CREATE TABLE IF NOT EXISTS index_channels (id BIGINT PRIMARY KEY, title TEXT NOT NULL)")
     sql("CREATE TABLE IF NOT EXISTS vip_reminders (uid BIGINT, expiry BIGINT, PRIMARY KEY(uid,expiry))")
     sql("CREATE TABLE IF NOT EXISTS maintenance_jobs (name TEXT PRIMARY KEY, last_run BIGINT NOT NULL)")
@@ -92,8 +93,8 @@ def setup():
     sql("CREATE TABLE IF NOT EXISTS verified_users (uid BIGINT PRIMARY KEY, expiry BIGINT NOT NULL)")
     sql("CREATE TABLE IF NOT EXISTS verification_tokens (digest TEXT PRIMARY KEY, uid BIGINT NOT NULL, expiry BIGINT NOT NULL)")
     sql("ALTER TABLE verification_settings ADD COLUMN IF NOT EXISTS stages INTEGER")
-    # Migrate only the previously unset stage policy. Keep existing verification duration and ON/OFF.
-    sql("UPDATE verification_settings SET stages=CASE WHEN hours>8 THEN 3 WHEN hours>4 THEN 2 ELSE 1 END WHERE stages IS NULL")
+    # Single verification is now fixed. Preserve ON/OFF, duration, existing valid expiry and members.
+    sql("UPDATE verification_settings SET stages=1 WHERE stages IS DISTINCT FROM 1")
     sql("ALTER TABLE verification_settings ALTER COLUMN stages SET DEFAULT 1")
     sql("ALTER TABLE verification_settings ALTER COLUMN stages SET NOT NULL")
     sql("ALTER TABLE verification_settings ADD COLUMN IF NOT EXISTS second_gap INTEGER NOT NULL DEFAULT 4")
@@ -157,18 +158,18 @@ def verification_settings():
     return sql("SELECT enabled,hours FROM verification_settings WHERE id=1")[0]
 
 def verification_policy():
-    return sql("SELECT enabled,hours,stages,second_gap,third_gap FROM verification_settings WHERE id=1")[0]
+    enabled,hours=verification_settings()
+    return enabled,hours,1,0,0
 
 
 def next_verification(uid, policy=None, now=None):
-    enabled,hours,stages,second_gap,third_gap=policy or verification_policy()
-    if not enabled or uid==ADMIN:
+    enabled,hours,_,_,_=policy or verification_policy()
+    if not enabled:
         return 0
     now=int(time.time()) if now is None else now
-    rows=sql("SELECT expiry,stage,checked_at FROM verified_users WHERE uid=%s",(uid,))
-    if not rows:
-        return 1
-    return verification_stage(now,*rows[0],stages,second_gap,third_gap)
+    # One valid verification applies for its configured validity window for every non-VIP user.
+    rows=sql("SELECT expiry FROM verified_users WHERE uid=%s",(uid,))
+    return 0 if rows and rows[0][0]>now else 1
 
 
 def verified(uid):
@@ -193,7 +194,7 @@ async def verification_link(u,c,movie_id=None,batch_key=None):
         await m.reply_text("Please open the bot in private chat.")
         return
     policy=verification_policy()
-    stage=next_verification(uid,policy) if uid!=ADMIN and not active(uid) else 0
+    stage=next_verification(uid,policy) if not active(uid) else 0
     if not stage:
         if batch_key:
             state=get_batch_state(c,batch_key)
@@ -208,6 +209,7 @@ async def verification_link(u,c,movie_id=None,batch_key=None):
         return
     api=os.getenv("SOFTURL_API","").strip()
     if not api:
+        c.bot_data["verify_last_result"]="SOFTURL_API missing"
         await m.reply_text("Verification temporarily unavailable. Contact admin or choose Premium.",reply_markup=InlineKeyboardMarkup(verification_buttons(movie_id,batch_key)))
         return
     token=secrets.token_urlsafe(24)
@@ -221,9 +223,16 @@ async def verification_link(u,c,movie_id=None,batch_key=None):
             data=response.json()
         link=data.get("shortenedUrl","")
         parsed=urlparse(link)
-        if data.get("status")!="success" or parsed.scheme!="https" or parsed.hostname not in ("softurl.in","www.softurl.in"):
+        if str(data.get("status","")).casefold()!="success" or parsed.scheme!="https" or parsed.netloc.lower() not in ("softurl.in","www.softurl.in") or not parsed.path.strip("/"):
             raise ValueError("Unexpected shortlink response")
-    except Exception:
+        c.bot_data["verify_last_result"]="Link created successfully"
+    except httpx.HTTPStatusError as exc:
+        c.bot_data["verify_last_result"]=f"SoftURL HTTP {exc.response.status_code}"
+        await m.reply_text("Verification link unavailable. Try again or use Premium.",reply_markup=InlineKeyboardMarkup(verification_buttons(movie_id,batch_key)))
+        return
+    except Exception as exc:
+        # Never include the API key, response body or URL in diagnostics.
+        c.bot_data["verify_last_result"]="Shortlink error: "+type(exc).__name__
         await m.reply_text("Verification link unavailable. Try again or use Premium.",reply_markup=InlineKeyboardMarkup(verification_buttons(movie_id,batch_key)))
         return
     # Retain a single outstanding token per user, limited to 30 minutes.
@@ -232,10 +241,10 @@ async def verification_link(u,c,movie_id=None,batch_key=None):
     keys=verification_buttons(movie_id,batch_key)
     keys[0]=[InlineKeyboardButton("♻️ Verify Now",url=link)]
     await m.reply_text(
-        f"🔐 Verification {stage}/{policy[2]}\n\n"
+        "🔐 Verification • One step\n\n"
         f"Free access: complete verification to unlock eligible files for up to {policy[1]} hours.\n"
         "फाइल पाने के लिए Verify करें या Premium लें।\n\n"
-        "💎 Premium members skip every verification step.\n"
+        "💎 Premium members skip verification.\n"
         "Never enter passwords or install unknown apps on the external site.",
         reply_markup=InlineKeyboardMarkup(keys))
 
@@ -258,17 +267,15 @@ async def complete_verification(u,c,token):
     else:
         keys=[]
     keys.append([InlineKeyboardButton("🏠 Home",callback_data="home")])
-    if not policy[0] or uid==ADMIN or active(uid):
+    if not policy[0] or active(uid):
         sql("DELETE FROM verification_tokens WHERE digest=%s AND uid=%s",(digest,uid))
         await m.reply_text("No verification required.",reply_markup=InlineKeyboardMarkup(keys))
         return
     required=next_verification(uid,policy,now)
-    if required!=stage:
+    if required!=1 or stage!=1:
         await m.reply_text("Verification status changed. Open your file again.",reply_markup=InlineKeyboardMarkup(keys))
         return
     expiry=now+policy[1]*3600
-    if stage>1:
-        expiry=sql("SELECT expiry FROM verified_users WHERE uid=%s",(uid,))[0][0]
     saved=sql("WITH consumed AS (DELETE FROM verification_tokens WHERE digest=%s AND uid=%s AND expiry>%s AND stage=%s RETURNING uid) "
               "INSERT INTO verified_users(uid,expiry,stage,checked_at) SELECT uid,%s,%s,%s FROM consumed "
               "ON CONFLICT(uid) DO UPDATE SET expiry=EXCLUDED.expiry,stage=EXCLUDED.stage,checked_at=EXCLUDED.checked_at RETURNING uid",
@@ -276,9 +283,26 @@ async def complete_verification(u,c,token):
     if not saved:
         await m.reply_text("Link already used. Open the original file again.",reply_markup=InlineKeyboardMarkup(keys))
         return
-    message=f"✅ Verification {stage}/{policy[2]} successful! "
+    message="✅ Verification successful! "
     message+="Tap Get All Files to continue." if batch_key else "Tap Get File to continue." if movie_id else "Search for your file."
     await m.reply_text(message,reply_markup=InlineKeyboardMarkup(keys))
+
+
+async def show_verification_status(u,c):
+    if u.effective_user.id!=ADMIN or u.effective_chat.type!="private":
+        return
+    enabled,hours=verification_settings()
+    uid=u.effective_user.id
+    is_vip=active(uid)
+    valid=sql("SELECT expiry FROM verified_users WHERE uid=%s AND expiry>%s",(uid,int(time.time())))
+    result=c.bot_data.get("verify_last_result","No link attempted in this run")
+    await u.effective_message.reply_text(
+        f"Verification: {'ON' if enabled else 'OFF'}\nSteps: 1\nValidity: {hours} hours\n"
+        f"SOFTURL_API: {'configured' if os.getenv('SOFTURL_API','').strip() else 'missing'}\n"
+        f"Your Premium: {'ACTIVE (bypass)' if is_vip else 'inactive'}\n"
+        f"Your verification: {'already valid' if valid else 'not verified'}\n"
+        f"Last link check: {result}\n\n"
+        "Use /verify to test; /verifyresetme clears only your own verification (not Premium).")
 
 
 async def start(u,c):
@@ -596,8 +620,7 @@ async def buttons(u,c):
             column={"pm":"private_enabled","protect":"protect","resultmode":"result_links"}[action]
             sql("UPDATE search_preferences SET "+column+"=NOT "+column+" WHERE id=1")
         if action=="verifystatus":
-            enabled,hours,stages,second,third=verification_policy()
-            await q.message.reply_text(f"Verification: {'ON' if enabled else 'OFF'}\nWindow: {hours}h\nStages: {stages}\nGaps: {second}h / {third}h\nPremium bypasses all stages.\n/setverify HOURS\n/verifystages 3 4 4")
+            await show_verification_status(u,c)
             return
         toggles={"fsub":("fsub_settings",),"verify":("verification_settings",),"delete":("delete_settings",)}
         if action in toggles:
@@ -720,7 +743,7 @@ async def deliver_file(u,c,movie_id,batch_key=None):
     if not subscribed:
         return
     n,desc,fid,kind,access=rows[0]
-    if uid!=ADMIN and not active(uid) and verification_settings()[0] and not verified(uid):
+    if not active(uid) and verification_settings()[0] and not verified(uid):
         if batch_key:
             await verification_link(u,c,movie_id,batch_key=batch_key)
         else:
@@ -846,6 +869,10 @@ def index_credentials_ready():
     return bool(api_id.isascii() and api_id.isdecimal() and int(api_id)>0 and os.getenv("API_HASH","").strip())
 
 
+def preferred_index_transport():
+    return "mtproto" if index_credentials_ready() else "botapi"
+
+
 async def authorized_index_channel(c,reference):
     """Resolve to a channel ID and require bot-owner and bot admin privileges."""
     chat=await c.bot.get_chat(reference)
@@ -870,13 +897,15 @@ def index_wizard_clear(c):
 
 async def index_confirm(m,c,chat,first,last):
     nonce=secrets.token_hex(6)
+    transport=preferred_index_transport()
     c.user_data["index_wizard"]={"stage":"confirm","channel":str(chat.id),"title":chat.title or str(chat.id),
-                                 "first":first,"last":last,"nonce":nonce,"at":time.time()}
+                                 "first":first,"last":last,"nonce":nonce,"at":time.time(),"transport":transport}
     old=sql("SELECT channel,next_id,last_id FROM index_checkpoint WHERE id=1 AND next_id<=last_id")
     warning="\nThis will replace the unfinished checkpoint, not any saved files." if old else ""
+    mode="MTProto • fast scan" if transport=="mtproto" else "Bot API • no API_ID/API_HASH required. Temporary silent forwards appear in your private admin chat and are deleted after reading. Slower than MTProto."
     await m.reply_text(
         f"Index this channel?\n\nChannel: {chat.title or chat.id}\nLast message ID: {last}\n"
-        f"Skip: {first-1}\nMessages to check: {last-first+1}{warning}\n\nConfirm you have permission to distribute these files.",
+        f"Skip: {first-1}\nMessages to check: {last-first+1}{warning}\nMode: {mode}\n\nConfirm you have permission to distribute these files.",
         reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("✅ YES",callback_data=f"ixconfirm:{nonce}")],
                                           [InlineKeyboardButton("❌ CLOSE",callback_data=f"ixclose:{nonce}")]]))
 
@@ -887,9 +916,6 @@ async def index_command(u,c):
         return
     if c.bot_data.get("index_running"):
         await m.reply_text("Wait until the current indexing process completes, or use /indexstop.")
-        return
-    if not index_credentials_ready():
-        await m.reply_text("Indexing requires your existing API_ID and API_HASH.")
         return
     index_wizard_clear(c)
     if c.args:
@@ -906,6 +932,21 @@ async def index_command(u,c):
             return
         await index_confirm(m,c,chat,first,last)
         return
+    reference_message=getattr(m,"reply_to_message",None)
+    if reference_message:
+        try:
+            reference,last=parse_reference(reference_message)
+        except ValueError:
+            pass
+        else:
+            try:
+                chat=await authorized_index_channel(c,reference)
+            except Exception:
+                await m.reply_text("Channel unavailable, protected or not authorized. You and the bot must be channel admins.")
+                return
+            c.user_data["index_wizard"]={"stage":"skip","channel":str(chat.id),"title":chat.title or str(chat.id),"last":last,"at":time.time()}
+            await m.reply_text(f"Channel: {chat.title or chat.id}\nLast message ID: {last}\n\nSend skip message number (0 = start from first message).")
+            return
     c.user_data["index_wizard"]={"stage":"reference","at":time.time()}
     await m.reply_text("Forward the last message of your channel, or send its Telegram message link.\n\nSend /indexcancel to close.")
 
@@ -957,19 +998,20 @@ async def index_wizard_input(u,c):
     raise ApplicationHandlerStop
 
 
-async def launch_index(c,channel,first,last,progress_message=None,register=False,title=None):
+async def launch_index(c,channel,first,last,progress_message=None,register=False,title=None,transport=None):
     if c.bot_data.get("index_running"):
         return False
+    transport=transport or preferred_index_transport()
     job=secrets.token_hex(8)
     # Save the checkpoint before scheduling the background job.
     if register:
         sql("INSERT INTO index_channels(id,title) VALUES (%s,%s) ON CONFLICT(id) DO UPDATE SET title=EXCLUDED.title",(int(channel),title or channel))
-    sql("INSERT INTO index_checkpoint(id,channel,next_id,last_id,resume_enabled,paused,job_key) "
-        "VALUES (1,%s,%s,%s,TRUE,FALSE,%s) ON CONFLICT(id) DO UPDATE SET channel=EXCLUDED.channel,"
-        "next_id=EXCLUDED.next_id,last_id=EXCLUDED.last_id,resume_enabled=TRUE,paused=FALSE,job_key=EXCLUDED.job_key",
-        (str(channel),first,last,job))
+    sql("INSERT INTO index_checkpoint(id,channel,next_id,last_id,resume_enabled,paused,job_key,transport) "
+        "VALUES (1,%s,%s,%s,TRUE,FALSE,%s,%s) ON CONFLICT(id) DO UPDATE SET channel=EXCLUDED.channel,"
+        "next_id=EXCLUDED.next_id,last_id=EXCLUDED.last_id,resume_enabled=TRUE,paused=FALSE,job_key=EXCLUDED.job_key,transport=EXCLUDED.transport",
+        (str(channel),first,last,job,transport))
     c.bot_data.update(index_running=True,index_stop=False,index_job=job)
-    c.bot_data["resume_task"]=asyncio.create_task(range_worker(c,first,last,str(channel),job,progress_message))
+    c.bot_data["resume_task"]=asyncio.create_task(range_worker(c,first,last,str(channel),job,progress_message,transport))
     return True
 
 
@@ -996,7 +1038,7 @@ async def index_confirmation(u,c,d):
         await q.edit_message_text("Channel unavailable or authorization changed.")
         return
     index_wizard_clear(c)
-    started=await launch_index(c,str(chat.id),state["first"],state["last"],q.message,register=True,title=chat.title)
+    started=await launch_index(c,str(chat.id),state["first"],state["last"],q.message,register=True,title=chat.title,transport=state["transport"])
     if not started:
         await q.message.reply_text("Index already running.")
 
@@ -1005,20 +1047,27 @@ async def resume_index(c,m,job=None):
     if c.bot_data.get("index_running"):
         await m.reply_text("Index already running.")
         return
-    rows=sql("SELECT channel,next_id,last_id,job_key,paused FROM index_checkpoint WHERE id=1 AND next_id<=last_id")
+    rows=sql("SELECT channel,next_id,last_id,job_key,paused,transport FROM index_checkpoint WHERE id=1 AND next_id<=last_id")
     if not rows:
         await m.reply_text("No unfinished index.")
         return
-    channel,first,last,old_job,paused=rows[0]
+    channel,first,last,old_job,paused,transport=rows[0]
     if job is not None and (job!=old_job or not paused):
         await m.reply_text("That index control is no longer active.")
         return
     try:
-        await authorized_index_channel(c,int(channel))
+        chat=await authorized_index_channel(c,int(channel))
     except Exception:
         await m.reply_text("Channel access is unavailable. Make sure you and the bot are admins.")
         return
-    await launch_index(c,channel,first,last)
+    if transport=="mtproto" and not index_credentials_ready():
+        if m.chat.type!="private":
+            await m.reply_text("Use /indexresume in private chat to confirm the Bot API fallback.")
+            return
+        # Explicit YES for changed transport; saved rows stay in place.
+        await index_confirm(m,c,chat,first,last)
+        return
+    await launch_index(c,channel,first,last,transport=transport)
 
 
 async def index_control(u,c,d):
@@ -1042,9 +1091,9 @@ async def index_control(u,c,d):
             await q.message.reply_text("Index cancelled. Already saved files were kept.")
 
 
-async def range_worker(c,first,last,channel,job,progress_message=None):
+async def range_worker(c,first,last,channel,job,progress_message=None,transport=None):
     from history_index import history_worker
-    await history_worker(c,first,last,sql,channel,LOG_CHANNEL,INDEX_ACCESS,ADMIN,send_log,job,progress_message)
+    await history_worker(c,first,last,sql,channel,LOG_CHANNEL,INDEX_ACCESS,ADMIN,send_log,job,progress_message,transport)
 
 
 async def indexed_channels(u,c):
@@ -1152,22 +1201,19 @@ async def admin(u,c):
             sql("UPDATE search_preferences SET "+column+"=%s WHERE id=1",(cmd.endswith("on"),))
             await m.reply_text("Setting updated.")
             return
-        if cmd in ("/verifystages","/verifystatus"):
+        if cmd in ("/verifystages","/verifystatus","/verifyresetme"):
             if m.chat.type!="private":
                 return
             if cmd=="/verifystages":
-                stages=int(a[0])
-                second=int(a[1]) if len(a)>1 else 4
-                third=int(a[2]) if len(a)>2 else 4
-                if stages not in (1,2,3) or min(second,third)<1 or max(second,third)>168:
-                    raise ValueError()
-                enabled,hours=verification_settings()
-                if (second if stages>=2 else 0)+(third if stages>=3 else 0)>=hours:
-                    await m.reply_text("Stage gaps must total less than /setverify hours.")
+                if a and a[0]!="1":
+                    await m.reply_text("Verification is fixed to one step.")
                     return
-                sql("UPDATE verification_settings SET stages=%s,second_gap=%s,third_gap=%s WHERE id=1",(stages,second,third))
-            enabled,hours,stages,second,third=verification_policy()
-            await m.reply_text(f"Verification: {'ON' if enabled else 'OFF'}\nWindow: {hours} hours\nStages: {stages}\nStage gaps: {second}h / {third}h\nShortener: SoftURL (existing SOFTURL_API)\nPremium: bypass all stages.")
+                sql("UPDATE verification_settings SET stages=1 WHERE id=1")
+            elif cmd=="/verifyresetme":
+                sql("DELETE FROM verified_users WHERE uid=%s",(ADMIN,))
+                sql("DELETE FROM verification_tokens WHERE uid=%s",(ADMIN,))
+                await m.reply_text("Only your verification was reset. Premium membership is unchanged.")
+            await show_verification_status(u,c)
             return
         if cmd in ("/deleteon","/deleteoff","/setdelete"):
             if cmd=="/setdelete":
@@ -1249,17 +1295,17 @@ async def admin(u,c):
             return
         if cmd=="/indexstatus":
             count=sql("SELECT COUNT(*) FROM catalogue WHERE unique_file_id IS NOT NULL")[0][0]
-            checkpoint=sql("SELECT channel,next_id,last_id,paused,resume_enabled FROM index_checkpoint WHERE id=1")
-            state=("none" if not checkpoint else f"Channel {checkpoint[0][0]}: {checkpoint[0][1]} / {checkpoint[0][2]} (paused={checkpoint[0][3]}, auto_resume={checkpoint[0][4]})")
-            configured=bool(os.getenv("API_ID") and os.getenv("API_HASH"))
-            await m.reply_text(f"Index channel configured: {bool(INDEX_CHANNEL)}\nMTProto credentials configured: {configured}\nIndexed files: {count}\nCheckpoint: {state}\nRunning: {bool(c.bot_data.get('index_running'))}\nDefault access: {INDEX_ACCESS}")
+            checkpoint=sql("SELECT channel,next_id,last_id,paused,resume_enabled,transport FROM index_checkpoint WHERE id=1")
+            state=("none" if not checkpoint else f"Channel {checkpoint[0][0]}: {checkpoint[0][1]} / {checkpoint[0][2]} (paused={checkpoint[0][3]}, auto_resume={checkpoint[0][4]}, mode={checkpoint[0][5]})")
+            configured=index_credentials_ready()
+            await m.reply_text(f"Index channel configured: {bool(INDEX_CHANNEL)}\nMTProto credentials configured: {configured}\nNew index mode: {preferred_index_transport()}\nIndexed files: {count}\nCheckpoint: {state}\nRunning: {bool(c.bot_data.get('index_running'))}\nDefault access: {INDEX_ACCESS}")
             return
         if cmd=="/verifyon":
             if not os.getenv("SOFTURL_API","").strip():
                 await m.reply_text("Set SOFTURL_API first.")
                 return
             sql("UPDATE verification_settings SET enabled=TRUE WHERE id=1")
-            await m.reply_text("Verification enabled.")
+            await m.reply_text("Verification enabled • one step. Non-premium users must verify.")
             return
         if cmd=="/verifyoff":
             sql("UPDATE verification_settings SET enabled=FALSE WHERE id=1")
@@ -1269,10 +1315,6 @@ async def admin(u,c):
             hours=int(a[0])
             if not 1<=hours<=168:
                 raise ValueError()
-            _,_,stages,second,third=verification_policy()
-            if (second if stages>=2 else 0)+(third if stages>=3 else 0)>=hours:
-                await m.reply_text("Reduce stage gaps with /verifystages first.")
-                return
             sql("UPDATE verification_settings SET hours=%s WHERE id=1",(hours,))
             await m.reply_text(f"New verifications last {hours} hours.")
             return
@@ -1281,7 +1323,7 @@ async def admin(u,c):
                 await admin_panel(m)
             return
         if cmd=="/commands":
-            await m.reply_text("/addmovie Name | Description | free\nUpload owned/licensed media with caption Name | Description | vip\n/deletemovie ID\n/addvip USER_ID month\n/removevip USER_ID\n/setprice week 9\n/members\n/users\n/broadcast Message\n/verifyon\n/verifyoff\n/setverify 12\n/indexstatus\n/logtest\n/index (forward last message or link)\n/channel\n/indexpause\n/indexresume\n/indexstop\n/fsubadd CHANNEL_ID JOIN_LINK\n/fsubremove CHANNEL_ID\n/fsubon\n/fsuboff\n/fsublist\n/deleteon\n/deleteoff\n/setdelete MINUTES\n/verifystages 3 4 4\n/verifystatus\n/groupfilteron (in group)\n/groupfilteroff\n/pmsearchon | /pmsearchoff\n/protecton | /protectoff")
+            await m.reply_text("/addmovie Name | Description | free\nUpload owned/licensed media with caption Name | Description | vip\n/deletemovie ID\n/addvip USER_ID month\n/removevip USER_ID\n/setprice week 9\n/members\n/users\n/broadcast Message\n/verifyon\n/verifyoff\n/setverify 12\n/indexstatus\n/logtest\n/index (forward last message or link)\n/channel\n/indexpause\n/indexresume\n/indexstop\n/fsubadd CHANNEL_ID JOIN_LINK\n/fsubremove CHANNEL_ID\n/fsubon\n/fsuboff\n/fsublist\n/deleteon\n/deleteoff\n/setdelete MINUTES\n/verifystages 1\n/verifystatus\n/verifyresetme\n/groupfilteron (in group)\n/groupfilteroff\n/pmsearchon | /pmsearchoff\n/protecton | /protectoff")
             return
         if cmd=="/addmovie":
             n,d,v=map(str.strip," ".join(a).split("|",2))
@@ -1462,14 +1504,16 @@ async def startup(app):
     import asyncio
     app.bot_data["delete_task"]=asyncio.create_task(delete_worker(app))
     app.bot_data["maintenance_task"]=asyncio.create_task(maintenance_worker(app))
-    rows=sql("SELECT channel,next_id,last_id FROM index_checkpoint WHERE id=1 AND resume_enabled AND next_id<=last_id")
+    rows=sql("SELECT channel,next_id,last_id,transport FROM index_checkpoint WHERE id=1 AND resume_enabled AND next_id<=last_id")
     if rows:
         from types import SimpleNamespace
-        channel,first,last=rows[0]
+        channel,first,last,transport=rows[0]
         ctx=SimpleNamespace(bot=app.bot,bot_data=app.bot_data)
         try:
             await authorized_index_channel(ctx,int(channel))
-            await launch_index(ctx,channel,first,last)
+            if transport=="mtproto" and not index_credentials_ready():
+                raise ValueError("MTProto credentials unavailable")
+            await launch_index(ctx,channel,first,last,transport=transport)
         except Exception:
             sql("UPDATE index_checkpoint SET resume_enabled=FALSE,paused=TRUE WHERE id=1")
             logging.warning("Automatic index resume needs admin intervention")
@@ -1533,7 +1577,7 @@ def main():
     app.add_handler(CommandHandler("myid",myid))
     app.add_handler(CommandHandler("search",search))
     app.add_handler(CommandHandler("movies",search))
-    app.add_handler(CommandHandler(["ban","unban","maintenanceon","maintenanceoff","setwelcome","requests","admin","commands","addmovie","deletemovie","addvip","removevip","setprice","members","users","broadcast","verifyon","verifyoff","setverify","indexstatus","logtest","index","indexstop","indexpause","indexresume","indexcancel","channel","setskip","fsubadd","fsubremove","fsubon","fsuboff","fsublist","deleteon","deleteoff","setdelete","verifystages","verifystatus","groupfilteron","groupfilteroff","pmsearchon","pmsearchoff","protecton","protectoff"],admin))
+    app.add_handler(CommandHandler(["ban","unban","maintenanceon","maintenanceoff","setwelcome","requests","admin","commands","addmovie","deletemovie","addvip","removevip","setprice","members","users","broadcast","verifyon","verifyoff","setverify","indexstatus","logtest","index","indexstop","indexpause","indexresume","indexcancel","channel","setskip","fsubadd","fsubremove","fsubon","fsuboff","fsublist","deleteon","deleteoff","setdelete","verifystages","verifystatus","verifyresetme","groupfilteron","groupfilteroff","pmsearchon","pmsearchoff","protecton","protectoff"],admin))
     app.add_handler(ChatJoinRequestHandler(join_request))
     app.add_handler(ChatMemberHandler(membership_changed,ChatMemberHandler.CHAT_MEMBER))
     app.add_handler(CallbackQueryHandler(buttons))

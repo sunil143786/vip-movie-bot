@@ -73,7 +73,7 @@ class TestIndexWizard(unittest.IsolatedAsyncioTestCase):
             q=NS(message=m,edit_message_text=AsyncMock())
             u.callback_query=q
             await bot.index_confirmation(u,c,"ixconfirm:"+state["nonce"])
-            launch.assert_awaited_once_with(c,str(channel.id),101,300,m,register=True,title=channel.title)
+            launch.assert_awaited_once_with(c,str(channel.id),101,300,m,register=True,title=channel.title,transport="mtproto")
             self.assertNotIn("index_wizard",c.user_data)
 
     async def test_unauthorized_user_cannot_start(self):

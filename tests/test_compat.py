@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from search_filters import build_where, pattern_for, verification_stage, FILTERS, PAGE_SIZE
+from search_filters import build_where, pattern_for, FILTERS, PAGE_SIZE
 
 
 class TestFilters(unittest.TestCase):
@@ -42,22 +42,6 @@ class TestFilters(unittest.TestCase):
             for value in values[1:]:
                 self.assertIsInstance(pattern_for(kind,value),str)
         self.assertEqual(PAGE_SIZE,8)
-
-
-class TestStages(unittest.TestCase):
-    def test_progress(self):
-        now=1_000_000
-        exp=now+12*3600
-        self.assertEqual(verification_stage(now,None,1,None,3,4,4),1)
-        self.assertEqual(verification_stage(now+4*3600-1,exp,1,now,3,4,4),0)
-        self.assertEqual(verification_stage(now+4*3600,exp,1,now,3,4,4),2)
-        self.assertEqual(verification_stage(now+8*3600,exp,2,now+4*3600,3,4,4),3)
-        self.assertEqual(verification_stage(now+9*3600,exp,3,now+8*3600,3,4,4),0)
-        self.assertEqual(verification_stage(exp,exp,3,now+8*3600,3,4,4),1)
-
-    def test_legacy_and_one_stage(self):
-        self.assertEqual(verification_stage(100,200,1,None,3,1,1),0)
-        self.assertEqual(verification_stage(10000,20000,1,1,1,1,1),0)
 
 
 # Load the real bot functions with small test doubles when dependencies are absent.
@@ -128,7 +112,7 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
 
     async def test_no_shortener_still_offers_premium(self):
         u=self.update()
-        c=types.SimpleNamespace(bot=types.SimpleNamespace(username="example_bot"))
+        c=types.SimpleNamespace(bot=types.SimpleNamespace(username="example_bot"),bot_data={})
         with patch.dict(os.environ,{"SOFTURL_API":""}),patch.object(bot,"verification_policy",return_value=(True,12,3,4,4)),patch.object(bot,"next_verification",return_value=1),patch.object(bot,"active",return_value=False):
             await bot.verification_link(u,c,42)
         markup=u.effective_message.reply_text.await_args.kwargs["reply_markup"]

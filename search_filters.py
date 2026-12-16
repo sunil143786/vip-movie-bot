@@ -52,12 +52,3 @@ def build_where(mode, name, selections):
             args.append(pattern_for(kind, value))
     return " AND ".join(where), args
 
-
-def verification_stage(now, expiry, stage, checked_at, stages, second_gap, third_gap):
-    """0 = access valid; 1/2/3 = next challenge. Legacy verifications stay valid."""
-    if expiry is None or expiry <= now:
-        return 1
-    if checked_at is None or stage >= stages:
-        return 0
-    gap = second_gap if stage == 1 else third_gap
-    return stage + 1 if now >= checked_at + gap * 3600 else 0
