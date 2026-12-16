@@ -58,9 +58,10 @@ def present_field(value,limit):
 
 
 def caption(title,year,result,matches):
-    display=present_field(result.get("Title") if result else title,130)
+    display=present_field(result.get("Title") if result else title,130).upper()[:130]
     release=present_field(result.get("Year") if result else year,20)
-    lines=[f"<b>🎬 VIP MOVIE CLUB</b>",f"<b>{escape(display)}</b>"+(f" • {escape(release)}" if release!="Not available" else "")]
+    heading=f"🎬 <b>{escape(display)}</b>"+(f" <b>({escape(release)})</b>" if release!="Not available" else "")
+    lines=["<b>💎 VIP CINEMA COLLECTION</b>",heading]
     if result:
         rating=present_field(result.get("imdbRating"),12)
         votes=present_field(result.get("imdbVotes"),22)
@@ -70,8 +71,8 @@ def caption(title,year,result,matches):
         plot=present_field(result.get("Plot"),350)
         lines.extend([f"⭐ <b>IMDb rating:</b> {escape(rate)}",f"🎭 <b>Genres:</b> {escape(genres)}",f"📖 <b>Story:</b> {escape(plot)}","<i>Source: OMDb • confirm title/year before sharing.</i>"])
     else:
-        lines.append("<i>Movie details unavailable. This is a catalogue title card, not an official poster or verified rating.</i>")
-    lines.append(f"📂 <b>Catalogue:</b> {matches} matching file(s) when created." if matches else "📂 <b>Catalogue:</b> not indexed yet. Get File checks current availability.")
+        lines.append("<i>Movie details unavailable • Original title card, not an official poster.</i>")
+    lines.append(f"📂 <b>Available files:</b> {matches} matching file(s) when posted." if matches else "📂 <b>Catalogue:</b> not indexed yet. Get File checks current availability.")
     # Every interpolated string is escaped and bounded (Telegram caption limit 1024 chars).
     return "\n\n".join(lines)
 
@@ -107,9 +108,9 @@ def title_card(title,year):
     gold=(226,184,102);cream=(246,244,236)
     d.rounded_rectangle((34,34,w-34,h-34),radius=32,outline=gold,width=3)
     d.line((90,210,w-90,210),fill=gold,width=2)
-    d.text((w/2,130),"VIP MOVIE CLUB",font=font(40),fill=gold,anchor="mm")
-    d.text((w/2,250),"CATALOGUE TITLE CARD",font=font(30,False),fill=(183,188,200),anchor="mm")
-    display=title[:150]
+    d.text((w/2,130),"VIP CINEMA COLLECTION",font=font(40),fill=gold,anchor="mm")
+    d.text((w/2,250),"ORIGINAL TITLE CARD",font=font(24,False),fill=(183,188,200),anchor="mm")
+    display=title.upper()[:150]
     for size in range(100,29,-5):
         f=font(size);lines=wrap_lines(d,display,f,w-170)
         if len(lines)<=6 and len(lines)*(size+15)<640:break
@@ -120,7 +121,7 @@ def title_card(title,year):
         d.text((w/2,y),line,font=f,fill=cream,anchor="mm");y+=line_h
     if year:d.text((w/2,min(975,y+24)),str(year),font=font(50,False),fill=gold,anchor="mm")
     d.line((90,1050,w-90,1050),fill=gold,width=2)
-    d.text((w/2,1100),"VIP CATALOGUE",font=font(30),fill=cream,anchor="mm")
+    d.text((w/2,1100),"MOVIE & SERIES CATALOGUE",font=font(30),fill=cream,anchor="mm")
     buffer=io.BytesIO();image.save(buffer,"JPEG",quality=90,optimize=True);buffer.seek(0);buffer.name="vip-title-card.jpg"
     return buffer
 

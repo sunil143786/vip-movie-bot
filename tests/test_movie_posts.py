@@ -27,6 +27,16 @@ class PostTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('&lt;b&gt;',txt);self.assertIn('7.2/10 (500 votes)',txt)
         self.assertIn('Crime, Drama',txt)
 
+    def test_vip_caption_highlights_title_and_keeps_details_honest(self):
+        text=posts.caption('rrr','2022',None,61)
+        self.assertIn('VIP CINEMA COLLECTION',text)
+        self.assertIn('<b>RRR</b> <b>(2022)</b>',text)
+        self.assertIn('Available files:</b> 61 matching file',text)
+        self.assertIn('not an official poster',text)
+        self.assertNotIn('IMDb rating:',text)
+        self.assertIn('&lt;EXAMPLE&gt;',posts.caption('<example>',None,None,0))
+        self.assertNotIn('(2022)',posts.caption('rrr',None,None,61))
+
     def test_title_card_is_valid_jpeg(self):
         img=posts.title_card('Extraordinary Long Example Movie Title', '2026')
         with Image.open(img) as poster:

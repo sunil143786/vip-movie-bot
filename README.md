@@ -271,7 +271,7 @@ The compact /start menu has one **⚡ Advanced Features** button for Smart Searc
   title, year, IMDb score and votes, genre and short plot when the OMDb title/year
   matches. `OMDB_API_KEY` is the existing optional movie-info variable; no new
   deployment variable is required. If metadata or its poster is unavailable, the
-  bot uses an original VIP title card and explicitly labels missing information.
+  bot uses an original VIP Cinema Collection title card with a prominent movie title and explicitly labels missing information. The caption includes the matching file count at creation.
 - A **GET FILE** URL button and a caption link open the same bot using a persistent
   post key. They show currently matching video/document catalogue entries, not
   a substitute fuzzy title. Existing verification, force-subscribe, ban and premium
