@@ -164,11 +164,10 @@ def home(username):
     return InlineKeyboardMarkup([
         [InlineKeyboardButton("⇆ ᴀᴅᴅ ᴍᴇ ᴛᴏ ʏᴏᴜʀ ɢʀᴏᴜᴘ ⇆",url=f"https://t.me/{username}?startgroup=start")],
         [InlineKeyboardButton("⚙️ ꜰᴇᴀᴛᴜʀᴇs",callback_data="features"),InlineKeyboardButton("💎 ʙᴜʏ ᴘʀᴇᴍɪᴜᴍ",callback_data="plans")],
-        [InlineKeyboardButton("🎁 ꜰʀᴇᴇ ᴀᴄᴄᴇss • ᴠᴇʀɪꜰʏ",callback_data="verify")],
+        [InlineKeyboardButton("✍️ sᴛʏʟɪsʜ ꜰᴏɴᴛs",callback_data="font"),InlineKeyboardButton("🔊 ᴠᴏɪᴄᴇ",callback_data="voice")],
         [InlineKeyboardButton("👤 ʏᴏᴜʀ ᴘʀᴏꜰɪʟᴇ",callback_data="profile"),InlineKeyboardButton("ℹ️ ᴀʙᴏᴜᴛ",callback_data="about")],
         [InlineKeyboardButton("🔎 sᴇᴀʀᴄʜ",callback_data="search"),InlineKeyboardButton("📮 ʀᴇǫᴜᴇsᴛ",callback_data="requestmovie")],
         [InlineKeyboardButton("🆕 ʀᴇᴄᴇɴᴛ",callback_data="all"),InlineKeyboardButton("🔥 ᴛʀᴇɴᴅɪɴɢ",callback_data="trending")],
-        [InlineKeyboardButton("✍️ sᴛʏʟɪsʜ ꜰᴏɴᴛs",callback_data="font"),InlineKeyboardButton("🔊 ᴠᴏɪᴄᴇ",callback_data="voice")],
     ])
 
 
@@ -403,7 +402,7 @@ async def start(u,c):
         f"<b>🎭 Jai Shree Krishna, {name} — {greeting}!</b>\n\n"
         "<blockquote><b>✦ VJ • AUTO FILTER BOT ✦</b>\n"
         "Send a movie or series name to find files in the catalogue.</blockquote>\n"
-        "<blockquote>Choose free verification or Premium with the buttons below.</blockquote>"
+        "<blockquote>Create stylish text or voice notes. Verification appears when a file requires it.</blockquote>"
     )
     if welcome.strip() and welcome.strip()!="✦ VJ • SMART FILTER\n\nSend a movie name to search the catalogue.":
         caption+="\n\n"+escape(welcome[:220])

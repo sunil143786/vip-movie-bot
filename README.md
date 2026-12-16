@@ -49,10 +49,11 @@ from requirements.txt automatically; no new environment variables are needed.
   to 300 characters; two concurrent conversions and a brief per-user cooldown.
 
 - /start — Biisal-style welcome with your existing welcome photo, greeting, Add to
-  Group, Features, Premium, Free Access/Verify, Profile, About, Search, Request,
+  Group, Features, Premium, Stylish Fonts, Voice, Profile, About, Search, Request,
   Recently Added and Trending. /help and /about open functional submenus. The
-  bot's own VJ branding and configured welcome text are retained. Free Access
-  uses existing verification; it does not promise free paid membership or earnings.
+  bot's own VJ branding and configured welcome text are retained. Free Access is
+  not a separate start-menu button: file delivery still offers free verification
+  or Premium when required, and /verify remains available.
 - /search TITLE — search by filename or caption; ordinary text also searches.
 - Results have a full-width Choose Language row, Quality/Year, Season/Episode,
   and Send All, with page navigation. Private search results omit New Search and
