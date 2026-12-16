@@ -147,3 +147,96 @@ class TestCloneSetup(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(m.reply_text.await_args.kwargs["reply_markup"].inline_keyboard[0][0].callback_data,"adm:clone")
             else:
                 m.reply_text.assert_not_awaited()
+
+
+class TestAssignedClone(unittest.IsolatedAsyncioTestCase):
+    def update(self, uid, command, args=(), chat_type="private"):
+        m=NS(chat=NS(type=chat_type,id=uid),text=command,reply_text=AsyncMock())
+        u=NS(effective_user=NS(id=uid),effective_chat=m.chat,effective_message=m)
+        c=NS(args=list(args),user_data={},bot_data={},bot=NS(username="MainBot",send_message=AsyncMock()))
+        return u,c,m
+
+    def test_delegate_never_admin_on_main(self):
+        with patch.dict(os.environ,{"CLONE_MODE":"0","CLONE_ADMIN_ID":"202"}):
+            self.assertEqual(bot.admin_ids(),(bot.ADMIN,))
+            self.assertFalse(bot.is_admin(202))
+        with patch.dict(os.environ,{"CLONE_MODE":"1","CLONE_ADMIN_ID":"202"}):
+            self.assertTrue(bot.is_admin(bot.ADMIN))
+            self.assertTrue(bot.is_admin(202))
+            self.assertFalse(bot.is_admin(203))
+        with patch.dict(os.environ,{"CLONE_MODE":"1","CLONE_ADMIN_ID":"not-an-id"}):
+            with self.assertRaises(clone.CloneConfigError):
+                bot.admin_ids()
+
+    async def test_assignment_link_has_only_public_configuration(self):
+        u,c,m=self.update(bot.ADMIN,"/clone",["202"])
+        with patch.dict(os.environ,{"CLONE_MODE":"0","BOT_TOKEN":"secret_token","DATABASE_URL":"secret_db"}), patch.object(bot,"db_query",AsyncMock(side_effect=[[(1,)],[(44,)]])) as db:
+            await bot.admin(u,c)
+        self.assertEqual(db.await_count,2)
+        markup=m.reply_text.await_args.kwargs["reply_markup"].inline_keyboard
+        url=markup[1][0].url
+        args=parse_qs(urlparse(url).query)
+        self.assertEqual(args["env[ADMIN_ID]"],[str(bot.ADMIN)])
+        self.assertEqual(args["env[CLONE_ADMIN_ID]"],["202"])
+        self.assertRegex(args["name"][0],r"^vip-clone-[0-9a-f]{12}$")
+        self.assertNotIn("secret_token",url)
+        self.assertNotIn("secret_db",url)
+        self.assertIn("/giveclone 202",m.reply_text.await_args.args[0])
+
+    async def test_delegate_can_open_admin_panel_not_create_clone_or_backup(self):
+        with patch.dict(os.environ,{"CLONE_MODE":"1","CLONE_ADMIN_ID":"202"}):
+            for cmd in ("/clone","/giveclone"):
+                u,c,m=self.update(202,cmd,["303"])
+                with patch.object(bot,"db_query",AsyncMock()) as db:
+                    await bot.admin(u,c)
+                    db.assert_not_awaited()
+                    m.reply_text.assert_not_awaited()
+            u,c,m=self.update(202,"/backup")
+            with patch.object(bot,"backup_data",AsyncMock()) as backup:
+                await bot.backup_command(u,c)
+                backup.assert_not_awaited()
+            u,c,m=self.update(202,"/admin")
+            with patch.object(bot,"db_query",AsyncMock(return_value=[(0,0,0,0,False,False,True,True,False,True,True)])):
+                await bot.admin(u,c)
+            buttons=[getattr(b,"callback_data",None) for row in m.reply_text.await_args.kwargs["reply_markup"].inline_keyboard for b in row]
+            self.assertIn("adm:dashboard",buttons)
+            self.assertNotIn("adm:clone",buttons)
+            for action in ("adm:clone","adm:cloneopts","adm:cloneassign","adm:give:44:examplebot"):
+                u,c,m=self.update(202,"/admin")
+                u.callback_query=NS(data=action,message=m,answer=AsyncMock())
+                with patch.object(bot,"db_query",AsyncMock()) as db:
+                    await bot.buttons(u,c)
+                    db.assert_not_awaited()
+                    c.bot.send_message.assert_not_awaited()
+
+    async def test_handoff_confirmation_and_duplicate_claim(self):
+        u,c,m=self.update(bot.ADMIN,"/giveclone",["202","@ExampleCloneBot"])
+        with patch.object(bot,"db_query",AsyncMock(return_value=[(44,)])):
+            await bot.admin(u,c)
+        c.bot.send_message.assert_not_awaited()
+        action=m.reply_text.await_args.kwargs["reply_markup"].inline_keyboard[0][0].callback_data
+        self.assertLessEqual(len(action.encode()),64)
+        u.callback_query=NS(data=action,message=m,answer=AsyncMock())
+        with patch.object(bot,"db_query",AsyncMock(side_effect=[[(202,)],[]])):
+            await bot.buttons(u,c)
+            await bot.buttons(u,c)
+        c.bot.send_message.assert_awaited_once()
+        self.assertEqual(c.bot.send_message.await_args.args[0],202)
+        link=c.bot.send_message.await_args.kwargs["reply_markup"].inline_keyboard[0][0].url
+        self.assertEqual(link,"https://t.me/exampleclonebot")
+
+    async def test_failed_handoff_can_retry(self):
+        u,c,m=self.update(bot.ADMIN,"/giveclone")
+        c.bot.send_message.side_effect=RuntimeError("offline")
+        with patch.object(bot,"db_query",AsyncMock(side_effect=[[(202,)],[]])) as db:
+            await bot.deliver_clone(m,c,"give:44:examplebot")
+        self.assertIn("SET bot_username=NULL,shared_at=NULL",db.await_args.args[0])
+        self.assertIn("retry",m.reply_text.await_args.args[0])
+
+    def test_delegate_menu_omits_owner_controls(self):
+        import help_catalog
+        names=dict(help_catalog.owner_command_menu(False))
+        self.assertIn("admin",names)
+        self.assertNotIn("clone",names)
+        self.assertNotIn("giveclone",names)
+        self.assertNotIn("backup",names)

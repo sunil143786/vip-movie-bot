@@ -51,6 +51,7 @@ service's exposed HTTP port to this value.
 | `OPENAI_API_KEY` | Optional OpenAI key for safe AI Photo editing (provider charges/limits may apply). Secret. |
 | `OMDB_API_KEY` | Optional OMDb API key for movie/series details, posters and metadata. Secret. Not needed for official trailer search links; manual poster posts can use a fallback. |
 | `AUTO_BACKUP` | Set to `on` for daily private database backups to the owner while the bot is running. Default `off`. |
+| `CLONE_ADMIN_ID` | Optional for an independent clone only. Recipient Telegram numeric ID; both this member and primary `ADMIN_ID` can manage that clone. Ignored on the original bot. Automatically prefilled by `/clone MEMBER_ID`. |
 | `CLONE_MODE` | Only set `1` for a new, independent clone deployment. Omit or set `0` for the original bot. Clone must have a different bot token and a fresh database. |
 | `KOYEB_PUBLIC_DOMAIN` | Koyeb-provided public hostname used as a WEBHOOK_URL fallback in clone mode only; do not set manually if Koyeb provides it. For the main bot, use WEBHOOK_URL. |
 
@@ -76,22 +77,32 @@ exposed. Docker installs the required dependencies automatically.
 
 ## Clone Bot (independent deployment)
 
-The private `/admin` panel has a **Clone Bot** button (also `/clone`) with a six-step formatted guide, copyable sample values for required variables, and an **Optional Variables • Examples** page. All sample values are placeholders; no live secrets appear in the bot.
+The primary owner’s private `/admin` panel has a **Clone Bot** button (also `/clone`) with a six-step formatted guide, copyable sample values for required variables, and an **Optional Variables • Examples** page. All sample values are placeholders; no live secrets appear in the bot.
 Deploy the original service on this updated branch first. Create a different bot in BotFather,
 create a fresh separate Neon/PostgreSQL project and deploy a **new Koyeb app**, not a second
 instance of the original service. The clone uses this same code, not a copied user database.
+
+### Assign a clone to a member (two admins)
+1. Ask the member to start your main bot and send `/myid`.
+2. In the main bot, as primary owner, send `/clone 123456789` (replace the example with their actual ID).
+3. Open **Deploy Assigned Clone**. A unique app name, your `ADMIN_ID`, and the recipient's `CLONE_ADMIN_ID` are prefilled. Create the new BotFather token and empty database yourself; set private secrets in the new Koyeb app. Do not give the recipient the hosting credentials.
+4. After the clone is Healthy, both accounts should open the clone and test `/admin`. The recipient has normal admin controls on their clone only; the primary owner alone can prepare/hand off clones and download backups. Remove or change `CLONE_ADMIN_ID` and redeploy to revoke/change that role.
+5. In the main bot send `/giveclone 123456789 @MyNewCloneBot` and check the ID and username before confirming. The member gets the public link, never secrets. The main bot records the assignment and does not resend on duplicate confirmation.
+
+The system prepares a deploy link and sends the public bot link; it cannot automatically create a Telegram bot/token, create a database, or deploy/verify an external Koyeb app. The owner verifies the two admin roles before handoff. No new main bot variables are required.
 
 [![Deploy Clone to Koyeb](https://www.koyeb.com/static/images/deploy/button.svg)](https://app.koyeb.com/deploy?type=git&repository=github.com%2Fsunil143786%2Fvip-movie-bot&branch=main&builder=dockerfile&name=vip-movie-clone&service_type=web&ports=8000%3Bhttp%3B%2F&env%5BCLONE_MODE%5D=1&env%5BPORT%5D=8000&env%5BWEBHOOK_URL%5D=https%3A%2F%2F%7B%7B+KOYEB_PUBLIC_DOMAIN+%7D%7D)
 
 On the new app, choose a unique name and an appropriate hosting plan. Use Dockerfile, branch
 `main`, and public HTTP port 8000. `CLONE_MODE=1`, `PORT=8000` and the new Koyeb public URL
 are prefilled; the app can fall back to `KOYEB_PUBLIC_DOMAIN` if `WEBHOOK_URL` is omitted.
-Only static non-secret values appear in the button URL. Set these in the new app's private
+Only non-secret configuration (and, on an assigned clone, the two numeric admin IDs) appears in the private owner’s button URL. Set these in the new app's private
 environment/secret settings, never in a URL or Telegram message:
 
 - `BOT_TOKEN`: the **new** BotFather token; never use the original token.
 - `DATABASE_URL`: a fresh database with its own credentials; never reuse or branch/copy the original data.
-- `ADMIN_ID`: your Telegram numeric user ID.
+- `ADMIN_ID`: your Telegram numeric user ID (primary owner).
+- `CLONE_ADMIN_ID`: recipient numeric Telegram ID (optional, prefilled for assigned clones).
 - `WEBHOOK_SECRET`: a new random secret, distinct from the original app.
 - `WEBHOOK_URL`: the new app's public HTTPS domain, if not using the provided Koyeb value.
 - Add the existing optional variables (including `API_ID`, `API_HASH`, `INDEX_CHANNEL_ID`,

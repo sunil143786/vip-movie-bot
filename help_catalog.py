@@ -81,7 +81,8 @@ ADMIN_SECTIONS = (
         ("requestdone", "REQUEST_ID FILE_ID", "Match a request to a catalogue file and queue notification"),
         ("filereports", "", "Review and close member file reports"),
         ("setcast", "FILE_ID ACTOR, ACTOR", "Set favourite-actor search cast tags for a file"),
-        ("clone", "", "Independent clone bot setup guide"),
+        ("clone", "[MEMBER_ID]", "Prepare independent clone with two admins (primary owner only)"),
+        ("giveclone", "MEMBER_ID @BOT_USERNAME", "Send deployed clone link (primary owner only)"),
         ("backup", "", "Send a private database backup"),
         ("logs", "", "Read recent sanitized bot error logs"),
         ("logtest", "", "Test the configured log channel"),
@@ -186,10 +187,16 @@ def command_pages(sections,heading,note=""):
     return pages
 
 
-def owner_command_menu():
+def admin_sections(primary=True):
+    if primary:
+        return ADMIN_SECTIONS
+    return tuple((heading,tuple(row for row in rows if row[0] not in {"clone","giveclone","backup"})) for heading,rows in ADMIN_SECTIONS)
+
+
+def owner_command_menu(primary_owner=True):
     # Telegram limits each menu scope to 100; retain the new commands and primary actions.
     # /commands still shows EVERY registered command, including less-used commands/aliases.
-    commands=command_menu(MEMBER_SECTIONS)+command_menu(ADMIN_SECTIONS)
+    commands=command_menu(MEMBER_SECTIONS)+command_menu(admin_sections(primary_owner))
     secondary={"help","allcommands","movies","fontcancel","voicecancel","aiphotocancel","supportcancel","verifystages","setskip","verifyresetme","logtest","indexcancel"}
     primary=[entry for entry in commands if entry[0] not in secondary]
     return (primary+[entry for entry in commands if entry[0] in secondary])[:100]
@@ -247,7 +254,7 @@ def features_text():
     )
 
 
-async def sync_menus(bot, admin_id):
+async def sync_menus(bot, admin_id, delegate_ids=()):
     """Publish scope-specific command menus. Access checks remain in handlers."""
     from telegram import BotCommandScopeDefault, BotCommandScopeAllPrivateChats, BotCommandScopeChat
     member = command_menu(MEMBER_SECTIONS)
@@ -259,6 +266,7 @@ async def sync_menus(bot, admin_id):
         (member, BotCommandScopeAllPrivateChats()),
         (owner, BotCommandScopeChat(chat_id=admin_id)),
     ]
+    scoped.extend((owner_command_menu(False),BotCommandScopeChat(chat_id=delegate)) for delegate in delegate_ids)
     results = await asyncio.gather(*(bot.set_my_commands(commands, scope=scope) for commands, scope in scoped),
                                    return_exceptions=True)
     if not all(result is True for result in results):

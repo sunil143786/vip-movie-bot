@@ -5,6 +5,8 @@ from zoneinfo import ZoneInfo
 # Examples use generic sample IDs, placeholders or a fictional catalogue title.
 # Dates for time-sensitive commands are calculated when help is displayed.
 EXAMPLES = {
+    "clone": ("/clone [MEMBER_ID]", "/clone 123456789", "Prepare a separate bot for a member; primary owner only."),
+    "giveclone": ("/giveclone MEMBER_ID @BOT_USERNAME", "/giveclone 123456789 @MyNewCloneBot", "Send the assigned clone link after separate deployment."),
     "search": ("TITLE", "/search Example Film 2026", ""),
     "movies": ("[TITLE]", "/movies Example Film", "Without a title, browse the catalogue."),
     "details": ("[TITLE]", "/details Example Film 2026", "Use the title and optional year."),

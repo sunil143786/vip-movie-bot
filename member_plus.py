@@ -266,7 +266,7 @@ async def worker_once(bot,db,now=None):
 
 
 async def owner_command(u,c,db,admin,cmd):
-    if not vf.private(u) or u.effective_user.id!=admin: return
+    if not vf.private(u) or u.effective_user.id not in ((admin,) if isinstance(admin,int) else admin): return
     m=u.effective_message; args=c.args or []
     if cmd=="filereports":
         await reports_page(m,db)
@@ -297,13 +297,14 @@ async def owner_command(u,c,db,admin,cmd):
 async def route(u,c,db,admin,data):
     if not vf.private(u): return
     uid=u.effective_user.id; m=u.effective_message; parts=data.split(":"); action=parts[1]
+    admins=(admin,) if isinstance(admin,int) else admin
     if action=="requests": await requests_page(m,db,uid)
     elif action=="episodes": await episodes_page(m,db,uid)
     elif action=="actors": await actors_page(m,db,uid)
     elif action=="reports":
         c.user_data.pop("member_report",None)
         await reports_page(m,db,uid)
-    elif action=="adminreports" and uid==admin: await reports_page(m,db)
+    elif action=="adminreports" and uid in admins: await reports_page(m,db)
     elif action in ("requestnew","follownew","actornew"):
         vf.set_state(c,"mp_"+action)
         prompt={"requestnew":"Send a movie/series title and optional year, e.g. Example Film 2026.",
@@ -319,18 +320,18 @@ async def route(u,c,db,admin,data):
         elif action=="actorremove":
             await db("DELETE FROM member_actors WHERE id=%s AND uid=%s",(value,uid))
             await actors_page(m,db,uid)
-        elif action=="actorfind": await actor_results(m,db,uid,value,uid==admin)
+        elif action=="actorfind": await actor_results(m,db,uid,value,uid in admins)
         elif action=="followfile":
             rows=await db("SELECT name FROM catalogue WHERE id=%s",(value,))
             info=episode_info(rows[0][0]) if rows else None
             if info: await follow(m,db,uid,info[1],info[2],info[3])
             else: await m.reply_text("Series/episode number not recognized. Use Episode Alerts → Follow a series.")
         elif action=="report": await report_begin(u,c,db,value)
-        elif action=="closereport" and uid==admin:
+        elif action=="closereport" and uid in admins:
             await db("UPDATE member_file_reports SET closed=TRUE WHERE id=%s",(value,))
             await reports_page(m,db)
     elif action=="reason" and len(parts)==4 and valid_id(parts[2]):
-        await report_reason(u,c,db,admin,int(parts[2]),parts[3])
+        await report_reason(u,c,db,admins[0],int(parts[2]),parts[3])
 
 
 async def input_text(u,c,db,value,request_submit):

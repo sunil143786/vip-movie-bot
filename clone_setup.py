@@ -1,6 +1,8 @@
 """Admin-only standalone deployment template; no token collection or bot hosting."""
 import os
 import re
+import secrets
+import time
 from urllib.parse import urlencode, urlparse
 
 REPOSITORY = "github.com/sunil143786/vip-movie-bot"
@@ -14,15 +16,58 @@ def clone_mode():
     return os.getenv("CLONE_MODE", "").strip().lower() in ("1", "true", "yes", "on")
 
 
-def deploy_url():
-    # Only non-sensitive static configuration is encoded in this link.
-    return "https://app.koyeb.com/deploy?" + urlencode({
+def positive_id(value):
+    value = str(value)
+    return bool(re.fullmatch(r"[1-9][0-9]{0,18}", value)) and int(value) <= 9223372036854775807
+
+
+def admin_ids(primary):
+    """Delegation is opt-in on a separate clone, never on the original bot."""
+    if not clone_mode():
+        return (primary,)
+    member = os.getenv("CLONE_ADMIN_ID", "").strip()
+    if not member:
+        return (primary,)
+    if not positive_id(member):
+        raise CloneConfigError("CLONE_ADMIN_ID must be a positive numeric Telegram user ID.")
+    return tuple(dict.fromkeys((primary, int(member))))
+
+
+def deploy_url(primary=None, member=None, app_name=None):
+    # Only non-sensitive configuration is encoded in this private owner link.
+    params = {
         "type": "git", "repository": REPOSITORY, "branch": "main",
         "builder": "dockerfile", "name": "vip-movie-clone",
         "service_type": "web", "ports": "8000;http;/",
         "env[CLONE_MODE]": "1", "env[PORT]": "8000",
         "env[WEBHOOK_URL]": "https://{{ KOYEB_PUBLIC_DOMAIN }}",
-    })
+    }
+    if primary is not None or member is not None:
+        if not positive_id(primary) or not positive_id(member) or int(primary) == int(member):
+            raise CloneConfigError("Choose a different valid member ID.")
+        if not app_name or not re.fullmatch(r"vip-clone-[0-9a-f]{12}", app_name):
+            raise CloneConfigError("Invalid clone app name.")
+        params.update({"name": app_name, "env[ADMIN_ID]": str(primary), "env[CLONE_ADMIN_ID]": str(member)})
+    return "https://app.koyeb.com/deploy?" + urlencode(params)
+
+
+def setup(sql):
+    sql("CREATE TABLE IF NOT EXISTS clone_assignments (id BIGSERIAL PRIMARY KEY, member_id BIGINT NOT NULL, app_name TEXT UNIQUE NOT NULL, created BIGINT NOT NULL, bot_username TEXT UNIQUE, shared_at BIGINT)")
+    sql("CREATE INDEX IF NOT EXISTS clone_assignments_member ON clone_assignments(member_id,id DESC)")
+
+
+async def prepare_assignment(db, member):
+    app_name = "vip-clone-" + secrets.token_hex(6)
+    rows = await db("INSERT INTO clone_assignments(member_id,app_name,created) VALUES (%s,%s,%s) RETURNING id", (member, app_name, int(time.time())))
+    return rows[0][0], app_name
+
+
+def bot_username(raw):
+    name = str(raw).removeprefix("@").lower()
+    if re.fullmatch(r"[a-z][a-z0-9_]{4,31}", name) and name.endswith("bot"):
+        return name
+    return None
+
 
 
 # HTML is used solely to make the Telegram guide readable and its example

@@ -43,8 +43,17 @@ logging.getLogger().addHandler(SafeErrorBuffer(level=logging.WARNING))
 
 ADMIN = int(os.environ["ADMIN_ID"])
 
+
+def admin_ids():
+    return clone_setup.admin_ids(ADMIN)
+
+
+def is_admin(uid):
+    return uid in admin_ids()
+
+
 async def logs_command(u,c):
-    if not u.effective_user or u.effective_user.id!=ADMIN or u.effective_chat.type!="private":
+    if not u.effective_user or not is_admin(u.effective_user.id) or u.effective_chat.type!="private":
         return
     lines=list(RECENT_ERRORS)[-25:]
     await u.effective_message.reply_text("🛠 BOT ERROR LOGS (current run)\n\n"+("\n".join(lines) if lines else "No warnings or errors recorded.")+"\n\nIndex running: "+str(bool(c.bot_data.get("index_running"))))
@@ -191,6 +200,7 @@ def setup():
     operations.setup(sql)
     price_settings.setup(sql)
     member_plus.setup(sql)
+    clone_setup.setup(sql)
 
 def apply_media_defaults():
     # One-time administrator-requested migration. Future ON/OFF choices survive
@@ -249,7 +259,7 @@ async def features_page(u,c):
         [InlineKeyboardButton("⚡ Advanced Features",callback_data="advanced")],
         [InlineKeyboardButton("💎 Premium",callback_data="plans"),InlineKeyboardButton("♻️ Verify",callback_data="verify")],
     ]
-    if getattr(u,"effective_user",None) and u.effective_user.id==ADMIN:
+    if getattr(u,"effective_user",None) and is_admin(u.effective_user.id):
         keys.append([InlineKeyboardButton("⚙️ Admin Panel",callback_data="adm:refresh")])
     keys.append([InlineKeyboardButton("🏠 Back",callback_data="home")])
     await u.effective_message.reply_text(help_catalog.features_text(),reply_markup=InlineKeyboardMarkup(keys))
@@ -265,9 +275,9 @@ async def commands_page(u,c):
         return
     for page in help_catalog.command_pages(help_catalog.MEMBER_SECTIONS,"📋 MEMBER COMMANDS"):
         await m.reply_text(page,reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("⚙️ Features",callback_data="features")]]))
-    if u.effective_user.id==ADMIN:
+    if is_admin(u.effective_user.id):
         note="Button settings: /admin → Extra Features (Anti Spam, Custom Caption, Free Trial, Refer & Earn), Bot Management (welcome text/notices, database alerts, custom broadcast). Group filter commands must be used in the group."
-        for page in help_catalog.command_pages(help_catalog.ADMIN_SECTIONS,"🛠 ADMIN COMMANDS • OWNER ONLY",note):
+        for page in help_catalog.command_pages(help_catalog.admin_sections(u.effective_user.id==ADMIN),"🛠 ADMIN COMMANDS",note):
             await m.reply_text(page,reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("⚙️ Admin Panel",callback_data="adm:refresh")]]))
 
 
@@ -435,7 +445,7 @@ async def complete_verification(u,c,token):
 
 
 async def show_verification_status(u,c):
-    if u.effective_user.id!=ADMIN or u.effective_chat.type!="private":
+    if not is_admin(u.effective_user.id) or u.effective_chat.type!="private":
         return
     enabled,hours=(await asyncio.to_thread(verification_settings))
     uid=u.effective_user.id
@@ -476,7 +486,7 @@ async def start(u,c):
         if not query:
             await u.effective_message.reply_text("This movie post is unavailable. Search for the title instead.")
             return
-        if u.effective_user.id!=ADMIN and not (await db_query("SELECT private_enabled FROM search_preferences WHERE id=1"))[0][0]:
+        if not is_admin(u.effective_user.id) and not (await db_query("SELECT private_enabled FROM search_preferences WHERE id=1"))[0][0]:
             await u.effective_message.reply_text("Private searching is disabled.")
             return
         await listing(u.effective_message,c,name=query,strict=True)
@@ -657,7 +667,7 @@ async def search_callback(u,c,d):
     if q.message.chat.type!="private" and not (await asyncio.to_thread(group_filter_enabled, q.message.chat_id)):
         await q.message.reply_text("Group filtering is disabled.")
         return
-    if q.message.chat.type=="private" and u.effective_user.id!=ADMIN and not (await db_query("SELECT private_enabled FROM search_preferences WHERE id=1"))[0][0]:
+    if q.message.chat.type=="private" and not is_admin(u.effective_user.id) and not (await db_query("SELECT private_enabled FROM search_preferences WHERE id=1"))[0][0]:
         await q.message.reply_text("Private searching is disabled.")
         return
     if action=="fm":
@@ -768,7 +778,7 @@ async def membership_changed(u,c):
 
 async def subscription_ok(u,c,movie_id,batch_key=None):
     uid=u.effective_user.id
-    if uid==ADMIN or not (await db_query("SELECT enabled FROM fsub_settings WHERE id=1"))[0][0]:
+    if is_admin(uid) or not (await db_query("SELECT enabled FROM fsub_settings WHERE id=1"))[0][0]:
         return True
     missing=[]
     try:
@@ -796,12 +806,12 @@ async def buttons(u,c):
     vip_features.clear_state(c)
     if d.startswith("mp:"):
         reset_support(c)
-        await member_plus.route(u,c,db_query,ADMIN,d)
+        await member_plus.route(u,c,db_query,admin_ids(),d)
         return
     if d.startswith("vf:"):
         reset_support(c)
         plans=await price_settings.stars_plans(db_query) if d.startswith("vf:giftplan:") and q.message.chat.type=="private" else STARS_PLANS
-        await vip_features.route(u,c,db_query,d,plans,owner=uid==ADMIN)
+        await vip_features.route(u,c,db_query,d,plans,owner=is_admin(uid))
         return
     if not (d in ("support","supportcancel") or d.startswith("supportreply:")):
         reset_support(c)
@@ -822,7 +832,7 @@ async def buttons(u,c):
         await support_reply_begin(u,c,d.split(":",1)[1])
         return
     if d.startswith("adm:"):
-        if uid!=ADMIN or q.message.chat.type!="private":
+        if not is_admin(uid) or q.message.chat.type!="private":
             return
         action=d[4:]
         if action.startswith("ops_"):
@@ -862,8 +872,15 @@ async def buttons(u,c):
             if vip_features.valid_id(value):
                 await vip_features.remove_coming(q.message,db_query,int(value))
             return
-        if action in ("clone","cloneopts"):
-            await clone_setup_page(q.message,optional=action=="cloneopts")
+        if action in ("clone","cloneopts","cloneassign") or action.startswith("give:"):
+            if uid!=ADMIN:
+                return
+            if action=="cloneassign":
+                await q.message.reply_text("🤖 ASSIGN CLONE\n\nAsk the member to send /myid in the main bot.\nExample: /clone 123456789\nBoth you and that member will be admins of the new clone. No token is needed in this chat.")
+            elif action.startswith("give:"):
+                await deliver_clone(q.message,c,action)
+            else:
+                await clone_setup_page(q.message,optional=action=="cloneopts")
             return
         if action=="stream":
             rows=await db_query("UPDATE stream_settings SET enabled=NOT enabled WHERE id=1 RETURNING enabled")
@@ -903,10 +920,10 @@ async def buttons(u,c):
     elif d.startswith("ixctl:"):
         await index_control(u,c,d)
     elif d in ("ixpause","ixresume","ixcancel") or d.startswith(("ixyes:","ixno:")):
-        if uid==ADMIN:
+        if is_admin(uid):
             await q.message.reply_text("Old index control expired. Use /index or /indexresume in private chat.")
     elif d in ("all","free","vip"):
-        if q.message.chat.type!="private" or (uid!=ADMIN and not sql("SELECT private_enabled FROM search_preferences WHERE id=1")[0][0]):
+        if q.message.chat.type!="private" or (not is_admin(uid) and not sql("SELECT private_enabled FROM search_preferences WHERE id=1")[0][0]):
             await q.message.reply_text("Private searching is disabled.")
             return
         await listing(q.message,c,d)
@@ -961,7 +978,7 @@ async def buttons(u,c):
     elif d.startswith("aiphoto:"):
         await ai_photo_callback(u,c,d)
     elif d.startswith("payreview:"):
-        if uid!=ADMIN or str(q.message.chat_id)!=LOG_CHANNEL:
+        if not is_admin(uid) or str(q.message.chat_id)!=LOG_CHANNEL:
             return
         _,action,rid=d.split(":")
         if action not in ("yes","no") or not rid.isascii() or not rid.isdigit():
@@ -1018,7 +1035,7 @@ async def buttons(u,c):
         else:
             await q.message.reply_text("Trending files • last 7 days",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(n[:65]+f" ({count})",callback_data=f"movie:{i}")] for i,n,count in rows]+[[InlineKeyboardButton("Home",callback_data="home")]]))
     elif d=="requestmovie":
-        await member_plus.route(u,c,db_query,ADMIN,"mp:requestnew")
+        await member_plus.route(u,c,db_query,admin_ids(),"mp:requestnew")
     elif d.startswith("browser:"):
         parts=d.split(":")
         if len(parts)==3 and parts[1] in ("watch","download") and parts[2].isascii() and parts[2].isdecimal() and len(parts[2])<=18 and int(parts[2])>0:
@@ -1063,12 +1080,12 @@ def quality_button(c,is_premium,movie_id,name,kind,size):
 def unavailable_media_message(uid,feature,require_web=True):
     missing=media_stream.configuration_issue(require_web=require_web)
     text=f"{feature} is not available right now. You can still play or download the original video directly in Telegram."
-    if uid==ADMIN and missing:
+    if is_admin(uid) and missing:
         text+="\nCheck existing Koyeb variables: "+missing+"."
         if require_web and "HTTPS WEBHOOK_URL" in missing:
             text+="\nWEBHOOK_URL must be the public HTTPS service domain, e.g. https://your-service.koyeb.app (not a Dashboard URL)."
 
-    elif uid==ADMIN:
+    elif is_admin(uid):
         text+="\nThe media service is unavailable. Check the latest deployment and bot logs."
     return text
 
@@ -1146,7 +1163,7 @@ async def browser_request(u,c,movie_id,action):
     if protected or getattr(m,"has_protected_content",False):
         message=("🔒 File Protection is ON. Browser streaming and download are disabled. Play the file in Telegram." if protected else
                  "🔒 This older delivery is protected. Request a new video delivery to use your current settings.")
-        if uid==ADMIN:
+        if is_admin(uid):
             message+="\nFor your own or licensed videos, use Admin → Protect files to turn protection OFF if you want browser access. Request a new delivery afterward."
             await m.reply_text(message,reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("⚙️ Admin settings",callback_data="adm:refresh")]]))
         else:
@@ -1165,7 +1182,7 @@ async def browser_request(u,c,movie_id,action):
         settings=await db_query("SELECT enabled FROM stream_settings WHERE id=1")
         if settings and not settings[0][0]:
             message="Browser streaming and downloading are currently OFF."
-            if uid==ADMIN:
+            if is_admin(uid):
                 await m.reply_text(message+" Turn it ON in Admin settings.",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("⚙️ Admin settings",callback_data="adm:refresh")]]))
             else:
                 await m.reply_text(message)
@@ -1270,7 +1287,7 @@ async def quality_worker(u,c,movie_id,media,service,delivered=None):
             "EXISTS(SELECT 1 FROM banned_users WHERE uid=%s),maintenance FROM bot_preferences WHERE id=1",
             (uid,int(time.time()),uid))
         current=await db_query("SELECT file_id FROM catalogue WHERE id=%s",(movie_id,))
-        if (not gate or not gate[0][0] or (uid!=ADMIN and (gate[0][1] or gate[0][2]))
+        if (not gate or not gate[0][0] or (not is_admin(uid) and (gate[0][1] or gate[0][2]))
                 or not current or current[0][0]!=fid):
             await m.reply_text("Quality Preview cancelled: access changed. Request the file again.")
             return
@@ -1349,12 +1366,12 @@ async def deliver_file(u,c,movie_id,batch_key=None):
                         logging.warning("Media action keyboard refresh failed")
             try: await vip_features.record_delivery(db_query,uid,movie_id)
             except Exception: logging.warning("File history unavailable")
-            if uid!=ADMIN:
+            if not is_admin(uid):
                 try:
                     await operations.record_delivery(db_query,uid,movie_id,int(time.time())//86400)
                 except Exception:
                     logging.warning("Delivery analytics unavailable")
-            if uid!=ADMIN and getattr(c,"bot_data",{}).get("extra_settings",{}).get("referral",True):
+            if not is_admin(uid) and getattr(c,"bot_data",{}).get("extra_settings",{}).get("referral",True):
                 try:
                     rewards=await extras.qualify_referral(db_query,uid)
                     if rewards:
@@ -1414,7 +1431,7 @@ async def search(u,c):
         c.user_data.pop("font_until",None)
         c.user_data.pop("voice_until",None)
         c.user_data.pop("voice_lang",None)
-    if u.effective_chat.type=="private" and u.effective_user.id!=ADMIN and not (await db_query("SELECT private_enabled FROM search_preferences WHERE id=1"))[0][0]:
+    if u.effective_chat.type=="private" and not is_admin(u.effective_user.id) and not (await db_query("SELECT private_enabled FROM search_preferences WHERE id=1"))[0][0]:
         await u.effective_message.reply_text("Private searching is disabled.")
         return
     if u.effective_chat.type!="private" and not (await asyncio.to_thread(group_filter_enabled, u.effective_chat.id)):
@@ -1513,7 +1530,7 @@ async def support_cancel(u,c):
 
 
 async def support_reply_begin(u,c,value):
-    if not support_private(u) or u.effective_user.id!=ADMIN:
+    if not support_private(u) or not is_admin(u.effective_user.id):
         return
     if not value.isascii() or not value.isdecimal() or len(value)>18 or not int(value):
         return
@@ -1536,7 +1553,7 @@ async def support_reply_begin(u,c,value):
 
 
 async def support_ticket_reply(u,c,tid):
-    if not support_private(u) or u.effective_user.id!=ADMIN:
+    if not support_private(u) or not is_admin(u.effective_user.id):
         return
     if c.user_data.get("index_wizard"):
         await u.effective_message.reply_text("Finish or cancel the index request first.")
@@ -1567,7 +1584,7 @@ async def support_text(u,c,value):
     uid=u.effective_user.id
     target=mode["target"]
     if target is not None:
-        if uid!=ADMIN:
+        if not is_admin(uid):
             reset_support(c)
             return True
         tid=mode.get("ticket")
@@ -1641,7 +1658,7 @@ async def text_search(u,c):
     state=getattr(c,"user_data",{}).get("vip_input")
     if state and state.get("kind")=="welcome_text":
         vip_features.clear_state(c)
-        if u.effective_user.id==ADMIN and u.effective_chat.type=="private" and state.get("until",0)>time.time():
+        if is_admin(u.effective_user.id) and u.effective_chat.type=="private" and state.get("until",0)>time.time():
             if 1<=len(value)<=220:
                 await db_query("UPDATE bot_preferences SET welcome=%s WHERE id=1",(value,))
                 await u.effective_message.reply_text("✅ Welcome message updated.")
@@ -1650,12 +1667,12 @@ async def text_search(u,c):
         return
     if state and state.get("kind")=="custom_caption":
         vip_features.clear_state(c)
-        if u.effective_user.id==ADMIN and u.effective_chat.type=="private" and state.get("until",0)>time.time():
+        if is_admin(u.effective_user.id) and u.effective_chat.type=="private" and state.get("until",0)>time.time():
             await extras.save_caption(u.effective_message,db_query,c,value)
         return
     if state and state.get("kind")=="post":
         vip_features.clear_state(c)
-        if u.effective_user.id==ADMIN and u.effective_chat.type=="private" and state.get("until",0)>time.time():
+        if is_admin(u.effective_user.id) and u.effective_chat.type=="private" and state.get("until",0)>time.time():
             await movie_posts.create_post(u.effective_message,c,db_query,value)
         return
     if await member_plus.input_text(u,c,db_query,value,request_submit):
@@ -1688,7 +1705,7 @@ async def text_search(u,c):
         lang=await vip_features.lang_for(db_query,u.effective_user.id)
         await vip_features.redeem(u.effective_message,db_query,u.effective_user.id,value,lang)
         return
-    if u.effective_user.id!=ADMIN and not (await db_query("SELECT private_enabled FROM search_preferences WHERE id=1"))[0][0]:
+    if not is_admin(u.effective_user.id) and not (await db_query("SELECT private_enabled FROM search_preferences WHERE id=1"))[0][0]:
         return
     await listing(u.effective_message,c,name=value)
 
@@ -1923,7 +1940,7 @@ async def index_confirm(m,c,chat,first,last):
 async def index_command(u,c):
     reset_support(c)
     m=u.effective_message
-    if u.effective_user.id!=ADMIN or m.chat.type!="private":
+    if not is_admin(u.effective_user.id) or m.chat.type!="private":
         return
     if c.bot_data.get("index_running"):
         await m.reply_text("Wait until the current indexing process completes, or use /indexstop.")
@@ -1973,7 +1990,7 @@ async def index_command(u,c):
 
 async def index_wizard_input(u,c):
     """Intercept only the owner's active private index conversation."""
-    if not u.effective_user or u.effective_user.id!=ADMIN or u.effective_chat.type!="private":
+    if not u.effective_user or not is_admin(u.effective_user.id) or u.effective_chat.type!="private":
         return
     state=index_wizard_state(c)
     if not state:
@@ -2037,7 +2054,7 @@ async def launch_index(c,channel,first,last,progress_message=None,register=False
 
 async def index_confirmation(u,c,d):
     q=u.callback_query
-    if u.effective_user.id!=ADMIN or q.message.chat.type!="private":
+    if not is_admin(u.effective_user.id) or q.message.chat.type!="private":
         return
     action,nonce=d.split(":",1)
     state=index_wizard_state(c)
@@ -2095,7 +2112,7 @@ async def resume_index(c,m,job=None):
 
 async def index_control(u,c,d):
     q=u.callback_query
-    if u.effective_user.id!=ADMIN or (q.message.chat.type!="private" and str(q.message.chat_id)!=LOG_CHANNEL):
+    if not is_admin(u.effective_user.id) or (q.message.chat.type!="private" and str(q.message.chat_id)!=LOG_CHANNEL):
         return
     _,action,job=d.split(":",2)
     if action=="resume":
@@ -2116,12 +2133,13 @@ async def index_control(u,c,d):
 
 async def range_worker(c,first,last,channel,job,progress_message=None,transport=None):
     from history_index import history_worker
-    await history_worker(c,first,last,sql,channel,LOG_CHANNEL,INDEX_ACCESS,ADMIN,send_log,job,progress_message,transport)
+    recipient=getattr(progress_message,"chat_id",None)
+    await history_worker(c,first,last,sql,channel,LOG_CHANNEL,INDEX_ACCESS,recipient if is_admin(recipient) else ADMIN,send_log,job,progress_message,transport)
 
 
 async def indexed_channels(u,c):
     m=u.effective_message
-    if u.effective_user.id!=ADMIN or m.chat.type!="private":
+    if not is_admin(u.effective_user.id) or m.chat.type!="private":
         return
     rows=sql("SELECT id,title FROM index_channels ORDER BY title LIMIT 100")
     names=[f"{title or channel} ({channel})" for channel,title in rows]
@@ -2144,8 +2162,87 @@ async def clone_setup_page(m,optional=False):
         [InlineKeyboardButton("🤖 Create new bot",url="https://t.me/BotFather")],
         [InlineKeyboardButton("🚀 Deploy Clone on Koyeb",url=clone_setup.deploy_url())],
         [InlineKeyboardButton("🧩 Optional Variables • Examples",callback_data="adm:cloneopts")],
+        [InlineKeyboardButton("👥 Assign Clone to Member",callback_data="adm:cloneassign")],
         [InlineKeyboardButton("⚙️ Admin",callback_data="adm:refresh")]]))
 
+
+
+async def clone_admin_command(m,c,cmd,args):
+    if cmd=="/clone":
+        if not args:
+            await clone_setup_page(m)
+            return
+        if len(args)!=1 or not clone_setup.positive_id(args[0]) or int(args[0])==ADMIN:
+            await m.reply_text("Use /clone MEMBER_ID\nExample: /clone 123456789 (member's /myid).")
+            return
+        member=int(args[0])
+        if not await db_query("SELECT 1 FROM users WHERE id=%s",(member,)):
+            await m.reply_text("Member must first start this bot. Ask them for their /myid.")
+            return
+        assignment,app_name=await clone_setup.prepare_assignment(db_query,member)
+        url=clone_setup.deploy_url(ADMIN,member,app_name)
+        await m.reply_text(
+            f"🤖 CLONE ASSIGNMENT #{assignment}\n\n"
+            f"Primary owner: {ADMIN}\nMember admin: {member}\nApp: {app_name}\n\n"
+            "1. Create a new bot with BotFather.\n"
+            "2. Create a fresh PostgreSQL database.\n"
+            "3. Tap Deploy Assigned Clone. ADMIN_ID and CLONE_ADMIN_ID are prefilled. "
+            "Set the new BOT_TOKEN, DATABASE_URL and WEBHOOK_SECRET privately in Koyeb. "
+            "Check the new HTTPS domain and deploy. Keep hosting and tokens under your control.\n"
+            "4. When the new bot is Healthy, test /admin from both accounts.\n"
+            f"5. Send /giveclone {member} @YourNewCloneBot to deliver its public link.\n\n"
+            "This prepares an independent app; it does not create or host a Telegram bot automatically.",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🤖 BotFather",url="https://t.me/BotFather")],
+                [InlineKeyboardButton("🚀 Deploy Assigned Clone",url=url)],
+                [InlineKeyboardButton("🧩 Setup Help",callback_data="adm:cloneopts")]]))
+        return
+    if len(args)!=2 or not clone_setup.positive_id(args[0]) or not clone_setup.bot_username(args[1]):
+        await m.reply_text("Use /giveclone MEMBER_ID @NEW_BOT_USERNAME\nExample: /giveclone 123456789 @MyNewCloneBot")
+        return
+    member=int(args[0])
+    username=clone_setup.bot_username(args[1])
+    if username==str(getattr(c.bot,"username","")).lower():
+        await m.reply_text("Choose the new clone bot, not this bot.")
+        return
+    rows=await db_query("SELECT id FROM clone_assignments WHERE member_id=%s AND shared_at IS NULL ORDER BY id DESC LIMIT 1",(member,))
+    if not rows:
+        await m.reply_text("No pending clone assignment. Use /clone MEMBER_ID first.")
+        return
+    await m.reply_text(f"Confirm handoff to member {member}: @{username}\nOnly confirm if the clone is deployed and both admin IDs are correct. No credentials will be sent.",
+        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("✅ Send Clone Link",callback_data=f"adm:give:{rows[0][0]}:{username}")],
+            [InlineKeyboardButton("Cancel",callback_data="adm:refresh")]]))
+
+
+async def deliver_clone(m,c,action):
+    parts=action.split(":")
+    if len(parts)!=3 or not clone_setup.positive_id(parts[1]) or not clone_setup.bot_username(parts[2]):
+        return
+    assignment=int(parts[1]); username=clone_setup.bot_username(parts[2])
+    if username==str(getattr(c.bot,"username","")).lower():
+        return
+    now=int(time.time())
+    # Atomic claim prevents duplicate confirmations. Unique username prevents handing
+    # one registered clone to different recipients by mistake.
+    try:
+        rows=await db_query("UPDATE clone_assignments SET bot_username=%s,shared_at=%s WHERE id=%s AND shared_at IS NULL RETURNING member_id",(username,now,assignment))
+    except Exception:
+        await m.reply_text("Clone link could not be reserved. Check the username and /logs.")
+        return
+    if not rows:
+        await m.reply_text("This assignment has already been sent or is unavailable.")
+        return
+    member=rows[0][0]
+    try:
+        await c.bot.send_message(member,
+            "🎁 YOUR VIP CLONE BOT\n\nYour admin has assigned you a new independent bot. "
+            "Open it below, send /start, then /admin. Your primary owner remains an admin too. "
+            "Use only your own or licensed media. Contact the primary owner if setup is incomplete.",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🤖 Open Your Clone",url=f"https://t.me/{username}")]]))
+    except Exception:
+        await db_query("UPDATE clone_assignments SET bot_username=NULL,shared_at=NULL WHERE id=%s AND shared_at=%s",(assignment,now))
+        await m.reply_text("Could not deliver the link. Ask the member to unblock/start this bot and retry /giveclone.")
+        return
+    await m.reply_text(f"✅ Clone link sent to {member}: @{username}")
 
 
 async def admin_panel(m,edit=False):
@@ -2170,14 +2267,17 @@ async def admin_panel(m,edit=False):
     keys.append([InlineKeyboardButton("Verification details",callback_data="adm:verifystatus"),InlineKeyboardButton("Refresh Stats",callback_data="adm:refresh")])
     keys.append([InlineKeyboardButton("Streaming: "+("ON" if stream_enabled else "OFF"),callback_data="adm:stream"),
                  InlineKeyboardButton("🎬 Media Status",callback_data="adm:mediastatus")])
-    keys.append([InlineKeyboardButton("🤖 Clone Bot",callback_data="adm:clone"),InlineKeyboardButton("📊 VIP Dashboard",callback_data="adm:dashboard")])
+    clone_row=[InlineKeyboardButton("📊 VIP Dashboard",callback_data="adm:dashboard")]
+    if getattr(getattr(m,"chat",None),"id",ADMIN)==ADMIN:
+        clone_row.insert(0,InlineKeyboardButton("🤖 Clone Bot",callback_data="adm:clone"))
+    keys.append(clone_row)
     keys.append([InlineKeyboardButton("🛡 Extra Features",callback_data="adm:extras"),InlineKeyboardButton("📋 All Commands",callback_data="commands")])
     keys.append([InlineKeyboardButton("🛠 Bot Management",callback_data="adm:ops_menu"),InlineKeyboardButton("📅 Coming Soon",callback_data="adm:comingmanage")])
     keys.append([InlineKeyboardButton("🚩 File Reports",callback_data="mp:adminreports")])
     await m.reply_text(f"⚙️ ADMIN CONTROL PANEL\nUsers: {users[0]}\nNew users (24h): {users[1]}\nActive VIP: {members}\nCatalogue: {files}\nUse /commands for advanced controls. /logs for errors. /speed for response checks.",reply_markup=InlineKeyboardMarkup(keys))
 
 async def access_guard(u,c):
-    if not u.effective_user or u.effective_user.id==ADMIN or not u.effective_chat:
+    if not u.effective_user or is_admin(u.effective_user.id) or not u.effective_chat:
         return
     if not (u.message or u.callback_query):
         return
@@ -2204,7 +2304,7 @@ async def request_movie(u,c):
         return
     title=" ".join(c.args).strip()
     if not title:
-        await member_plus.route(u,c,db_query,ADMIN,"mp:requestnew")
+        await member_plus.route(u,c,db_query,admin_ids(),"mp:requestnew")
         return
     await request_submit(u,c,title)
 
@@ -2231,11 +2331,11 @@ async def member_plus_command(u,c):
     if not vip_features.private(u): return
     cmd=u.effective_message.text.split()[0].split("@")[0].lower().lstrip("/")
     if cmd in ("filereports","requestdone","setcast"):
-        await member_plus.owner_command(u,c,db_query,ADMIN,cmd)
+        await member_plus.owner_command(u,c,db_query,admin_ids(),cmd)
         return
     action={"myrequests":"requests","episodes":"episodes","favourite":"actors","myreports":"reports"}.get(cmd)
     if action:
-        await member_plus.route(u,c,db_query,ADMIN,"mp:"+action)
+        await member_plus.route(u,c,db_query,admin_ids(),"mp:"+action)
 
 
 async def makecode_command(u,c):
@@ -2245,10 +2345,10 @@ async def makecode_command(u,c):
     m=u.effective_message
     uid=u.effective_user.id
     if u.effective_chat.type!="private":
-        if uid==ADMIN:
+        if is_admin(uid):
             await m.reply_text("Open the private bot chat to generate a redeem code.")
         return
-    if uid!=ADMIN:
+    if not is_admin(uid):
         await m.reply_text(
             "🔒 Redeem code generation is admin-only.\n"
             f"Your Telegram user ID: {uid}\n\n"
@@ -2270,7 +2370,7 @@ async def makecode_command(u,c):
 
 
 async def admin(u,c):
-    if not u.effective_user or u.effective_user.id!=ADMIN:
+    if not u.effective_user or not is_admin(u.effective_user.id):
         return
     m=u.effective_message
     cmd=m.text.split()[0].split("@")[0].lower()
@@ -2287,7 +2387,7 @@ async def admin(u,c):
                 return
             if cmd in ("/ban","/unban"):
                 target=int(a[0])
-                if target==ADMIN:
+                if is_admin(target):
                     raise ValueError()
                 if cmd=="/ban":
                     sql("INSERT INTO banned_users VALUES (%s) ON CONFLICT DO NOTHING",(target,))
@@ -2349,8 +2449,8 @@ async def admin(u,c):
                     return
                 sql("UPDATE verification_settings SET stages=1 WHERE id=1")
             elif cmd=="/verifyresetme":
-                sql("DELETE FROM verified_users WHERE uid=%s",(ADMIN,))
-                sql("DELETE FROM verification_tokens WHERE uid=%s",(ADMIN,))
+                sql("DELETE FROM verified_users WHERE uid=%s",(u.effective_user.id,))
+                sql("DELETE FROM verification_tokens WHERE uid=%s",(u.effective_user.id,))
                 await m.reply_text("Only your verification was reset. Premium membership is unchanged.")
             await show_verification_status(u,c)
             return
@@ -2488,9 +2588,9 @@ async def admin(u,c):
         if cmd=="/dashboard":
             if m.chat.type=="private": await vip_features.admin_dashboard(m,db_query)
             return
-        if cmd=="/clone":
-            if m.chat.type=="private":
-                await clone_setup_page(m)
+        if cmd in ("/clone","/giveclone"):
+            if m.chat.type=="private" and u.effective_user.id==ADMIN:
+                await clone_admin_command(m,c,cmd,a or [])
             return
         if cmd=="/admin":
             if m.chat.type=="private":
@@ -2692,12 +2792,12 @@ async def ai_photo_callback(u,c,data):
 async def upload(u,c):
     m=u.effective_message
     caption=(getattr(m,"caption",None) or "").strip()
-    if getattr(m,"photo",None) and not (u.effective_user.id==ADMIN and caption in ("/welcomephoto","/paymentqr")):
+    if getattr(m,"photo",None) and not (is_admin(u.effective_user.id) and caption in ("/welcomephoto","/paymentqr")):
         state=ai_photo_state(c)
         if state:
             await ai_photo_receive(u,c,state)
             return
-    if u.effective_user.id!=ADMIN:
+    if not is_admin(u.effective_user.id):
         return
     if m.photo and (m.caption or "").strip()=="/welcomephoto":
         await m.reply_text("Set WELCOME_PHOTO_ID in Koyeb to:\n"+m.photo[-1].file_id)
@@ -2743,7 +2843,7 @@ async def delete_worker(app):
 
 def backup_payload():
     import json,gzip
-    tables=("support_rate","users","members","plans","catalogue","stars_orders","payment_requests","fsub_channels","fsub_settings","fsub_env_state","delete_settings","pending_deletes","verification_settings","verified_users","filter_groups","search_preferences","selected_payment_plan","index_checkpoint","index_channels","vip_reminders","bot_preferences","banned_users","movie_requests","movie_popularity","ai_photo_usage","stream_settings")+vip_features.BACKUP_TABLES+movie_posts.BACKUP_TABLES+extras.BACKUP_TABLES+operations.BACKUP_TABLES+member_plus.BACKUP_TABLES
+    tables=("support_rate","users","members","plans","catalogue","stars_orders","payment_requests","fsub_channels","fsub_settings","fsub_env_state","delete_settings","pending_deletes","verification_settings","verified_users","filter_groups","search_preferences","selected_payment_plan","index_checkpoint","index_channels","vip_reminders","bot_preferences","banned_users","movie_requests","movie_popularity","ai_photo_usage","stream_settings","clone_assignments")+vip_features.BACKUP_TABLES+movie_posts.BACKUP_TABLES+extras.BACKUP_TABLES+operations.BACKUP_TABLES+member_plus.BACKUP_TABLES
     with psycopg.connect(os.environ["DATABASE_URL"],sslmode="require") as db:
         with db.cursor() as cur:
             cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
@@ -2835,12 +2935,12 @@ async def startup(app):
     await extras.load_settings(db_query,app.bot_data)
     await operations.load_settings(db_query,app.bot_data)
     try:
-        await asyncio.wait_for(help_catalog.sync_menus(app.bot,ADMIN),timeout=10)
+        await asyncio.wait_for(help_catalog.sync_menus(app.bot,ADMIN,admin_ids()[1:]),timeout=10)
     except Exception:
         logging.warning("Telegram command menu sync unavailable; /commands remains available")
     if not app.bot_data.get("preview_service") and media_stream.mtproto_configured():
         from quality_preview import PreviewService
-        service=media_stream.StreamService(app.bot,db_query,ADMIN)
+        service=media_stream.StreamService(app.bot,db_query,admin_ids())
         app.bot_data["preview_mt_service"]=service
         app.bot_data["preview_service"]=PreviewService(service)
     try:
@@ -2926,7 +3026,7 @@ async def vip_user_command(u,c):
         elif cmd=="gift": await vip_features.gift_recipient(u.effective_message,db_query,uid,value,lang,await price_settings.stars_plans(db_query))
         else: await vip_features.movie_details(u.effective_message,value[:150],lang)
         return
-    await vip_features.route(u,c,db_query,"vf:"+("search" if cmd=="smartsearch" else cmd),STARS_PLANS,owner=uid==ADMIN)
+    await vip_features.route(u,c,db_query,"vf:"+("search" if cmd=="smartsearch" else cmd),STARS_PLANS,owner=is_admin(uid))
 
 
 async def ops_user_action(u,c,action):
@@ -2937,7 +3037,7 @@ async def ops_user_action(u,c,action):
     if action=="last":
         await operations.last_file(m,db_query,uid)
     elif action=="recommend":
-        if uid!=ADMIN and not (await db_query("SELECT private_enabled FROM search_preferences WHERE id=1"))[0][0]:
+        if not is_admin(uid) and not (await db_query("SELECT private_enabled FROM search_preferences WHERE id=1"))[0][0]:
             await m.reply_text("Private searching is disabled.")
             return
         await operations.recommendations(m,db_query,uid)
@@ -2954,7 +3054,7 @@ async def ops_user_action(u,c,action):
 
 
 async def ops_admin_action(u,c,action):
-    if not operations.private(u) or u.effective_user.id!=ADMIN:
+    if not operations.private(u) or not is_admin(u.effective_user.id):
         return
     m=u.effective_message
     if action=="menu":
@@ -3000,7 +3100,7 @@ async def ops_command(u,c):
     owner={"/analytics":"analytics","/duplicates":"duplicates","/dbhealth":"dbhealth","/ticketsadmin":"inbox","/schedules":"schedules"}
     if cmd in member:
         await ops_user_action(u,c,member[cmd])
-    elif operations.private(u) and u.effective_user.id==ADMIN:
+    elif operations.private(u) and is_admin(u.effective_user.id):
         if cmd in owner:
             await ops_admin_action(u,c,owner[cmd])
         elif cmd=="/custombroadcast":
@@ -3048,7 +3148,7 @@ async def extra_command(u,c):
 
 
 async def speed_command(u,c):
-    if not u.effective_user or u.effective_user.id!=ADMIN or u.effective_chat.type!="private":
+    if not u.effective_user or not is_admin(u.effective_user.id) or u.effective_chat.type!="private":
         return
     then=time.perf_counter()
     try:
@@ -3082,6 +3182,7 @@ def run_bot():
     token=os.environ["BOT_TOKEN"]
     bot_id=clone_setup.token_bot_id(token)
     is_clone=clone_setup.clone_mode()
+    admin_ids()  # Validate delegate ID before any database or webhook changes.
     if is_clone:
         expected=clone_setup.clone_webhook_url(media_stream.browser_base(),os.getenv("KOYEB_PUBLIC_DOMAIN",""),os.getenv("WEBHOOK_SECRET",""))
         asyncio.run(clone_setup.verify_clone_token(token,expected))
@@ -3094,7 +3195,7 @@ def run_bot():
     app=(builder.updater(None) if use_stream else builder).build()
     app.add_handler(MessageHandler(filters.UpdateType.MESSAGE & (filters.ChatType.PRIVATE | filters.ChatType.GROUPS),chat_cleanup.incoming_handler(db_query,CLEANUP_EXCLUDED)),group=-5)
     app.add_handler(MessageHandler(filters.ChatType.PRIVATE & filters.COMMAND,support_reset_on_command),group=-4)
-    app.add_handler(MessageHandler(filters.ChatType.PRIVATE & filters.User(ADMIN) & ~filters.COMMAND & ~filters.SUCCESSFUL_PAYMENT,index_wizard_input),group=-3)
+    app.add_handler(MessageHandler(filters.ChatType.PRIVATE & filters.User(admin_ids()) & ~filters.COMMAND & ~filters.SUCCESSFUL_PAYMENT,index_wizard_input),group=-3)
     app.add_handler(PreCheckoutQueryHandler(stars_checkout),group=-2)
     app.add_handler(MessageHandler(filters.SUCCESSFUL_PAYMENT,stars_paid),group=-2)
     app.add_handler(CommandHandler("paysupport",paysupport),group=-2)
@@ -3128,7 +3229,7 @@ def run_bot():
     app.add_handler(CommandHandler("aiphotocancel",ai_photo_cancel))
     app.add_handler(CommandHandler("search",search))
     app.add_handler(CommandHandler("movies",search))
-    app.add_handler(CommandHandler(["ban","unban","maintenanceon","maintenanceoff","setwelcome","requests","admin","addmovie","deletemovie","addvip","removevip","setprice","setplans","setstars","members","users","broadcast","verifyon","verifyoff","setverify","indexstatus","logtest","index","indexstop","indexpause","indexresume","indexcancel","channel","setskip","fsubadd","fsubremove","fsubon","fsuboff","fsublist","deleteon","deleteoff","setdelete","verifystages","verifystatus","verifyresetme","groupfilteron","groupfilteroff","pmsearchon","pmsearchoff","protecton","protectoff","streamon","streamoff","streamstatus","clone","dashboard","post"],admin))
+    app.add_handler(CommandHandler(["ban","unban","maintenanceon","maintenanceoff","setwelcome","requests","admin","addmovie","deletemovie","addvip","removevip","setprice","setplans","setstars","members","users","broadcast","verifyon","verifyoff","setverify","indexstatus","logtest","index","indexstop","indexpause","indexresume","indexcancel","channel","setskip","fsubadd","fsubremove","fsubon","fsuboff","fsublist","deleteon","deleteoff","setdelete","verifystages","verifystatus","verifyresetme","groupfilteron","groupfilteroff","pmsearchon","pmsearchoff","protecton","protectoff","streamon","streamoff","streamstatus","clone","giveclone","dashboard","post"],admin))
     app.add_handler(ChatJoinRequestHandler(join_request))
     app.add_handler(ChatMemberHandler(membership_changed,ChatMemberHandler.CHAT_MEMBER))
     app.add_handler(CallbackQueryHandler(buttons))
@@ -3137,7 +3238,7 @@ def run_bot():
     app.add_handler(MessageHandler(filters.ChatType.PRIVATE & filters.TEXT & ~filters.COMMAND,text_search))
     app.add_handler(MessageHandler(filters.ChatType.GROUPS & filters.TEXT & ~filters.COMMAND,group_search))
     if use_stream:
-        asyncio.run(media_stream.run_webhook_and_media(app,db_query,ADMIN,startup,shutdown_delete))
+        asyncio.run(media_stream.run_webhook_and_media(app,db_query,admin_ids(),startup,shutdown_delete))
         return
     app.run_webhook(listen="0.0.0.0",port=int(os.getenv("PORT","8000")),url_path="telegram",webhook_url=(media_stream.browser_base() or os.environ["WEBHOOK_URL"].strip().rstrip("/"))+"/telegram",secret_token=os.environ["WEBHOOK_SECRET"],bootstrap_retries=5,allowed_updates=["message","callback_query","channel_post","chat_join_request","chat_member","pre_checkout_query"])
 

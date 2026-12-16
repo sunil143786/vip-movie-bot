@@ -159,7 +159,7 @@ class StreamService:
     def __init__(self,bot,sql,admin_id):
         self.bot=bot
         self.sql=sql
-        self.admin_id=admin_id
+        self.admin_ids=frozenset((admin_id,) if isinstance(admin_id,int) else admin_id)
         self.mt=None
         self.lock=asyncio.Lock()
         self.slots=asyncio.Semaphore(MAX_STREAMS)
@@ -210,9 +210,9 @@ class StreamService:
         name,fid,kind,size,uid,file_hash,protected,maintenance,banned,verify,premium,verified,fsub=rows[0]
         if protected or not fid or digest(fid)!=file_hash or not eligible(name,kind,size):
             raise web.HTTPForbidden(text="This file is not available for browser access.")
-        if (uid!=self.admin_id and (maintenance or banned)) or (verify and not premium and not verified):
+        if (uid not in self.admin_ids and (maintenance or banned)) or (verify and not premium and not verified):
             raise web.HTTPForbidden(text="Access expired. Return to the bot.")
-        if fsub and uid!=self.admin_id:
+        if fsub and uid not in self.admin_ids:
             required=await self.sql(
                 "SELECT f.id, EXISTS(SELECT 1 FROM fsub_requests r WHERE r.channel=f.id AND r.uid=%s) FROM fsub_channels f ORDER BY f.id",(uid,))
             try:
