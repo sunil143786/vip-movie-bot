@@ -83,6 +83,8 @@ create a fresh separate Neon/PostgreSQL project and deploy a **new Koyeb app**, 
 instance of the original service. The clone uses this same code, not a copied user database.
 
 ### Assign a clone to a member (two admins)
+
+Open /admin → Clone Bot → **Assign Clone • Example** for a full step-by-step Hindi/Hinglish example, including sample commands and member handoff.
 1. Ask the member to start your main bot and send `/myid`.
 2. In the main bot, as primary owner, send `/clone 123456789` (replace the example with their actual ID).
 3. Open **Deploy Assigned Clone**. A unique app name, your `ADMIN_ID`, and the recipient's `CLONE_ADMIN_ID` are prefilled. Create the new BotFather token and empty database yourself; set private secrets in the new Koyeb app. Do not give the recipient the hosting credentials.

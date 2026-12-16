@@ -240,3 +240,19 @@ class TestAssignedClone(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("clone",names)
         self.assertNotIn("giveclone",names)
         self.assertNotIn("backup",names)
+
+    async def test_assign_example_owner_only_and_complete(self):
+        for uid,chat_type,allowed in ((bot.ADMIN,"private",True),(202,"private",False),(bot.ADMIN,"group",False)):
+            u,c,m=self.update(uid,"/clone",chat_type=chat_type)
+            u.callback_query=NS(data="adm:cloneassign",message=m,answer=AsyncMock())
+            await bot.buttons(u,c)
+            if not allowed:
+                m.reply_text.assert_not_awaited()
+                continue
+            guide=m.reply_text.await_args.args[0]
+            self.assertEqual(guide,clone.ASSIGN_EXAMPLE)
+            self.assertEqual(m.reply_text.await_args.kwargs["parse_mode"],"HTML")
+            for expected in ("/myid","/clone 123456789","/giveclone 123456789 @MyNewCloneBot","CLONE_ADMIN_ID","Healthy","/admin","Send Clone Link"):
+                self.assertIn(expected,guide)
+            self.assertLess(len(guide.encode("utf-16-le"))//2,4096)
+            c.bot.send_message.assert_not_awaited()

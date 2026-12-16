@@ -876,7 +876,10 @@ async def buttons(u,c):
             if uid!=ADMIN:
                 return
             if action=="cloneassign":
-                await q.message.reply_text("🤖 ASSIGN CLONE\n\nAsk the member to send /myid in the main bot.\nExample: /clone 123456789\nBoth you and that member will be admins of the new clone. No token is needed in this chat.")
+                await q.message.reply_text(clone_setup.ASSIGN_EXAMPLE,parse_mode="HTML",reply_markup=InlineKeyboardMarkup([
+                    [InlineKeyboardButton("🤖 Open BotFather",url="https://t.me/BotFather")],
+                    [InlineKeyboardButton("◀️ Clone Setup",callback_data="adm:clone")],
+                    [InlineKeyboardButton("⚙️ Admin",callback_data="adm:refresh")]]))
             elif action.startswith("give:"):
                 await deliver_clone(q.message,c,action)
             else:
@@ -2162,7 +2165,7 @@ async def clone_setup_page(m,optional=False):
         [InlineKeyboardButton("🤖 Create new bot",url="https://t.me/BotFather")],
         [InlineKeyboardButton("🚀 Deploy Clone on Koyeb",url=clone_setup.deploy_url())],
         [InlineKeyboardButton("🧩 Optional Variables • Examples",callback_data="adm:cloneopts")],
-        [InlineKeyboardButton("👥 Assign Clone to Member",callback_data="adm:cloneassign")],
+        [InlineKeyboardButton("👥 Assign Clone • Example",callback_data="adm:cloneassign")],
         [InlineKeyboardButton("⚙️ Admin",callback_data="adm:refresh")]]))
 
 
@@ -2190,14 +2193,15 @@ async def clone_admin_command(m,c,cmd,args):
             "Set the new BOT_TOKEN, DATABASE_URL and WEBHOOK_SECRET privately in Koyeb. "
             "Check the new HTTPS domain and deploy. Keep hosting and tokens under your control.\n"
             "4. When the new bot is Healthy, test /admin from both accounts.\n"
-            f"5. Send /giveclone {member} @YourNewCloneBot to deliver its public link.\n\n"
+            f"5. Send /giveclone {member} @YourNewCloneBot to deliver its public link. Replace @YourNewCloneBot with the actual new bot username; check both IDs and confirm Send Clone Link.\n\n"
             "This prepares an independent app; it does not create or host a Telegram bot automatically.",
             reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🤖 BotFather",url="https://t.me/BotFather")],
                 [InlineKeyboardButton("🚀 Deploy Assigned Clone",url=url)],
-                [InlineKeyboardButton("🧩 Setup Help",callback_data="adm:cloneopts")]]))
+                [InlineKeyboardButton("🧩 Setup Help",callback_data="adm:cloneopts")],
+                [InlineKeyboardButton("📖 Full Example",callback_data="adm:cloneassign")]]))
         return
     if len(args)!=2 or not clone_setup.positive_id(args[0]) or not clone_setup.bot_username(args[1]):
-        await m.reply_text("Use /giveclone MEMBER_ID @NEW_BOT_USERNAME\nExample: /giveclone 123456789 @MyNewCloneBot")
+        await m.reply_text("Use /giveclone MEMBER_ID @NEW_BOT_USERNAME\nExample: /giveclone 123456789 @MyNewCloneBot\nReplace both sample values. First assign with /clone MEMBER_ID and deploy the new bot.",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("📖 Full Example",callback_data="adm:cloneassign")]]))
         return
     member=int(args[0])
     username=clone_setup.bot_username(args[1])
