@@ -26,6 +26,43 @@ Never commit their values. Docker installs the PostgreSQL connection pool depend
 from requirements.txt automatically. Existing variables remain supported; the optional
 Force Subscribe variables below simplify setup.
 
+## Clone Bot (independent deployment)
+
+The private `/admin` panel has a **Clone Bot** button (also `/clone`) with setup instructions.
+Deploy the original service on this updated branch first. Create a different bot in BotFather,
+create a fresh separate Neon/PostgreSQL project and deploy a **new Koyeb app**, not a second
+instance of the original service. The clone uses this same code, not a copied user database.
+
+[![Deploy Clone to Koyeb](https://www.koyeb.com/static/images/deploy/button.svg)](https://app.koyeb.com/deploy?type=git&repository=github.com%2Fsunil143786%2Fvip-movie-bot&branch=main&builder=dockerfile&name=vip-movie-clone&service_type=web&ports=8000%3Bhttp%3B%2F&env%5BCLONE_MODE%5D=1&env%5BPORT%5D=8000&env%5BWEBHOOK_URL%5D=https%3A%2F%2F%7B%7B+KOYEB_PUBLIC_DOMAIN+%7D%7D)
+
+On the new app, choose a unique name and an appropriate hosting plan. Use Dockerfile, branch
+`main`, and public HTTP port 8000. `CLONE_MODE=1`, `PORT=8000` and the new Koyeb public URL
+are prefilled; the app can fall back to `KOYEB_PUBLIC_DOMAIN` if `WEBHOOK_URL` is omitted.
+Only static non-secret values appear in the button URL. Set these in the new app's private
+environment/secret settings, never in a URL or Telegram message:
+
+- `BOT_TOKEN`: the **new** BotFather token; never use the original token.
+- `DATABASE_URL`: a fresh database with its own credentials; never reuse or branch/copy the original data.
+- `ADMIN_ID`: your Telegram numeric user ID.
+- `WEBHOOK_SECRET`: a new random secret, distinct from the original app.
+- `WEBHOOK_URL`: the new app's public HTTPS domain, if not using the provided Koyeb value.
+- Add the existing optional variables (including `API_ID`, `API_HASH`, `INDEX_CHANNEL_ID`,
+  `AUTH_CHANNEL`, `AUTH_CHANNEL_LINK`, `LOG_CHANNEL_ID`, `SOFTURL_API` and `OPENAI_API_KEY`)
+  as appropriate for the new bot. Give it the appropriate administrator permissions on the
+  channels you own or manage. Re-upload any welcome image or previous-receipt QR and configure
+  it specifically for this bot rather than reusing bot-specific file identifiers.
+
+The original keeps its files, members and settings; the clone starts with empty catalogue,
+users, payments, memberships and default settings. Index only authorized content in the clone.
+Its payment, support, verification and media controls work independently after configuration.
+Database ownership is bound to the stable Telegram bot ID before application migrations;
+clone mode refuses an unclaimed database containing legacy bot tables, and another bot ID is
+rejected even without clone mode. Token rotation for the same bot ID still works. Clone mode
+also checks the current Telegram webhook without changing it and refuses a different existing
+webhook or a URL mismatching the Koyeb app. These checks guard against accidental reuse,
+not permission to share credentials; always create a new bot and database. No actual tokens,
+user records, payment information or file IDs are copied or collected by the Clone Bot menu.
+
 ## Force Subscribe using Koyeb variables
 
 - `AUTH_CHANNEL` — Telegram channel/supergroup/group ID, e.g. `-1001234567890`.

@@ -9,6 +9,7 @@ import psycopg
 import asyncio
 import media_stream
 import force_subscribe
+import clone_setup
 from search_filters import FILTERS, PAGE_SIZE, build_where, filter_label
 from font_styles import generate_styles, MAX_FONT_TEXT, FONT_TTL
 from ai_photo import edit_photo, PRESETS as AI_PHOTO_PRESETS, MAX_PHOTO_BYTES, PHOTO_TTL, PER_USER_DAILY, TOTAL_DAILY, PhotoError
@@ -735,6 +736,9 @@ async def buttons(u,c):
                 await db_query("DELETE FROM stream_grants")
         if action=="verifystatus":
             await show_verification_status(u,c)
+            return
+        if action=="clone":
+            await clone_setup_page(q.message)
             return
         if action=="stream":
             rows=await db_query("UPDATE stream_settings SET enabled=NOT enabled WHERE id=1 RETURNING enabled")
@@ -1899,6 +1903,14 @@ async def indexed_channels(u,c):
 
 
 
+async def clone_setup_page(m):
+    # Called only through the private admin command or guarded callback.
+    await m.reply_text(clone_setup.SETUP_TEXT,reply_markup=InlineKeyboardMarkup([
+        [InlineKeyboardButton("🤖 Create new bot",url="https://t.me/BotFather")],
+        [InlineKeyboardButton("🚀 Deploy Clone on Koyeb",url=clone_setup.deploy_url())],
+        [InlineKeyboardButton("⚙️ Admin",callback_data="adm:refresh")]]))
+
+
 async def admin_panel(m,edit=False):
     now=int(time.time())
     stats=(await db_query(
@@ -1921,6 +1933,7 @@ async def admin_panel(m,edit=False):
     keys.append([InlineKeyboardButton("Verification details",callback_data="adm:verifystatus"),InlineKeyboardButton("Refresh Stats",callback_data="adm:refresh")])
     keys.append([InlineKeyboardButton("Streaming: "+("ON" if stream_enabled else "OFF"),callback_data="adm:stream"),
                  InlineKeyboardButton("🎬 Media Status",callback_data="adm:mediastatus")])
+    keys.append([InlineKeyboardButton("🤖 Clone Bot",callback_data="adm:clone")])
     await m.reply_text(f"⚙️ ADMIN CONTROL PANEL\nUsers: {users[0]}\nNew users (24h): {users[1]}\nActive VIP: {members}\nCatalogue: {files}\nUse /commands for advanced controls. /logs for errors. /speed for response checks.",reply_markup=InlineKeyboardMarkup(keys))
 
 async def access_guard(u,c):
@@ -2151,12 +2164,16 @@ async def admin(u,c):
             sql("UPDATE verification_settings SET hours=%s WHERE id=1",(hours,))
             await m.reply_text(f"New verifications last {hours} hours.")
             return
+        if cmd=="/clone":
+            if m.chat.type=="private":
+                await clone_setup_page(m)
+            return
         if cmd=="/admin":
             if m.chat.type=="private":
                 await admin_panel(m)
             return
         if cmd=="/commands":
-            await m.reply_text("/addmovie Name | Description | free\nUpload owned/licensed media with caption Name | Description | vip\n/deletemovie ID\n/addvip USER_ID month\n/removevip USER_ID\n/setprice week 9\n/members\n/users\n/broadcast Message\n/verifyon\n/verifyoff\n/setverify 12\n/indexstatus\n/logtest\n/index (forward last message or link)\n/channel\n/indexpause\n/indexresume\n/indexstop\n/fsubadd CHANNEL_ID [JOIN_LINK]\nOr set AUTH_CHANNEL and optional AUTH_CHANNEL_LINK\n/fsubremove CHANNEL_ID\n/fsubon\n/fsuboff\n/fsublist\n/deleteon\n/deleteoff\n/setdelete MINUTES\n/verifystages 1\n/verifystatus\n/verifyresetme\n/groupfilteron (in group)\n/groupfilteroff\n/pmsearchon | /pmsearchoff\n/protecton | /protectoff\n/streamon | /streamoff | /streamstatus")
+            await m.reply_text("/addmovie Name | Description | free\nUpload owned/licensed media with caption Name | Description | vip\n/deletemovie ID\n/addvip USER_ID month\n/removevip USER_ID\n/setprice week 9\n/members\n/users\n/broadcast Message\n/verifyon\n/verifyoff\n/setverify 12\n/indexstatus\n/logtest\n/index (forward last message or link)\n/channel\n/indexpause\n/indexresume\n/indexstop\n/fsubadd CHANNEL_ID [JOIN_LINK]\nOr set AUTH_CHANNEL and optional AUTH_CHANNEL_LINK\n/fsubremove CHANNEL_ID\n/fsubon\n/fsuboff\n/fsublist\n/deleteon\n/deleteoff\n/setdelete MINUTES\n/verifystages 1\n/verifystatus\n/verifyresetme\n/groupfilteron (in group)\n/groupfilteroff\n/pmsearchon | /pmsearchoff\n/protecton | /protectoff\n/streamon | /streamoff | /streamstatus\n/clone — separate bot setup")
             return
         if cmd=="/addmovie":
             n,d,v=map(str.strip," ".join(a).split("|",2))
@@ -2584,6 +2601,16 @@ def main():
 
 
 def run_bot():
+    # Validate isolation before any app migrations or webhook registration.
+    token=os.environ["BOT_TOKEN"]
+    bot_id=clone_setup.token_bot_id(token)
+    is_clone=clone_setup.clone_mode()
+    if is_clone:
+        expected=clone_setup.clone_webhook_url(media_stream.browser_base(),os.getenv("KOYEB_PUBLIC_DOMAIN",""),os.getenv("WEBHOOK_SECRET",""))
+        asyncio.run(clone_setup.verify_clone_token(token,expected))
+    connection=DB_POOL.connection() if DB_POOL is not None else psycopg.connect(os.environ["DATABASE_URL"],sslmode="require")
+    with connection as db:
+        clone_setup.claim_database(db,bot_id,is_clone)
     setup()
     use_stream=media_stream.configured()
     builder=Application.builder().token(os.environ["BOT_TOKEN"]).concurrent_updates(UserUpdateProcessor()).post_init(startup).post_stop(shutdown_delete)
@@ -2617,7 +2644,7 @@ def run_bot():
     app.add_handler(CommandHandler("aiphotocancel",ai_photo_cancel))
     app.add_handler(CommandHandler("search",search))
     app.add_handler(CommandHandler("movies",search))
-    app.add_handler(CommandHandler(["ban","unban","maintenanceon","maintenanceoff","setwelcome","requests","admin","commands","addmovie","deletemovie","addvip","removevip","setprice","members","users","broadcast","verifyon","verifyoff","setverify","indexstatus","logtest","index","indexstop","indexpause","indexresume","indexcancel","channel","setskip","fsubadd","fsubremove","fsubon","fsuboff","fsublist","deleteon","deleteoff","setdelete","verifystages","verifystatus","verifyresetme","groupfilteron","groupfilteroff","pmsearchon","pmsearchoff","protecton","protectoff","streamon","streamoff","streamstatus"],admin))
+    app.add_handler(CommandHandler(["ban","unban","maintenanceon","maintenanceoff","setwelcome","requests","admin","commands","addmovie","deletemovie","addvip","removevip","setprice","members","users","broadcast","verifyon","verifyoff","setverify","indexstatus","logtest","index","indexstop","indexpause","indexresume","indexcancel","channel","setskip","fsubadd","fsubremove","fsubon","fsuboff","fsublist","deleteon","deleteoff","setdelete","verifystages","verifystatus","verifyresetme","groupfilteron","groupfilteroff","pmsearchon","pmsearchoff","protecton","protectoff","streamon","streamoff","streamstatus","clone"],admin))
     app.add_handler(ChatJoinRequestHandler(join_request))
     app.add_handler(ChatMemberHandler(membership_changed,ChatMemberHandler.CHAT_MEMBER))
     app.add_handler(CallbackQueryHandler(buttons))

@@ -36,6 +36,8 @@ def browser_base():
     """
     try:
         raw=os.getenv("WEBHOOK_URL","").strip()
+        if not raw and os.getenv("CLONE_MODE","").strip().lower() in ("1","true","yes","on"):
+            raw=os.getenv("KOYEB_PUBLIC_DOMAIN","").strip()
         if re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.koyeb\.app(?:/telegram)?/?",raw,re.IGNORECASE):
             raw="https://"+raw
         url=urlparse(raw)
