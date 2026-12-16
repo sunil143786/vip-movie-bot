@@ -105,7 +105,7 @@ ADMIN_SECTIONS = (
         ("addvip", "USER_ID PLAN", "Grant VIP membership"),
         ("removevip", "USER_ID", "Remove VIP membership"),
         ("setprice", "PLAN PRICE", "Set legacy receipt plan price"),
-        ("makecode", "DAYS USES HOURS", "Generate a VIP redemption code"),
+        ("makecode", "DAYS [USES] [HOURS]", "Generate a VIP redemption code (defaults: 1 use, 24h)"),
         ("makecoupon", "PLAN PERCENT USES HOURS", "Create a Stars discount coupon"),
         ("verifyon", "", "Enable single-step verification"),
         ("verifyoff", "", "Disable verification"),

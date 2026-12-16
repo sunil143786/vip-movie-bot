@@ -165,8 +165,8 @@ are retained. File delivery has Save and Details alongside the existing buttons.
   checks and remove entries. History records successful deliveries, keeps up to 50 for
   30 days, and can be disabled or cleared. Private history is never shown to other users.
 - **Redeem code:** admin Dashboard has buttons to issue a one-use 7- or 30-day code,
-  valid for 24 hours. `/makecode DAYS USES HOURS` supports 1–365 days, 1–100 users,
-  1–720 hours. Only a hash is stored; one redemption per user, remaining uses and
+  valid for 24 hours. `/makecode DAYS [USES] [HOURS]` supports 1–365 days, 1–100 users,
+  1–720 hours. For example /makecode 2 defaults to one user and 24 hours to redeem. Only the configured ADMIN_ID may create codes; a private non-owner request receives an explicit permission message rather than being silently ignored. Only a hash is stored; one redemption per user, remaining uses and
   expiry are checked atomically. Codes add time to existing valid Premium. Send the full VJ-… code alone in the normal private bot chat (no command or button needed). Existing /redeem and Redeem Code button still work; active support or other input modes take priority.
 - **Gift VIP:** enter the recipient's numeric Telegram ID (must already have started
   this bot), choose a duration, review the Stars invoice and pay once. The recipient,

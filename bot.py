@@ -2188,6 +2188,40 @@ async def request_movie(u,c):
     await send_log(c,f"#MovieRequest {rid}\nTitle: {title}")
     await u.effective_message.reply_text(f"Request #{rid} saved.")
 
+async def makecode_command(u,c):
+    """Owner-only code creation with explicit feedback instead of silent denial."""
+    if not u.effective_user or not u.effective_chat:
+        return
+    m=u.effective_message
+    uid=u.effective_user.id
+    if u.effective_chat.type!="private":
+        if uid==ADMIN:
+            await m.reply_text("Open the private bot chat to generate a redeem code.")
+        return
+    if uid!=ADMIN:
+        await m.reply_text(
+            "🔒 Redeem code generation is admin-only.\n"
+            f"Your Telegram user ID: {uid}\n\n"
+            "If this is your own bot, compare /myid with ADMIN_ID in your Koyeb service settings. "
+            "Use the configured admin account. Access has not been granted.")
+        return
+    args=list(c.args or [])
+    if not 1<=len(args)<=3 or not all(x.isascii() and x.isdecimal() and len(x)<=4 for x in args):
+        await m.reply_text("🎟️ GENERATE REDEEM CODE\n\n"
+                           "/makecode DAYS [USES] [HOURS]\n"
+                           "Example: /makecode 2 (2 days, 1 user, 24h validity)\n"
+                           "Example: /makecode 30 5 24 (30 days, up to 5 users, 24h validity).")
+        return
+    days=int(args[0])
+    uses=int(args[1]) if len(args)>1 else 1
+    hours=int(args[2]) if len(args)>2 else 24
+    try:
+        await vip_features.make_code(m,db_query,days,uses,hours)
+    except Exception as exc:
+        logging.warning("Redeem code generation failed: %s",type(exc).__name__)
+        await m.reply_text("Could not confirm redeem code generation. Check /logs or the deployment runtime logs, then try again.")
+
+
 async def admin(u,c):
     if not u.effective_user or u.effective_user.id!=ADMIN:
         return
@@ -2396,12 +2430,6 @@ async def admin(u,c):
             return
         if cmd=="/dashboard":
             if m.chat.type=="private": await vip_features.admin_dashboard(m,db_query)
-            return
-        if cmd=="/makecode":
-            if m.chat.type=="private":
-                if len(a)!=3 or not all(x.isascii() and x.isdecimal() and len(x)<=4 for x in a):
-                    await m.reply_text("Use /makecode DAYS USES HOURS")
-                else: await vip_features.make_code(m,db_query,*map(int,a))
             return
         if cmd=="/clone":
             if m.chat.type=="private":
@@ -3041,6 +3069,7 @@ def run_bot():
     app.add_handler(CommandHandler("about",about_page))
     app.add_handler(CommandHandler("verify",verification_link))
     app.add_handler(CommandHandler("myid",myid))
+    app.add_handler(CommandHandler("makecode",makecode_command))
     app.add_handler(CommandHandler("font",font_command))
     app.add_handler(CommandHandler("fontcancel",font_cancel))
     app.add_handler(CommandHandler("voice",voice_command))
@@ -3049,7 +3078,7 @@ def run_bot():
     app.add_handler(CommandHandler("aiphotocancel",ai_photo_cancel))
     app.add_handler(CommandHandler("search",search))
     app.add_handler(CommandHandler("movies",search))
-    app.add_handler(CommandHandler(["ban","unban","maintenanceon","maintenanceoff","setwelcome","requests","admin","addmovie","deletemovie","addvip","removevip","setprice","members","users","broadcast","verifyon","verifyoff","setverify","indexstatus","logtest","index","indexstop","indexpause","indexresume","indexcancel","channel","setskip","fsubadd","fsubremove","fsubon","fsuboff","fsublist","deleteon","deleteoff","setdelete","verifystages","verifystatus","verifyresetme","groupfilteron","groupfilteroff","pmsearchon","pmsearchoff","protecton","protectoff","streamon","streamoff","streamstatus","clone","dashboard","makecode","post"],admin))
+    app.add_handler(CommandHandler(["ban","unban","maintenanceon","maintenanceoff","setwelcome","requests","admin","addmovie","deletemovie","addvip","removevip","setprice","members","users","broadcast","verifyon","verifyoff","setverify","indexstatus","logtest","index","indexstop","indexpause","indexresume","indexcancel","channel","setskip","fsubadd","fsubremove","fsubon","fsuboff","fsublist","deleteon","deleteoff","setdelete","verifystages","verifystatus","verifyresetme","groupfilteron","groupfilteroff","pmsearchon","pmsearchoff","protecton","protectoff","streamon","streamoff","streamstatus","clone","dashboard","post"],admin))
     app.add_handler(ChatJoinRequestHandler(join_request))
     app.add_handler(ChatMemberHandler(membership_changed,ChatMemberHandler.CHAT_MEMBER))
     app.add_handler(CallbackQueryHandler(buttons))
