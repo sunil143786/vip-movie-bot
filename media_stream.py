@@ -299,6 +299,7 @@ async def run_webhook_and_media(ptb,sql,admin_id,startup,shutdown):
     """Use the existing Koyeb HTTPS webhook and port with extra browser routes."""
     secret=os.environ["WEBHOOK_SECRET"]
     service=StreamService(ptb.bot,sql,admin_id)
+    from quality_preview import PreviewService
     web_app=create_web_app(ptb,service,secret)
     runner=web.AppRunner(web_app,access_log=None,shutdown_timeout=5)
     stop=asyncio.Event()
@@ -310,6 +311,7 @@ async def run_webhook_and_media(ptb,sql,admin_id,startup,shutdown):
         await ptb.initialize()
         initialized=True
         ptb.bot_data["stream_server"]=True
+        ptb.bot_data["preview_service"]=PreviewService(service)
         await startup(ptb)
         await ptb.start()
         await runner.setup()

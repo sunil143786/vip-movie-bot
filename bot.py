@@ -829,6 +829,10 @@ async def buttons(u,c):
             await q.message.reply_text("Trending files • last 7 days",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(n[:65]+f" ({count})",callback_data=f"movie:{i}")] for i,n,count in rows]+[[InlineKeyboardButton("Home",callback_data="home")]]))
     elif d=="requestmovie":
         await q.message.reply_text("Send /request followed by the movie title. Only licensed or authorized content can be added.")
+    elif d.startswith("quality:"):
+        value=d.split(":",1)[1]
+        if value.isascii() and value.isdecimal() and 0<int(value)<=9223372036854775807:
+            await quality_request(u,c,int(value))
     elif d.startswith("movie:"):
         await deliver_file(u,c,int(d.split(":")[1]))
 
@@ -851,6 +855,86 @@ async def browser_buttons(c,uid,movie_id,name,fid,kind,size,protected,delete_ena
     base=os.environ["WEBHOOK_URL"].strip().rstrip("/")
     return [[InlineKeyboardButton("▶️ Watch Online",url=base+"/watch/"+token),
              InlineKeyboardButton("⬇️ Download",url=base+"/download/"+token)]]
+
+
+def quality_button(c,is_premium,movie_id,name,kind,size):
+    service=getattr(c,"bot_data",{}).get("preview_service")
+    if is_premium and service and service.available and media_stream.eligible(name,kind,size):
+        return [InlineKeyboardButton("📸 Quality Preview",callback_data=f"quality:{movie_id}")]
+    return []
+
+
+async def quality_request(u,c,movie_id):
+    """Only an active premium member can request a real frame in private chat."""
+    if u.effective_chat.type!="private" or not u.effective_user:
+        return
+    uid=u.effective_user.id
+    m=u.effective_message
+    if not await asyncio.to_thread(active,uid):
+        await m.reply_text("💎 Quality Preview is available only to active Premium members.",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("💎 Buy Premium",callback_data="plans")]]))
+        return
+    if not await subscription_ok(u,c,movie_id):
+        return
+    service=c.bot_data.get("preview_service")
+    if not service:
+        await m.reply_text("Quality Preview is temporarily unavailable.")
+        return
+    rows=await db_query("SELECT name,file_id,kind,file_size FROM catalogue WHERE id=%s",(movie_id,))
+    if not rows or not rows[0][1] or not media_stream.eligible(rows[0][0],rows[0][2],rows[0][3]):
+        await m.reply_text("Quality Preview unavailable for this file.")
+        return
+    blocked=service.reserve(uid)
+    if blocked:
+        await m.reply_text(blocked)
+        return
+    try:
+        await m.reply_text("📸 Preparing an actual frame from the video. Please wait…")
+        c.application.create_task(quality_worker(u,c,movie_id,rows[0],service),update=u)
+    except BaseException:
+        service.release()
+        raise
+
+
+async def quality_worker(u,c,movie_id,media,service):
+    import io
+    try:
+        name,fid,kind,size=media
+        frame=await service.generate(name,fid,kind,size)
+        uid=u.effective_user.id
+        m=u.effective_message
+        # Do not send a result if membership expired, access was revoked, or
+        # the catalogue entry changed while FFmpeg was working.
+        gate=await db_query(
+            "SELECT EXISTS(SELECT 1 FROM members WHERE id=%s AND expiry>%s),"
+            "EXISTS(SELECT 1 FROM banned_users WHERE uid=%s),maintenance FROM bot_preferences WHERE id=1",
+            (uid,int(time.time()),uid))
+        current=await db_query("SELECT file_id FROM catalogue WHERE id=%s",(movie_id,))
+        if (not gate or not gate[0][0] or (uid!=ADMIN and (gate[0][1] or gate[0][2]))
+                or not current or current[0][0]!=fid):
+            await m.reply_text("Quality Preview cancelled: access changed. Request the file again.")
+            return
+        if not await subscription_ok(u,c,movie_id):
+            return
+        minutes,seconds=divmod(int(frame.timestamp),60)
+        hours,minutes=divmod(minutes,60)
+        caption=f"📸 QUALITY PREVIEW • PREMIUM\n\n{(name or 'Video')[:600]}\nSource: {frame.width} × {frame.height} • {frame.codec.upper()}\nFrame: {hours:02d}:{minutes:02d}:{seconds:02d}\nActual video frame (preview image resized if needed)."
+        photo=io.BytesIO(frame.image)
+        photo.name="quality-preview.jpg"
+        sent=await m.reply_photo(photo=photo,caption=caption,protect_content=True)
+        settings=await db_query("SELECT enabled,minutes FROM delete_settings WHERE id=1")
+        if settings and settings[0][0]:
+            await db_query("INSERT INTO pending_deletes VALUES (%s,%s,%s) ON CONFLICT DO NOTHING",
+                           (sent.chat_id,sent.message_id,int(time.time())+settings[0][1]*60))
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        logging.warning("Quality preview generation or delivery failed")
+        try:
+            await u.effective_message.reply_text("Could not prepare a video frame right now. Try again later or open the file in Telegram.")
+        except Exception:
+            pass
+    finally:
+        service.release()
 
 
 async def deliver_file(u,c,movie_id,batch_key=None):
@@ -884,6 +968,9 @@ async def deliver_file(u,c,movie_id,batch_key=None):
             keys=await browser_buttons(c,uid,movie_id,n,fid,kind,file_size,protected,enabled,minutes)
             if keys:
                 caption+="\n🔗 Private browser links expire; do not share them."
+            preview=quality_button(c,is_premium,movie_id,n,kind,file_size)
+            if preview:
+                keys.append(preview)
             keys.append([InlineKeyboardButton("💎 Premium",callback_data="plans"),InlineKeyboardButton("🏠 Home",callback_data="home")])
             sent=await send(fid,caption=caption,protect_content=protected,reply_markup=InlineKeyboardMarkup(keys))
             if uid!=ADMIN:
