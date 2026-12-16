@@ -8,6 +8,7 @@ import logging
 import psycopg
 import asyncio
 import media_stream
+import force_subscribe
 from search_filters import FILTERS, PAGE_SIZE, build_where, filter_label
 from font_styles import generate_styles, MAX_FONT_TEXT, FONT_TTL
 from ai_photo import edit_photo, PRESETS as AI_PHOTO_PRESETS, MAX_PHOTO_BYTES, PHOTO_TTL, PER_USER_DAILY, TOTAL_DAILY, PhotoError
@@ -123,6 +124,8 @@ def setup():
     sql("CREATE TABLE IF NOT EXISTS pending_deletes (chat BIGINT, message BIGINT, due BIGINT, PRIMARY KEY(chat,message))")
     sql("CREATE TABLE IF NOT EXISTS fsub_requests (channel BIGINT, uid BIGINT, PRIMARY KEY(channel,uid))")
     sql("CREATE TABLE IF NOT EXISTS fsub_channels (id BIGINT PRIMARY KEY, link TEXT NOT NULL)")
+    sql("ALTER TABLE fsub_channels ADD COLUMN IF NOT EXISTS env_managed BOOLEAN NOT NULL DEFAULT FALSE")
+    sql("CREATE TABLE IF NOT EXISTS fsub_env_state (id INTEGER PRIMARY KEY,signature TEXT NOT NULL)")
     sql("CREATE TABLE IF NOT EXISTS fsub_settings (id INTEGER PRIMARY KEY, enabled BOOLEAN NOT NULL)")
     sql("INSERT INTO fsub_settings VALUES (1,FALSE) ON CONFLICT DO NOTHING")
     sql("CREATE TABLE IF NOT EXISTS users (id BIGINT PRIMARY KEY)")
@@ -682,7 +685,7 @@ async def subscription_ok(u,c,movie_id,batch_key=None):
         await u.effective_message.reply_text("Membership check unavailable. Please try later.")
         return False
     if missing:
-        keys=[[InlineKeyboardButton(f"📢 Join Channel {i}",url=link)] for i,link in enumerate(missing,1)]
+        keys=[[InlineKeyboardButton("📢 Join Now" if len(missing)==1 else f"📢 Join Channel {i}",url=link)] for i,link in enumerate(missing,1)]
         keys.append([InlineKeyboardButton("✅ Try Again",callback_data=f"batchget:{batch_key}" if batch_key else f"movie:{movie_id}")])
         await u.effective_message.reply_text("Join the required channels, then tap Try Again.",reply_markup=InlineKeyboardMarkup(keys))
         return False
@@ -707,7 +710,7 @@ async def buttons(u,c):
         if action in toggles:
             table=toggles[action][0]
             if action=="fsub" and not sql("SELECT id FROM fsub_channels LIMIT 1"):
-                await q.message.reply_text("Add channels using /fsubadd first.")
+                await q.message.reply_text("Set AUTH_CHANNEL and optional AUTH_CHANNEL_LINK in deployment variables, or use /fsubadd CHANNEL_ID. Check /fsublist for setup status.")
                 return
             if action=="verify" and not os.getenv("SOFTURL_API","").strip():
                 await q.message.reply_text("Configure SOFTURL_API first.")
@@ -1664,37 +1667,55 @@ async def admin(u,c):
                 await m.reply_text("Auto delete updated for future deliveries.")
             return
         if cmd=="/fsubadd":
-            channel=int(a[0])
-            link=a[1]
-            parsed=urlparse(link)
-            if channel>=0 or parsed.scheme!="https" or parsed.netloc!="t.me" or not parsed.path.strip("/"):
-                raise ValueError()
-            try:
-                chat=await c.bot.get_chat(channel)
-                member=await c.bot.get_chat_member(channel,c.bot.id)
-                if chat.type!="channel" or member.status not in ("administrator","creator"):
-                    raise ValueError()
-            except Exception:
-                await m.reply_text("Make bot admin in the channel and check its ID.")
+            if m.chat.type!="private":
                 return
-            sql("INSERT INTO fsub_channels VALUES (%s,%s) ON CONFLICT(id) DO UPDATE SET link=EXCLUDED.link",(channel,link))
-            await m.reply_text("Force subscribe channel saved. Ensure the join link matches the channel.")
+            if not a or len(a)>2:
+                await m.reply_text("Use /fsubadd CHANNEL_ID [JOIN_LINK], or set AUTH_CHANNEL in variables.")
+                return
+            try:
+                channel=force_subscribe.channel_id(a[0])
+                link=force_subscribe.join_link(a[1]) if len(a)==2 else None
+                existing=await db_query("SELECT link,env_managed FROM fsub_channels WHERE id=%s",(channel,))
+                if existing and existing[0][1]:
+                    await m.reply_text("This channel uses AUTH_CHANNEL variables. Edit those variables and redeploy.")
+                    return
+                link=await force_subscribe.resolve(c.bot,channel,link,existing[0][0] if existing and not link else None)
+            except force_subscribe.FsubConfigError as exc:
+                await m.reply_text(str(exc))
+                return
+            await db_query("INSERT INTO fsub_channels(id,link,env_managed) VALUES (%s,%s,FALSE) ON CONFLICT(id) DO UPDATE SET link=EXCLUDED.link",(channel,link))
+            await m.reply_text("Force Subscribe chat saved. Use /fsubon to enable it. Ensure any supplied private link matches the chat ID.")
             return
         if cmd=="/fsubremove":
-            sql("DELETE FROM fsub_requests WHERE channel=%s",(int(a[0]),))
-            sql("DELETE FROM fsub_channels WHERE id=%s",(int(a[0]),))
+            if m.chat.type!="private":
+                return
+            channel=force_subscribe.channel_id(a[0])
+            rows=await db_query("SELECT env_managed FROM fsub_channels WHERE id=%s",(channel,))
+            if rows and rows[0][0]:
+                await m.reply_text("Remove or change AUTH_CHANNEL and AUTH_CHANNEL_LINK in variables, then redeploy.")
+                return
+            await db_query("DELETE FROM fsub_requests WHERE channel=%s",(channel,))
+            await db_query("DELETE FROM fsub_channels WHERE id=%s",(channel,))
+            await db_query("UPDATE fsub_settings SET enabled=FALSE WHERE id=1 AND NOT EXISTS(SELECT 1 FROM fsub_channels)")
             await m.reply_text("Channel removed.")
             return
         if cmd in ("/fsubon","/fsuboff"):
-            if cmd=="/fsubon" and not sql("SELECT id FROM fsub_channels LIMIT 1"):
-                await m.reply_text("Add a channel first.")
+            if m.chat.type!="private":
                 return
-            sql("UPDATE fsub_settings SET enabled=%s WHERE id=1",(cmd=="/fsubon",))
+            if cmd=="/fsubon" and not (await db_query("SELECT id FROM fsub_channels LIMIT 1")):
+                await m.reply_text("Set AUTH_CHANNEL and optional AUTH_CHANNEL_LINK in deployment variables, or use /fsubadd CHANNEL_ID. Check /fsublist for setup status.")
+                return
+            await db_query("UPDATE fsub_settings SET enabled=%s WHERE id=1",(cmd=="/fsubon",))
             await m.reply_text("Force subscribe enabled." if cmd=="/fsubon" else "Force subscribe disabled.")
             return
         if cmd=="/fsublist":
-            enabled=sql("SELECT enabled FROM fsub_settings WHERE id=1")[0][0]
-            await m.reply_text(f"Force subscribe: {enabled}\n"+ "\n".join(str(i) for i,link in sql("SELECT id,link FROM fsub_channels")))
+            if m.chat.type!="private":
+                return
+            enabled=(await db_query("SELECT enabled FROM fsub_settings WHERE id=1"))[0][0]
+            chats=await db_query("SELECT id,env_managed FROM fsub_channels ORDER BY id")
+            setup_status=c.bot_data.get("fsub_env_status","Environment setup status unavailable.")
+            details="\n".join(f"{cid} • {'Variables' if managed else 'Manual'}" for cid,managed in chats) or "No configured chats."
+            await m.reply_text(f"Force Subscribe: {'ON' if enabled else 'OFF'}\n{details}\n\n{setup_status}\nUse /fsubon or /fsuboff to change the gate.")
             return
         if cmd=="/setskip":
             await m.reply_text("Use /index. It will ask how many messages to skip before confirmation.")
@@ -1760,7 +1781,7 @@ async def admin(u,c):
                 await admin_panel(m)
             return
         if cmd=="/commands":
-            await m.reply_text("/addmovie Name | Description | free\nUpload owned/licensed media with caption Name | Description | vip\n/deletemovie ID\n/addvip USER_ID month\n/removevip USER_ID\n/setprice week 9\n/members\n/users\n/broadcast Message\n/verifyon\n/verifyoff\n/setverify 12\n/indexstatus\n/logtest\n/index (forward last message or link)\n/channel\n/indexpause\n/indexresume\n/indexstop\n/fsubadd CHANNEL_ID JOIN_LINK\n/fsubremove CHANNEL_ID\n/fsubon\n/fsuboff\n/fsublist\n/deleteon\n/deleteoff\n/setdelete MINUTES\n/verifystages 1\n/verifystatus\n/verifyresetme\n/groupfilteron (in group)\n/groupfilteroff\n/pmsearchon | /pmsearchoff\n/protecton | /protectoff\n/streamon | /streamoff | /streamstatus")
+            await m.reply_text("/addmovie Name | Description | free\nUpload owned/licensed media with caption Name | Description | vip\n/deletemovie ID\n/addvip USER_ID month\n/removevip USER_ID\n/setprice week 9\n/members\n/users\n/broadcast Message\n/verifyon\n/verifyoff\n/setverify 12\n/indexstatus\n/logtest\n/index (forward last message or link)\n/channel\n/indexpause\n/indexresume\n/indexstop\n/fsubadd CHANNEL_ID [JOIN_LINK]\nOr set AUTH_CHANNEL and optional AUTH_CHANNEL_LINK\n/fsubremove CHANNEL_ID\n/fsubon\n/fsuboff\n/fsublist\n/deleteon\n/deleteoff\n/setdelete MINUTES\n/verifystages 1\n/verifystatus\n/verifyresetme\n/groupfilteron (in group)\n/groupfilteroff\n/pmsearchon | /pmsearchoff\n/protecton | /protectoff\n/streamon | /streamoff | /streamstatus")
             return
         if cmd=="/addmovie":
             n,d,v=map(str.strip," ".join(a).split("|",2))
@@ -2015,7 +2036,7 @@ async def delete_worker(app):
 
 def backup_payload():
     import json,gzip
-    tables=("users","members","plans","catalogue","stars_orders","payment_requests","fsub_channels","fsub_settings","delete_settings","pending_deletes","verification_settings","verified_users","filter_groups","search_preferences","selected_payment_plan","index_checkpoint","index_channels","vip_reminders","bot_preferences","banned_users","movie_requests","movie_popularity","ai_photo_usage","stream_settings")
+    tables=("users","members","plans","catalogue","stars_orders","payment_requests","fsub_channels","fsub_settings","fsub_env_state","delete_settings","pending_deletes","verification_settings","verified_users","filter_groups","search_preferences","selected_payment_plan","index_checkpoint","index_channels","vip_reminders","bot_preferences","banned_users","movie_requests","movie_popularity","ai_photo_usage","stream_settings")
     with psycopg.connect(os.environ["DATABASE_URL"],sslmode="require") as db:
         with db.cursor() as cur:
             cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
@@ -2084,6 +2105,15 @@ async def shutdown_delete(app):
 
 async def startup(app):
     import asyncio
+    try:
+        app.bot_data["fsub_env_status"]=await asyncio.wait_for(
+            force_subscribe.sync_environment(app.bot,db_query),timeout=25)
+    except force_subscribe.FsubConfigError as exc:
+        app.bot_data["fsub_env_status"]="AUTH_CHANNEL setup failed: "+str(exc)+" Existing settings retained."
+        logging.warning("Force Subscribe environment setup invalid")
+    except Exception:
+        app.bot_data["fsub_env_status"]="AUTH_CHANNEL setup unavailable. Existing settings retained. Check bot admin rights and retry deployment."
+        logging.warning("Force Subscribe environment setup unavailable")
     app.bot_data["delete_task"]=asyncio.create_task(delete_worker(app))
     app.bot_data["maintenance_task"]=asyncio.create_task(maintenance_worker(app))
     rows=sql("SELECT channel,next_id,last_id,transport FROM index_checkpoint WHERE id=1 AND resume_enabled AND next_id<=last_id")

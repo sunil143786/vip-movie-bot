@@ -23,7 +23,29 @@ Existing variables are unchanged:
 
 Optional OPENAI_API_KEY enables AI Photo for active Premium users.
 Never commit their values. Docker installs the PostgreSQL connection pool dependency
-from requirements.txt automatically; no new environment variables are needed.
+from requirements.txt automatically. Existing variables remain supported; the optional
+Force Subscribe variables below simplify setup.
+
+## Force Subscribe using Koyeb variables
+
+- `AUTH_CHANNEL` — Telegram channel/supergroup/group ID, e.g. `-1001234567890`.
+- `AUTH_CHANNEL_LINK` — optional matching Telegram join link. If omitted, the bot
+  uses a public username or creates an additional private direct-join invite.
+  For automatic private invites, grant the bot permission to invite users.
+- Make the bot an administrator in the specified chat before deploying. A valid
+  new/changed configuration automatically enables Force Subscribe. The existing
+  manual chats and database are retained. Changing the ID replaces the previous
+  variable-managed chat; removing both variables removes that managed chat only.
+  An explicit /fsuboff remains off across restarts until the variables change.
+- /fsublist reports whether configuration succeeded and the gate is ON/OFF.
+  If setup fails, the previous working settings remain unchanged. A manually
+  supplied private invite cannot be matched to a chat ID by the Bot API; use
+  the correct link for the selected channel/group. Never commit private invites.
+- /fsubadd CHANNEL_ID [JOIN_LINK] still works; with only the ID it resolves a
+  public link or creates a private invite. /fsubon and /fsuboff remain available.
+  The gate continues to apply to file deliveries, browser streams and quality
+  previews for both free and premium users (existing bot-owner exemption remains).
+  Join-request links retain the existing pending-request access behavior.
 
 ## Response performance
 
