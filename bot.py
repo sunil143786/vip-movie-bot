@@ -629,7 +629,7 @@ async def listing(m,c,mode="all",name="",page=0,edit=False,quality="all",languag
     requester=requester if group else None
     key=secrets.token_hex(6)
     states=c.user_data.setdefault("search_pages",{})
-    state=dict(mode=mode,name=corrected or name,selections=selections,page=page,chat=m.chat_id,ids=[r[0] for r in rows],created=int(time.time()),strict=strict,requester=requester)
+    state=dict(mode=mode,name=corrected or name,selections=selections,page=page,pages=pages,chat=m.chat_id,ids=[r[0] for r in rows],created=int(time.time()),strict=strict,requester=requester)
     states[key]=state
     while len(states)>30:
         states.pop(next(iter(states)))
@@ -674,7 +674,7 @@ async def listing(m,c,mode="all",name="",page=0,edit=False,quality="all",languag
     nav=[]
     if page>0:
         nav.append(InlineKeyboardButton("⪻ ʙᴀᴄᴋ",callback_data=f"pg:{key}:{page-1}"))
-    nav.append(InlineKeyboardButton(f"ᴘᴀɢᴇ {page+1}/{pages}",callback_data="noop"))
+    nav.append(InlineKeyboardButton(f"ᴘᴀɢᴇ {page+1}/{pages}",callback_data=f"jump:{key}:0" if pages>1 else "noop"))
     if page+1<pages:
         nav.append(InlineKeyboardButton("ɴᴇxᴛ ⪼",callback_data=f"pg:{key}:{page+1}"))
     keys.append(nav)
@@ -697,6 +697,43 @@ async def listing(m,c,mode="all",name="",page=0,edit=False,quality="all",languag
     return True
 
 
+async def page_jump_menu(m,key,state,raw,requester):
+    """Bounded inline-UI only: no capturing unrelated group chat messages."""
+    from html import escape
+    pages=max(1,int(state.get("pages",1)))
+    current=max(1,min(pages,int(state["page"])+1))
+    if not raw or not raw.isascii() or not raw.isdecimal() or len(raw)>19:
+        return
+    number=int(raw)
+    if number>pages:
+        return
+    def go(page,label=None):
+        # User-facing page numbers are 1-based; query offsets are 0-based.
+        return InlineKeyboardButton(label or (f"✓ {page}" if page==current else str(page)),
+                                    callback_data=f"pg:{key}:{page-1}")
+    def enter(value,label):
+        return InlineKeyboardButton(label,callback_data=f"jump:{key}:{value}" if 0<=value<=pages and value!=number else "noop")
+    text=(f"📄 <b>Choose Page</b>\n\n"
+          f"Search: {escape(state['name'] or state['mode'].title())}\n"
+          f"Current page: {current}/{pages}")
+    mention=requester_line(requester)
+    if m.chat.type in ("group","supergroup") and mention:
+        text+="\n"+mention
+    if pages<=24:
+        text+="\n\nSelect the page number you want."
+        keys=[[go(n) for n in range(start,min(start+4,pages+1))] for start in range(1,pages+1,4)]
+    else:
+        text+=f"\n\nEnter a page number (1–{pages}) using the keypad.\nSelected: <b>{number if number else '—'}</b>"
+        nearby=range(max(1,current-1),min(pages,current+1)+1)
+        keys=[[go(1,"⏮ First"),go(pages,"Last ⏭")],[go(i) for i in nearby]]
+        for start in (1,4,7):
+            keys.append([enter(number*10+i,str(i)) for i in range(start,start+3)])
+        keys.append([enter(number//10,"⌫"),enter(number*10,"0"),enter(0,"Clear")])
+        keys.append([go(number,f"✅ Go to page {number}") if number else InlineKeyboardButton("Enter a page number",callback_data="noop")])
+    keys.append([go(current,"⪻ Back to Results")])
+    await m.edit_text(text,parse_mode="HTML",reply_markup=InlineKeyboardMarkup(keys))
+
+
 async def search_callback(u,c,d):
     q=u.callback_query
     parts=d.split(":")
@@ -713,6 +750,10 @@ async def search_callback(u,c,d):
         return
     requester=state.get("requester") if "requester" in state else (
         result_requester(u.effective_user) if q.message.chat.type in ("group","supergroup") else None)
+    if action=="jump":
+        if len(parts)==3:
+            await page_jump_menu(q.message,key,state,parts[2],requester)
+        return
     if action=="fm":
         kind=parts[2]
         if kind not in FILTERS:
@@ -755,7 +796,11 @@ async def search_callback(u,c,d):
         selections[FILTERS[kind][0]]=value
         page=0
     elif action=="pg":
+        if len(parts)!=3 or not parts[2].isascii() or not parts[2].isdecimal() or len(parts[2])>19:
+            return
         page=int(parts[2])
+        if "pages" in state and page>=state["pages"]:
+            return
     elif action=="reset":
         selections={k:"all" for k in selections}
         page=0
@@ -979,7 +1024,7 @@ async def buttons(u,c):
         await listing(q.message,c,d)
     elif d=="noop":
         return
-    elif d.split(":")[0] in ("fm","pg","apply","reset","batch","batchyes"):
+    elif d.split(":")[0] in ("fm","pg","jump","apply","reset","batch","batchyes"):
         await search_callback(u,c,d)
     elif d=="verify" or d.startswith("verify:"):
         await verification_link(u,c,int(d.split(":")[1]) if ":" in d else None)

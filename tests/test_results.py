@@ -189,3 +189,55 @@ class TestGroupResultHeader(unittest.IsolatedAsyncioTestCase):
     def test_bot_or_invalid_user_not_mentioned(self):
         self.assertIsNone(bot.result_requester(NS(id=999,is_bot=True,full_name="Bot")))
         self.assertIsNone(bot.result_requester(NS(id=-1002,is_bot=False,full_name="Group")))
+
+
+class TestPageJump(unittest.IsolatedAsyncioTestCase):
+    async def test_small_page_grid_and_jump(self):
+        u,c,m=TestResultMenus().context()
+        with patch.object(bot,"sql",side_effect=TestResultMenus().query()):
+            await bot.listing(m,c,name="Sample",language="hindi")
+            key=next(iter(c.user_data["search_pages"]))
+            pages=c.user_data["search_pages"][key]["pages"]
+            buttons=[b for row in m.reply_text.await_args.kwargs["reply_markup"].inline_keyboard for b in row]
+            self.assertTrue(any(b.callback_data==f"jump:{key}:0" for b in buttons if hasattr(b,"callback_data")))
+            u.callback_query=NS(message=m)
+            await bot.search_callback(u,c,f"jump:{key}:0")
+            grid=m.edit_text.await_args.kwargs["reply_markup"].inline_keyboard
+            self.assertIn("Choose Page",m.edit_text.await_args.args[0])
+            self.assertEqual([b.callback_data for row in grid[:-1] for b in row],[f"pg:{key}:{i}" for i in range(pages)])
+            await bot.search_callback(u,c,f"pg:{key}:{pages-1}")
+            latest=list(c.user_data["search_pages"].values())[-1]
+            self.assertEqual(latest["page"],pages-1)
+            self.assertEqual(latest["selections"]["language"],"hindi")
+
+    async def test_large_page_number_keypad_and_requester(self):
+        u,c,m=TestResultMenus().context(-1001234)
+        requester=(202,"A & B")
+        data=(12640,1580,0,[(101,"Example",100)],"",[],True)
+        with patch.object(bot,"search_result_data",return_value=data) as search,patch.object(bot,"group_filter_enabled",return_value=True),patch.object(bot.vip_features,"record_search",AsyncMock()):
+            await bot.listing(m,c,name="Example",requester=requester)
+            key=next(iter(c.user_data["search_pages"]))
+            u.callback_query=NS(message=m)
+            for digits in (0,1,15,158,1580):
+                await bot.search_callback(u,c,f"jump:{key}:{digits}")
+                self.assertIn('tg://user?id=202',m.edit_text.await_args.args[0])
+                grid=m.edit_text.await_args.kwargs["reply_markup"].inline_keyboard
+                self.assertLessEqual(sum(len(row) for row in grid),20)
+                self.assertTrue(all(len(b.callback_data.encode())<=64 for row in grid for b in row))
+            self.assertIn("Selected: <b>1580</b>",m.edit_text.await_args.args[0])
+            self.assertEqual(grid[-2][0].callback_data,f"pg:{key}:1579")
+            await bot.search_callback(u,c,f"pg:{key}:1579")
+            self.assertEqual(search.call_args.args[2],1579)
+
+    async def test_invalid_and_foreign_jump_rejected(self):
+        u,c,m=TestResultMenus().context()
+        with patch.object(bot,"sql",side_effect=TestResultMenus().query()):
+            await bot.listing(m,c,name="Sample")
+            key=next(iter(c.user_data["search_pages"]))
+            u.callback_query=NS(message=m)
+            for data in (f"jump:{key}:999999",f"jump:{key}:bad",f"pg:{key}:99999",f"pg:{key}:-1"):
+                await bot.search_callback(u,c,data)
+            m.edit_text.assert_not_awaited()
+            c.user_data["search_pages"][key]["chat"]=-1001
+            await bot.search_callback(u,c,f"jump:{key}:0")
+            self.assertIn("expired",m.reply_text.await_args.args[0])
