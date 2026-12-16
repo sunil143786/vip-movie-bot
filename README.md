@@ -98,7 +98,7 @@ user records, payment information or file IDs are copied or collected by the Clo
 
 The Features button (also /help or /features) now shows the complete member and admin feature catalogue, distinguishing conditional services and Premium tools. The page includes an All Commands button. /commands or /allcommands displays member commands to everyone in private chat and the complete additional admin command list to the configured owner only; group requests direct users to the private bot. Button-only settings are explained under the admin command list.
 
-At startup the bot attempts to publish scope-specific Telegram command menus: basic group commands, full private member commands, and all 87 registered commands in the configured owner's private chat. These menus do not grant privileges; the existing handler authorization checks still apply. If menu registration fails, /commands remains usable and the error is logged. No additional deployment variables are needed.
+At startup the bot attempts to publish scope-specific Telegram command menus: basic group commands, full private member commands, and all 100 registered commands in the configured owner's private chat. These menus do not grant privileges; the existing handler authorization checks still apply. If menu registration fails, /commands remains usable and the error is logged. No additional deployment variables are needed.
 
 ## VIP Club features
 
@@ -147,6 +147,30 @@ The home menu exposes **Free Trial**, **Refer & Earn** and **Bot Status**; the f
 - **Trailer:** new video deliveries have a public YouTube search button for the cleaned title and year plus “official trailer”. This is a search, not a verified direct video link; no IMDb/OMDb API key is needed. No media-protection or access checks are bypassed.
 
 The optional commands /trial, /refer and /status open the same member pages. Database setup automatically adds the new tables at startup; backups include the settings, trial claims and referral progress.
+
+## Member tools and Bot Management
+
+No new deployment variables are needed. The Features button and /commands list include these additions.
+
+### Members
+- **Last File** (/continue): reopen the last file recorded in your enabled private 30-day history using normal file access checks. The bot does not track playback position.
+- **Recommended** (/recommend): saved catalogue items and seven-day popularity, excluding the user's enabled recent history. No external suggestions or playback tracking.
+- **Referral Leaderboard** (/leaderboard): anonymous qualifying referral scores and the current user's own rank. No member identities are published.
+- **Rate Bot** (/feedback): a 1–5 rating per user, editable; the admin dashboard aggregates ratings. Send written feedback through Support.
+- **Support Tickets** (/support, /tickets): privately relay each question to the owner with a ticket number, allow owner reply/close, and display status to its owner. Only status, user ID and timestamps are stored; message bodies are not stored in the database or sent to a log channel. Existing legacy support Reply buttons remain functional. Ticket metadata expires after 90 days.
+- **Announcements** (/announcements): optional member subscription to scheduled announcements, off by default.
+- **Languages**: English, Hindi, Tamil, Telugu welcome/menu selection. Older screens, technical messages and some prompts stay in English/Hindi.
+- **Quality Preview / Thumbnail**: the existing Premium-only FFmpeg frame/photo feature also serves as a thumbnail preview. It retains its subscription/premium checks, media limits and fallback labels.
+
+### Owner: /admin → Bot Management
+- **Welcome**: edit the custom start message without a command, and toggle a private new-member notification (maximum one per minute, in addition to the existing configured log-channel notification). First registrations also get a welcome hint.
+- **Advanced Analytics** (/analytics): seven UTC days of registered users, active VIP, catalogue count, searches, unique file recipients, ratings and support status. Actual successful member file sends are counted starting with this deployment, not historical sends, browser downloads or playback. The existing popularity write and count use one database statement.
+- **Duplicate File Manager** (/duplicates): read-only report of repeated Telegram file IDs and possible same-name/same-size matches. The latter are not proof of duplicates. No record is deleted automatically; review before using the existing deletion command.
+- **Database Health** (/dbhealth): live SELECT 1 response timing, optional logical database size (not hosting quota), and a periodic check with a private alert after two consecutive failures and a recovery message. Toggle alerts in Bot Management. Checks run only while the bot process is awake.
+- **Support Inbox** (/ticketsadmin): view open/replied ticket metadata, reply privately or close. The original support message remains in the owner's Telegram chat; it is not stored in the database.
+- **Scheduled Announcements** (/schedule YYYY-MM-DD HH:MM MESSAGE): uses India time, accepts a future time between 1 minute and 30 days, and creates an admin-confirmed draft. /schedules lists status and /schedulecancel ID cancels. Sends only to opted-in, non-banned registered members, after checking subscription again immediately before delivery. Bounded batches while the service is awake; Koyeb sleep or outages can delay delivery. Batches are claimed before sending to prevent repeated sends after restart, so interruptions can skip a claimed batch. A cancelled in-flight delivery may finish. No announcement is scheduled by deploying this code.
+
+New settings, counters, ratings, ticket metadata, subscriptions and schedule data are added automatically by database setup and included in backups. Telegram's owner menu currently has 100 commands; the text command list remains the complete reference.
 
 ## Manual movie poster posts (admin only)
 

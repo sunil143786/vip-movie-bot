@@ -14,6 +14,7 @@ import vip_features
 import movie_posts
 import extras
 import help_catalog
+import operations
 from search_filters import FILTERS, PAGE_SIZE, build_where, filter_label
 from font_styles import generate_styles, MAX_FONT_TEXT, FONT_TTL
 from ai_photo import edit_photo, PRESETS as AI_PHOTO_PRESETS, MAX_PHOTO_BYTES, PHOTO_TTL, PER_USER_DAILY, TOTAL_DAILY, PhotoError
@@ -174,6 +175,7 @@ def setup():
     vip_features.setup(sql)
     movie_posts.setup(sql)
     extras.setup(sql)
+    operations.setup(sql)
     for plan in [('week',9,7),('month',29,30),('quarter',79,90),('year',299,365)]:
         sql("INSERT INTO plans VALUES (%s,%s,%s) ON CONFLICT DO NOTHING", plan)
 
@@ -202,6 +204,7 @@ def home(username,lang="en"):
         [InlineKeyboardButton(t("🆕 ʀᴇᴄᴇɴᴛ","🆕 नई फ़ाइलें"),callback_data="all"),InlineKeyboardButton(t("🔥 ᴛʀᴇɴᴅɪɴɢ","🔥 लोकप्रिय"),callback_data="trending")],
         *vip_features.menu_labels(lang),
         *extras.menu(lang),
+        *operations.menu(lang),
         [InlineKeyboardButton(t("💬 sᴜᴘᴘᴏʀᴛ","💬 सहायता"),callback_data="support")],
     ])
 
@@ -233,7 +236,7 @@ async def commands_page(u,c):
         reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("⚙️ Features",callback_data="features")]]))
     if u.effective_user.id==ADMIN:
         owner=help_catalog.command_text(help_catalog.ADMIN_SECTIONS,"🛠 ADMIN COMMANDS • OWNER ONLY")
-        owner+="\n\nButton-only settings: /admin → Extra Features (Anti Spam, Custom Caption, Free Trial, Refer & Earn). Result mode and payment review also use admin buttons. Group filter commands must be used in the group."
+        owner+="\n\nButton settings: /admin → Extra Features (Anti Spam, Custom Caption, Free Trial, Refer & Earn), Bot Management (welcome text/notices, database alerts). Group filter commands must be used in the group."
         await m.reply_text(owner,reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("⚙️ Admin Panel",callback_data="adm:refresh")]]))
 
 
@@ -434,6 +437,7 @@ async def start(u,c):
         new=await db_query("INSERT INTO users(id,joined_at) VALUES (%s,%s) ON CONFLICT DO NOTHING RETURNING id",(uid,int(time.time())))
     if new:
         await send_log(c,f"#NewUser\nBot: @{c.bot.username}\nNew registration")
+        await operations.notify_registration(c,ADMIN,uid)
     if u.message and c.args and c.args[0].startswith("post_"):
         query=await movie_posts.lookup(db_query,c.args[0][5:])
         if not query:
@@ -471,6 +475,8 @@ async def start(u,c):
         +vip_features.tr(lang,"Send a movie or series name to search the catalogue.","फ़िल्म या सीरीज़ का नाम भेजकर खोजें।")+"</blockquote>\n"
         +"<blockquote>"+vip_features.tr(lang,"Premium members get verification-free access, Fonts, Voice and AI Photo. Verification appears when a file requires it.","प्रीमियम में बिना वेरिफिकेशन फ़ाइल, फ़ॉन्ट, आवाज़ और AI फोटो।")+"</blockquote>"
     )
+    if new:
+        caption+="\n\n"+vip_features.tr(lang,"👋 Welcome! Open Features to explore the bot, or Support if you need help.","👋 स्वागत है! सुविधाएँ देखें या सहायता लें।")
     if welcome.strip() and welcome.strip()!="✦ VJ • SMART FILTER\n\nSend a movie name to search the catalogue.":
         caption+="\n\n"+escape(welcome[:220])
     photo=os.getenv("WELCOME_PHOTO_ID","").strip()
@@ -768,6 +774,9 @@ async def buttons(u,c):
         if q.message.chat.type=="private":
             await extra_user_action(u,c,d[6:])
         return
+    if d.startswith("ops:"):
+        await ops_user_action(u,c,d[4:])
+        return
     if d=="support":
         await support_begin(u,c)
         return
@@ -781,6 +790,9 @@ async def buttons(u,c):
         if uid!=ADMIN or q.message.chat.type!="private":
             return
         action=d[4:]
+        if action.startswith("ops_"):
+            await ops_admin_action(u,c,action[4:])
+            return
         if action=="extras":
             await extras.admin_page(q.message,db_query,c)
             return
@@ -990,7 +1002,7 @@ def quality_button(c,is_premium,movie_id,name,kind,size):
     # Keep the action visible even for legacy rows with missing size metadata.
     # Membership and decoding capability are enforced when it is clicked.
     if is_premium and media_stream.video_candidate(name,kind):
-        return [InlineKeyboardButton("📸 Quality Preview",callback_data=f"quality:{movie_id}")]
+        return [InlineKeyboardButton("📸 Quality Preview / Thumbnail",callback_data=f"quality:{movie_id}")]
     return []
 
 
@@ -1287,7 +1299,10 @@ async def deliver_file(u,c,movie_id,batch_key=None):
             try: await vip_features.record_delivery(db_query,uid,movie_id)
             except Exception: logging.warning("File history unavailable")
             if uid!=ADMIN:
-                (await db_query("INSERT INTO movie_popularity VALUES (%s,%s,%s) ON CONFLICT DO NOTHING",(movie_id,uid,int(time.time())//86400)))
+                try:
+                    await operations.record_delivery(db_query,uid,movie_id,int(time.time())//86400)
+                except Exception:
+                    logging.warning("Delivery analytics unavailable")
             if enabled:
                 (await db_query("INSERT INTO pending_deletes VALUES (%s,%s,%s) ON CONFLICT DO NOTHING",(sent.chat_id,sent.message_id,int(time.time())+minutes*60)))
             if uid!=ADMIN and getattr(c,"bot_data",{}).get("extra_settings",{}).get("referral",True):
@@ -1431,9 +1446,9 @@ async def support_begin(u,c):
         return
     support_mode(c)
     await u.effective_message.reply_text(
-        "💬 SUPPORT\n\nType your question below. It will be sent privately to the bot administrator. "
-        "The admin can reply here through this bot.\n\nDo not send passwords, OTPs or card details.",
-        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("✖ Cancel",callback_data="supportcancel")]]))
+        "💬 SUPPORT • NEW TICKET\n\nType your question below. It will be sent privately to the bot administrator. "
+        "You will receive a ticket number after successful delivery. The admin can reply here.\n\nDo not send passwords, OTPs or card details.",
+        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🎫 My Tickets",callback_data="ops:tickets"),InlineKeyboardButton("✖ Cancel",callback_data="supportcancel")]]))
 
 
 async def support_cancel(u,c):
@@ -1466,6 +1481,22 @@ async def support_reply_begin(u,c,value):
         reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("✖ Cancel",callback_data="supportcancel")]]))
 
 
+async def support_ticket_reply(u,c,tid):
+    if not support_private(u) or u.effective_user.id!=ADMIN:
+        return
+    if c.user_data.get("index_wizard"):
+        await u.effective_message.reply_text("Finish or cancel the index request first.")
+        return
+    target=await operations.ticket_target(db_query,tid)
+    if target is None:
+        await u.effective_message.reply_text("This ticket is unavailable or closed.")
+        return
+    support_mode(c,target)
+    c.user_data["support_mode"]["ticket"]=tid
+    await u.effective_message.reply_text(f"Replying to private ticket #{tid}. Type your reply.",
+        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("✖ Cancel",callback_data="supportcancel")]]))
+
+
 async def support_text(u,c,value):
     data=getattr(c,"user_data",None)
     mode=data.get("support_mode") if data is not None else None
@@ -1485,13 +1516,24 @@ async def support_text(u,c,value):
         if uid!=ADMIN:
             reset_support(c)
             return True
+        tid=mode.get("ticket")
+        if tid is not None and await operations.ticket_target(db_query,tid)!=target:
+            reset_support(c)
+            await m.reply_text("This ticket is closed or unavailable.")
+            return True
         try:
-            await c.bot.send_message(target,"💬 SUPPORT • ADMIN REPLY\n\n"+value,
+            heading=f"💬 SUPPORT • REPLY TO TICKET #{tid}" if tid is not None else "💬 SUPPORT • ADMIN REPLY"
+            await c.bot.send_message(target,heading+"\n\n"+value,
                 protect_content=True,reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("💬 Reply",callback_data="support")]]))
         except Exception:
             await m.reply_text("Reply could not be delivered. The member may have blocked the bot. Try again later.")
             return True
         reset_support(c)
+        if tid is not None:
+            try:
+                await operations.ticket_state(db_query,tid,("pending","open","replied"),"replied")
+            except Exception:
+                logging.warning("Ticket status update failed after reply")
         await m.reply_text("✅ Reply sent to the member.")
         return True
     now=int(time.time())
@@ -1512,15 +1554,29 @@ async def support_text(u,c,value):
         await m.reply_text("Please wait 30 seconds before another support message. Daily limit: 20 messages.")
         return True
     try:
-        await c.bot.send_message(ADMIN,f"📩 SUPPORT MESSAGE\nMember ID: {uid}\n\n{value}",
-            protect_content=True,reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("💬 Reply",callback_data=f"supportreply:{uid}")]]))
+        tid=await operations.create_ticket(db_query,uid)
+    except Exception:
+        await m.reply_text("Could not create a support ticket. Your message was not sent. Try again shortly.")
+        return True
+    try:
+        await c.bot.send_message(ADMIN,f"📩 SUPPORT TICKET #{tid}\nMember ID: {uid}\n\n{value}",
+            protect_content=True,reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("💬 Reply",callback_data=f"adm:ops_ticketreply:{tid}"),
+                InlineKeyboardButton("Close",callback_data=f"adm:ops_ticketclose:{tid}")]]))
     except Exception:
         logging.warning("Support message delivery unavailable")
+        try: await operations.ticket_state(db_query,tid,("pending",),"failed")
+        except Exception: pass
         await m.reply_text("Could not reach support right now. Please try again in 30 seconds.")
         return True
     reset_support(c)
-    await m.reply_text("✅ Message sent to support. The administrator can reply here.",
-        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("💬 Send another",callback_data="support")],[InlineKeyboardButton("🏠 Home",callback_data="home")]]))
+    try:
+        await operations.ticket_state(db_query,tid,("pending",),"open")
+    except Exception:
+        logging.warning("Ticket status update failed after support delivery")
+        await m.reply_text(f"✅ Message sent to support (ticket #{tid}), but the status could not be recorded. Keep this number.")
+        return True
+    await m.reply_text(f"✅ Ticket #{tid} sent to support. The administrator can reply here.",
+        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🎫 My Tickets",callback_data="ops:tickets"),InlineKeyboardButton("💬 New ticket",callback_data="support")],[InlineKeyboardButton("🏠 Home",callback_data="home")]]))
     return True
 
 
@@ -1529,6 +1585,15 @@ async def text_search(u,c):
     if await support_text(u,c,value):
         return
     state=getattr(c,"user_data",{}).get("vip_input")
+    if state and state.get("kind")=="welcome_text":
+        vip_features.clear_state(c)
+        if u.effective_user.id==ADMIN and u.effective_chat.type=="private" and state.get("until",0)>time.time():
+            if 1<=len(value)<=220:
+                await db_query("UPDATE bot_preferences SET welcome=%s WHERE id=1",(value,))
+                await u.effective_message.reply_text("✅ Welcome message updated.")
+            else:
+                await u.effective_message.reply_text("Welcome text must have 1–220 characters. Try again from Admin → Bot Management.")
+        return
     if state and state.get("kind")=="custom_caption":
         vip_features.clear_state(c)
         if u.effective_user.id==ADMIN and u.effective_chat.type=="private" and state.get("until",0)>time.time():
@@ -2036,6 +2101,7 @@ async def admin_panel(m,edit=False):
                  InlineKeyboardButton("🎬 Media Status",callback_data="adm:mediastatus")])
     keys.append([InlineKeyboardButton("🤖 Clone Bot",callback_data="adm:clone"),InlineKeyboardButton("📊 VIP Dashboard",callback_data="adm:dashboard")])
     keys.append([InlineKeyboardButton("🛡 Extra Features",callback_data="adm:extras"),InlineKeyboardButton("📋 All Commands",callback_data="commands")])
+    keys.append([InlineKeyboardButton("🛠 Bot Management",callback_data="adm:ops_menu")])
     await m.reply_text(f"⚙️ ADMIN CONTROL PANEL\nUsers: {users[0]}\nNew users (24h): {users[1]}\nActive VIP: {members}\nCatalogue: {files}\nUse /commands for advanced controls. /logs for errors. /speed for response checks.",reply_markup=InlineKeyboardMarkup(keys))
 
 async def access_guard(u,c):
@@ -2560,7 +2626,7 @@ async def delete_worker(app):
 
 def backup_payload():
     import json,gzip
-    tables=("users","members","plans","catalogue","stars_orders","payment_requests","fsub_channels","fsub_settings","fsub_env_state","delete_settings","pending_deletes","verification_settings","verified_users","filter_groups","search_preferences","selected_payment_plan","index_checkpoint","index_channels","vip_reminders","bot_preferences","banned_users","movie_requests","movie_popularity","ai_photo_usage","stream_settings")+vip_features.BACKUP_TABLES+movie_posts.BACKUP_TABLES+extras.BACKUP_TABLES
+    tables=("support_rate","users","members","plans","catalogue","stars_orders","payment_requests","fsub_channels","fsub_settings","fsub_env_state","delete_settings","pending_deletes","verification_settings","verified_users","filter_groups","search_preferences","selected_payment_plan","index_checkpoint","index_channels","vip_reminders","bot_preferences","banned_users","movie_requests","movie_popularity","ai_photo_usage","stream_settings")+vip_features.BACKUP_TABLES+movie_posts.BACKUP_TABLES+extras.BACKUP_TABLES+operations.BACKUP_TABLES
     with psycopg.connect(os.environ["DATABASE_URL"],sslmode="require") as db:
         with db.cursor() as cur:
             cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
@@ -2611,6 +2677,12 @@ async def maintenance_worker(app):
             await vip_features.alert_worker_once(app.bot,db_query,now)
         except Exception:
             logging.warning("Release alert worker failed")
+        try:
+            await operations.monitor_health(app,db_query,ADMIN)
+            await db_query("DELETE FROM ops_tickets WHERE updated<%s",(int(time.time())-90*86400,))
+            await db_query("DELETE FROM ops_schedules WHERE created<%s AND status IN ('done','cancelled','draft')",(int(time.time())-90*86400,))
+        except Exception:
+            logging.warning("Operations maintenance unavailable")
         await asyncio.sleep(300)
 
 async def backup_command(u,c):
@@ -2625,7 +2697,7 @@ async def shutdown_delete(app):
     preview_mt=app.bot_data.pop("preview_mt_service",None)
     if preview_mt:
         await preview_mt.close()
-    for key in ("maintenance_task","resume_task"):
+    for key in ("maintenance_task","resume_task","schedule_task"):
         task=app.bot_data.get(key)
         if task:
             task.cancel()
@@ -2640,6 +2712,7 @@ async def shutdown_delete(app):
 async def startup(app):
     import asyncio
     await extras.load_settings(db_query,app.bot_data)
+    await operations.load_settings(db_query,app.bot_data)
     try:
         await asyncio.wait_for(help_catalog.sync_menus(app.bot,ADMIN),timeout=10)
     except Exception:
@@ -2660,6 +2733,7 @@ async def startup(app):
         logging.warning("Force Subscribe environment setup unavailable")
     app.bot_data["delete_task"]=asyncio.create_task(delete_worker(app))
     app.bot_data["maintenance_task"]=asyncio.create_task(maintenance_worker(app))
+    app.bot_data["schedule_task"]=asyncio.create_task(operations.schedule_worker(app,db_query))
     rows=sql("SELECT channel,next_id,last_id,transport FROM index_checkpoint WHERE id=1 AND resume_enabled AND next_id<=last_id")
     if rows:
         from types import SimpleNamespace
@@ -2731,6 +2805,87 @@ async def vip_user_command(u,c):
         else: await vip_features.movie_details(u.effective_message,value[:150],lang)
         return
     await vip_features.route(u,c,db_query,"vf:"+("search" if cmd=="smartsearch" else cmd),STARS_PLANS)
+
+
+async def ops_user_action(u,c,action):
+    if not operations.private(u):
+        return
+    m=u.effective_message
+    uid=u.effective_user.id
+    if action=="last":
+        await operations.last_file(m,db_query,uid)
+    elif action=="recommend":
+        if uid!=ADMIN and not (await db_query("SELECT private_enabled FROM search_preferences WHERE id=1"))[0][0]:
+            await m.reply_text("Private searching is disabled.")
+            return
+        await operations.recommendations(m,db_query,uid)
+    elif action=="leaderboard":
+        await operations.leaderboard(m,db_query,uid)
+    elif action=="feedback":
+        await operations.feedback_page(m,db_query,uid)
+    elif action.startswith("rate:"):
+        await operations.rate(m,db_query,uid,action[5:])
+    elif action=="tickets":
+        await operations.tickets_page(m,db_query,uid)
+    elif action in ("announcements","ann_toggle"):
+        await operations.announcements(m,db_query,uid,action=="ann_toggle")
+
+
+async def ops_admin_action(u,c,action):
+    if not operations.private(u) or u.effective_user.id!=ADMIN:
+        return
+    m=u.effective_message
+    if action=="menu":
+        await operations.admin_page(m,db_query,c)
+    elif action=="analytics":
+        await operations.analytics(m,db_query)
+    elif action=="duplicates":
+        await operations.duplicates(m,db_query)
+    elif action=="dbhealth":
+        await operations.dbhealth(m,db_query,c)
+    elif action=="inbox":
+        await operations.tickets_page(m,db_query)
+    elif action in ("welcome_notice","health_alerts"):
+        await db_query("UPDATE ops_settings SET "+action+"=NOT "+action+" WHERE id=1")
+        await operations.admin_page(m,db_query,c)
+    elif action=="welcome_text":
+        if c.user_data.get("index_wizard"):
+            await m.reply_text("Finish or cancel the index request first.")
+            return
+        vip_features.set_state(c,"welcome_text")
+        await m.reply_text("Send your new welcome text (max 220 characters). Use /admin to cancel.")
+    elif action=="schedules":
+        await operations.schedules(m,db_query)
+    elif action.startswith(("ticketreply:","ticketclose:","scheduleconfirm:","schedulecancel:")):
+        sub,value=action.split(":",1)
+        if not operations.valid_id(value):
+            return
+        number=int(value)
+        if sub=="ticketreply":
+            await support_ticket_reply(u,c,number)
+        elif sub=="ticketclose":
+            rows=await operations.ticket_state(db_query,number,("pending","open","replied"),"closed")
+            await m.reply_text(f"Ticket #{number} closed." if rows else "Ticket unavailable or already closed.")
+        else:
+            await operations.schedule_action(m,db_query,number,sub=="scheduleconfirm")
+
+
+async def ops_command(u,c):
+    cmd=u.effective_message.text.split()[0].split("@")[0].lower()
+    member={"/continue":"last","/recommend":"recommend","/leaderboard":"leaderboard","/feedback":"feedback","/tickets":"tickets","/announcements":"announcements"}
+    owner={"/analytics":"analytics","/duplicates":"duplicates","/dbhealth":"dbhealth","/ticketsadmin":"inbox","/schedules":"schedules"}
+    if cmd in member:
+        await ops_user_action(u,c,member[cmd])
+    elif operations.private(u) and u.effective_user.id==ADMIN:
+        if cmd in owner:
+            await ops_admin_action(u,c,owner[cmd])
+        elif cmd=="/schedule":
+            await operations.schedule_draft(u.effective_message,db_query,c.args)
+        elif cmd=="/schedulecancel":
+            if len(c.args)==1 and operations.valid_id(c.args[0]):
+                await operations.schedule_action(u.effective_message,db_query,int(c.args[0]),False)
+            else:
+                await u.effective_message.reply_text("Use /schedulecancel ID")
 
 
 async def extra_user_action(u,c,action):
@@ -2819,6 +2974,7 @@ def run_bot():
     app.add_handler(CommandHandler("logs",logs_command))
     app.add_handler(CommandHandler("speed",speed_command))
     app.add_handler(CommandHandler(["trial","refer","status"],extra_command))
+    app.add_handler(CommandHandler(["continue","recommend","leaderboard","feedback","tickets","announcements","analytics","duplicates","dbhealth","ticketsadmin","schedules","schedule","schedulecancel"],ops_command))
     app.add_handler(CommandHandler("backup",backup_command))
     app.add_handler(CommandHandler("start",start))
     app.add_handler(CommandHandler(["help","features"],features_page))

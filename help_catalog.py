@@ -42,10 +42,16 @@ MEMBER_SECTIONS = (
         ("watchlist", "", "Manage saved movies"),
         ("history", "", "Manage private delivery history"),
         ("alerts", "", "Manage release alerts"),
-        ("language", "", "Choose Hindi or English"),
+        ("language", "", "Choose English, Hindi, Tamil or Telugu welcome/menu"),
         ("status", "", "View bot uptime and database response"),
-        ("support", "", "Contact bot support"),
+        ("support", "", "Create a private support ticket"),
         ("supportcancel", "", "Exit support mode"),
+        ("continue", "", "Reopen your last delivered file"),
+        ("recommend", "", "See saved and popular catalogue suggestions"),
+        ("leaderboard", "", "See anonymous referral ranking"),
+        ("feedback", "", "Rate the bot from one to five"),
+        ("tickets", "", "View your private support ticket statuses"),
+        ("announcements", "", "Opt in or out of scheduled announcements"),
     )),
 )
 
@@ -67,6 +73,13 @@ ADMIN_SECTIONS = (
         ("logs", "", "Read recent sanitized bot error logs"),
         ("logtest", "", "Test the configured log channel"),
         ("speed", "", "Test database and Telegram API response"),
+        ("analytics", "", "Advanced daily usage statistics"),
+        ("duplicates", "", "Review possible duplicate catalogue entries"),
+        ("dbhealth", "", "Check database response and logical size"),
+        ("ticketsadmin", "", "View open support tickets"),
+        ("schedule", "YYYY-MM-DD HH:MM MESSAGE", "Draft an opt-in announcement in IST"),
+        ("schedules", "", "List scheduled announcements"),
+        ("schedulecancel", "ID", "Cancel an announcement"),
     )),
     ("📂 Catalogue & index", (
         ("addmovie", "NAME | DESCRIPTION | free", "Add a text catalogue entry"),
@@ -149,7 +162,7 @@ def features_text():
         "📂 FILE DELIVERY\n"
         "• Telegram video / file delivery and auto-delete\n"
         "• Browser Streaming & Download (requires media server setup and unprotected delivery)\n"
-        "• Premium Quality Preview — actual video frame when supported\n"
+        "• Premium Quality Preview / Thumbnail Maker — actual video frame when supported\n"
         "• Custom Caption, file protection controls & Support\n\n"
         "💎 VIP & FREE ACCESS\n"
         "• Single-step free verification & verification-free Premium\n"
@@ -164,8 +177,10 @@ def features_text():
         "• Hindi / English voice generation\n"
         "• Safe AI Photo edits (outfit, colour, background and enhancement)\n\n"
         "👤 MEMBER TOOLS\n"
-        "• Watchlist, private History & release Alerts\n"
-        "• Hindi / English language selection\n"
+        "• Watchlist, private History, Last File (reopen) & release Alerts\n"
+        "• Recommended files from saves and popularity, anonymous Referral Leaderboard\n"
+        "• Rate Bot (1–5 stars), private Support Tickets & opt-in Announcements\n"
+        "• English / Hindi / Tamil / Telugu welcome and menu language\n"
         "• Movie Requests, Bot Status & private Support\n\n"
         "🛡️ ADMIN & BOT MANAGEMENT\n"
         "• Anti-spam cooldown and ban / unban\n"
@@ -173,7 +188,10 @@ def features_text():
         "• Channel indexing, duplicate checks, pause/resume/cancel\n"
         "• Manual poster post with Get File button (no automatic posting)\n"
         "• Clone setup, database backup, error logs & speed check\n"
-        "• Welcome message, broadcast, maintenance and settings\n\n"
+        "• Editable Welcome message & rate-limited new-member admin notification\n"
+        "• Advanced Analytics, Duplicate File Manager (report only) & Database Health Monitor\n"
+        "• Private ticket inbox/replies/close; confirmed Scheduled Broadcasts to opted-in users\n"
+        "• Broadcast, maintenance and settings\n\n"
         "Only owned/licensed media may be shared. Some features depend on admin settings or service availability."
     )
 
@@ -182,7 +200,7 @@ async def sync_menus(bot, admin_id):
     """Publish scope-specific command menus. Access checks remain in handlers."""
     from telegram import BotCommandScopeDefault, BotCommandScopeAllPrivateChats, BotCommandScopeChat
     member = command_menu(MEMBER_SECTIONS)
-    owner = member + command_menu(ADMIN_SECTIONS)
+    owner = (member + command_menu(ADMIN_SECTIONS))[:100]
     # Only group-capable commands in default scope; private scope has the full member list.
     group = [(name, desc) for name, desc in member if name in {"start", "search", "movies", "commands", "allcommands"}]
     scoped = [

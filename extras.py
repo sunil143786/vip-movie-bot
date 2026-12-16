@@ -37,9 +37,10 @@ async def load_settings(db, data):
 
 
 def menu(lang="en"):
-    return [[B("🎁 Free Trial" if lang != "hi" else "🎁 मुफ़्त ट्रायल", callback_data="extra:trial"),
-             B("🤝 Refer & Earn" if lang != "hi" else "🤝 रेफ़र करें", callback_data="extra:refer")],
-            [B("📡 Bot Status" if lang != "hi" else "📡 बॉट स्थिति", callback_data="extra:status")]]
+    from locale_ui import translated as tr
+    return [[B(tr(lang,"🎁 Free Trial","🎁 मुफ़्त ट्रायल"), callback_data="extra:trial"),
+             B(tr(lang,"🤝 Refer & Earn","🤝 रेफ़र करें"), callback_data="extra:refer")],
+            [B(tr(lang,"📡 Bot Status","📡 बॉट स्थिति"), callback_data="extra:status")]]
 
 
 class SpamLimiter:

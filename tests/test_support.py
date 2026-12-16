@@ -30,7 +30,7 @@ class TestSupport(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Need help",call.args[1])
         self.assertIn("202",call.args[1])
         self.assertTrue(call.kwargs["protect_content"])
-        self.assertEqual(call.kwargs["reply_markup"].inline_keyboard[0][0].callback_data,"supportreply:202")
+        self.assertEqual(call.kwargs["reply_markup"].inline_keyboard[0][0].callback_data,"adm:ops_ticketreply:202")
         self.assertNotIn("Need help",str(db.await_args))
         self.assertNotIn("support_mode",c.user_data)
         listing.assert_not_awaited()

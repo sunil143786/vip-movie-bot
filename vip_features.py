@@ -10,10 +10,15 @@ from datetime import datetime, timezone
 from urllib.parse import urlencode, urlparse
 
 import httpx
+import locale_ui
 from telegram import InlineKeyboardButton as B, InlineKeyboardMarkup as M, LabeledPrice
 
 SCHEMA = (
-    "CREATE TABLE IF NOT EXISTS vip_user_settings (uid BIGINT PRIMARY KEY, lang TEXT NOT NULL DEFAULT 'en' CHECK(lang IN ('en','hi')), alerts BOOLEAN NOT NULL DEFAULT FALSE, alert_cursor BIGINT NOT NULL DEFAULT 0, alert_next BIGINT NOT NULL DEFAULT 0, history BOOLEAN NOT NULL DEFAULT TRUE)",
+    "CREATE TABLE IF NOT EXISTS vip_user_settings (uid BIGINT PRIMARY KEY, lang TEXT NOT NULL DEFAULT 'en' CHECK(lang IN ('en','hi','ta','te')), alerts BOOLEAN NOT NULL DEFAULT FALSE, alert_cursor BIGINT NOT NULL DEFAULT 0, alert_next BIGINT NOT NULL DEFAULT 0, history BOOLEAN NOT NULL DEFAULT TRUE)",
+    "DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='vip_user_settings'::regclass "
+    "AND conname='vip_user_settings_lang_check' AND pg_get_constraintdef(oid) NOT LIKE '%''ta''%') THEN "
+    "ALTER TABLE vip_user_settings DROP CONSTRAINT vip_user_settings_lang_check, "
+    "ADD CONSTRAINT vip_user_settings_lang_check CHECK(lang IN ('en','hi','ta','te')); END IF; END; $$",
     "CREATE TABLE IF NOT EXISTS vip_watchlist (uid BIGINT NOT NULL, movie_id BIGINT NOT NULL REFERENCES catalogue(id) ON DELETE CASCADE, saved_at BIGINT NOT NULL, PRIMARY KEY(uid,movie_id))",
     "CREATE TABLE IF NOT EXISTS vip_history (uid BIGINT NOT NULL, movie_id BIGINT NOT NULL REFERENCES catalogue(id) ON DELETE CASCADE, seen_at BIGINT NOT NULL, PRIMARY KEY(uid,movie_id))",
     "CREATE INDEX IF NOT EXISTS vip_history_seen ON vip_history(seen_at)",
@@ -36,7 +41,7 @@ def setup(sql):
 
 
 def tr(lang,en,hi):
-    return hi if lang=="hi" else en
+    return locale_ui.translated(lang,en,hi)
 
 
 def private(u):
@@ -277,9 +282,9 @@ async def route(u,c,db,data,plans):
         await m.reply_text(tr(lang,*prompts[action]),reply_markup=M([[B("Cancel",callback_data="vf:cancel")]]))
     elif action=="cancel":clear_state(c);await m.reply_text(tr(lang,"Cancelled.","रद्द किया गया।"))
     elif action=="search":clear_state(c);await m.reply_text(tr(lang,"🔎 Send a title. Smart Search automatically corrects likely spelling errors and suggests close matches.","🔎 नाम भेजें। स्मार्ट सर्च वर्तनी सुधार और सुझाव देता है।"))
-    elif action=="language":await m.reply_text("🌐 Choose language / भाषा चुनें",reply_markup=M([[B("English",callback_data="vf:lang:en"),B("हिन्दी",callback_data="vf:lang:hi")]]))
-    elif action=="lang" and len(parts)==3 and parts[2] in ("en","hi"):
-        await db("INSERT INTO vip_user_settings(uid,lang) VALUES (%s,%s) ON CONFLICT(uid) DO UPDATE SET lang=EXCLUDED.lang",(uid,parts[2]));await m.reply_text(tr(parts[2],"English selected.","हिन्दी चुनी गई।"),reply_markup=M([[B("Main menu / मेनू",callback_data="home")]]))
+    elif action=="language":await m.reply_text("🌐 Choose welcome/menu language",reply_markup=M([[B("English",callback_data="vf:lang:en"),B("हिन्दी",callback_data="vf:lang:hi")],[B("தமிழ்",callback_data="vf:lang:ta"),B("తెలుగు",callback_data="vf:lang:te")]]))
+    elif action=="lang" and len(parts)==3 and parts[2] in locale_ui.LANGUAGES:
+        await db("INSERT INTO vip_user_settings(uid,lang) VALUES (%s,%s) ON CONFLICT(uid) DO UPDATE SET lang=EXCLUDED.lang",(uid,parts[2]));await m.reply_text({"en":"English selected.","hi":"हिन्दी चुनी गई।","ta":"தமிழ் தேர்ந்தெடுக்கப்பட்டது.","te":"తెలుగు ఎంచుకోబడింది."}[parts[2]],reply_markup=M([[B("Main menu / मेनू",callback_data="home")]]))
     elif action=="alerts":await alerts_page(m,db,uid,lang)
     elif action=="alerttoggle":
         now=int(time.time());await db("INSERT INTO vip_user_settings(uid,alerts,alert_cursor,alert_next) VALUES (%s,TRUE,COALESCE((SELECT MAX(id) FROM vip_release_events),0),%s) ON CONFLICT(uid) DO UPDATE SET alerts=NOT vip_user_settings.alerts,alert_cursor=EXCLUDED.alert_cursor,alert_next=EXCLUDED.alert_next",(uid,now));await alerts_page(m,db,uid,lang)
