@@ -6,6 +6,8 @@ import httpx
 from urllib.parse import urlparse
 import logging
 import psycopg
+import asyncio
+from search_filters import FILTERS, PAGE_SIZE, build_where, filter_label, verification_stage
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update, LabeledPrice
 from telegram.ext import PreCheckoutQueryHandler, ApplicationHandlerStop, ChatJoinRequestHandler, ChatMemberHandler, Application, CommandHandler, CallbackQueryHandler, MessageHandler, filters
 
@@ -85,9 +87,23 @@ def setup():
     sql("CREATE TABLE IF NOT EXISTS plans (name TEXT PRIMARY KEY, price INTEGER, days INTEGER)")
     sql("CREATE TABLE IF NOT EXISTS catalogue (id BIGSERIAL PRIMARY KEY, name TEXT, description TEXT, file_id TEXT, kind TEXT, access TEXT)")
     sql("CREATE TABLE IF NOT EXISTS verification_settings (id INTEGER PRIMARY KEY, enabled BOOLEAN NOT NULL, hours INTEGER NOT NULL)")
-    sql("INSERT INTO verification_settings VALUES (1,FALSE,%s) ON CONFLICT DO NOTHING",(max(1,min(168,int(os.getenv("VERIFY_HOURS","12")))),))
+    sql("INSERT INTO verification_settings(id,enabled,hours) VALUES (1,FALSE,%s) ON CONFLICT DO NOTHING",(max(1,min(168,int(os.getenv("VERIFY_HOURS","12")))),))
     sql("CREATE TABLE IF NOT EXISTS verified_users (uid BIGINT PRIMARY KEY, expiry BIGINT NOT NULL)")
     sql("CREATE TABLE IF NOT EXISTS verification_tokens (digest TEXT PRIMARY KEY, uid BIGINT NOT NULL, expiry BIGINT NOT NULL)")
+    sql("ALTER TABLE verification_settings ADD COLUMN IF NOT EXISTS stages INTEGER")
+    # Migrate only the previously unset stage policy. Keep existing verification duration and ON/OFF.
+    sql("UPDATE verification_settings SET stages=CASE WHEN hours>8 THEN 3 WHEN hours>4 THEN 2 ELSE 1 END WHERE stages IS NULL")
+    sql("ALTER TABLE verification_settings ALTER COLUMN stages SET DEFAULT 1")
+    sql("ALTER TABLE verification_settings ALTER COLUMN stages SET NOT NULL")
+    sql("ALTER TABLE verification_settings ADD COLUMN IF NOT EXISTS second_gap INTEGER NOT NULL DEFAULT 4")
+    sql("ALTER TABLE verification_settings ADD COLUMN IF NOT EXISTS third_gap INTEGER NOT NULL DEFAULT 4")
+    sql("ALTER TABLE verified_users ADD COLUMN IF NOT EXISTS stage INTEGER NOT NULL DEFAULT 1")
+    sql("ALTER TABLE verified_users ADD COLUMN IF NOT EXISTS checked_at BIGINT")
+    sql("ALTER TABLE verification_tokens ADD COLUMN IF NOT EXISTS stage INTEGER NOT NULL DEFAULT 1")
+    sql("ALTER TABLE verification_tokens ADD COLUMN IF NOT EXISTS movie_id BIGINT")
+    sql("CREATE TABLE IF NOT EXISTS filter_groups (id BIGINT PRIMARY KEY, enabled BOOLEAN NOT NULL DEFAULT TRUE)")
+    sql("CREATE TABLE IF NOT EXISTS search_preferences (id INTEGER PRIMARY KEY, private_enabled BOOLEAN NOT NULL DEFAULT TRUE, protect BOOLEAN NOT NULL DEFAULT FALSE)")
+    sql("INSERT INTO search_preferences(id) VALUES (1) ON CONFLICT DO NOTHING")
     sql("ALTER TABLE catalogue ADD COLUMN IF NOT EXISTS file_size BIGINT")
     sql("ALTER TABLE catalogue ADD COLUMN IF NOT EXISTS unique_file_id TEXT")
     sql("CREATE UNIQUE INDEX IF NOT EXISTS catalogue_unique_file ON catalogue(unique_file_id)")
@@ -103,22 +119,51 @@ def home():
 def verification_settings():
     return sql("SELECT enabled,hours FROM verification_settings WHERE id=1")[0]
 
-def verified(uid):
-    return bool(sql("SELECT uid FROM verified_users WHERE uid=%s AND expiry>%s",(uid,int(time.time()))))
+def verification_policy():
+    return sql("SELECT enabled,hours,stages,second_gap,third_gap FROM verification_settings WHERE id=1")[0]
 
-async def verification_link(u,c):
+
+def next_verification(uid, policy=None, now=None):
+    enabled,hours,stages,second_gap,third_gap=policy or verification_policy()
+    if not enabled or uid==ADMIN:
+        return 0
+    now=int(time.time()) if now is None else now
+    rows=sql("SELECT expiry,stage,checked_at FROM verified_users WHERE uid=%s",(uid,))
+    if not rows:
+        return 1
+    return verification_stage(now,*rows[0],stages,second_gap,third_gap)
+
+
+def verified(uid):
+    return next_verification(uid)==0
+
+
+def verification_buttons(movie_id=None):
+    suffix=f":{movie_id}" if movie_id else ""
+    return [
+        [InlineKeyboardButton("♻️ Verify Now",callback_data="verify"+suffix)],
+        [InlineKeyboardButton("❓ How to Verify",callback_data="verifyhelp"+suffix)],
+        [InlineKeyboardButton("💎 Get Premium",callback_data="plans")],
+    ]
+
+
+async def verification_link(u,c,movie_id=None):
     uid=u.effective_user.id
     m=u.effective_message
     if u.effective_chat.type!="private":
         await m.reply_text("Please open the bot in private chat.")
         return
-    enabled,hours=verification_settings()
-    if not enabled or uid==ADMIN or active(uid) or verified(uid):
-        await m.reply_text("Verification not required or already active.",reply_markup=home())
+    policy=verification_policy()
+    stage=next_verification(uid,policy) if uid!=ADMIN and not active(uid) else 0
+    if not stage:
+        if movie_id:
+            await deliver_file(u,c,movie_id)
+        else:
+            await m.reply_text("Verification not required or already active.",reply_markup=home())
         return
     api=os.getenv("SOFTURL_API","").strip()
     if not api:
-        await m.reply_text("Verification temporarily unavailable. Contact admin.")
+        await m.reply_text("Verification temporarily unavailable. Contact admin or choose Premium.",reply_markup=InlineKeyboardMarkup(verification_buttons(movie_id)))
         return
     token=secrets.token_urlsafe(24)
     digest=hashlib.sha256(token.encode()).hexdigest()
@@ -134,13 +179,60 @@ async def verification_link(u,c):
         if data.get("status")!="success" or parsed.scheme!="https" or parsed.hostname not in ("softurl.in","www.softurl.in"):
             raise ValueError("Unexpected shortlink response")
     except Exception:
-        await m.reply_text("Shortlink unavailable. Please try again later.")
+        await m.reply_text("Verification link unavailable. Try again or use Premium.",reply_markup=InlineKeyboardMarkup(verification_buttons(movie_id)))
         return
-    sql("DELETE FROM verification_tokens WHERE expiry<=%s",(now,))
-    sql("INSERT INTO verification_tokens VALUES (%s,%s,%s)",(digest,uid,now+1800))
-    await m.reply_text(f"🔐 VJ • ACCESS VERIFICATION\n\nVerify to unlock eligible files for {hours} hours.\n\nफ्री फाइल लेने के लिए पहले Verify करें।\n\nPremium members can skip verification for eligible files.\nExternal site may show ads. Never enter passwords or install apps.",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("✅ Verify Now",url=link)],[InlineKeyboardButton("❔ How to Verify",callback_data="verifyhelp")],[InlineKeyboardButton("💎 Go Premium",callback_data="plans")]]))
+    # Retain a single outstanding token per user, limited to 30 minutes.
+    sql("DELETE FROM verification_tokens WHERE expiry<=%s OR uid=%s",(now,uid))
+    sql("INSERT INTO verification_tokens(digest,uid,expiry,stage,movie_id) VALUES (%s,%s,%s,%s,%s)",(digest,uid,now+1800,stage,movie_id))
+    keys=verification_buttons(movie_id)
+    keys[0]=[InlineKeyboardButton("♻️ Verify Now",url=link)]
+    await m.reply_text(
+        f"🔐 Verification {stage}/{policy[2]}\n\n"
+        f"Free access: complete verification to unlock eligible files for up to {policy[1]} hours.\n"
+        "फाइल पाने के लिए Verify करें या Premium लें।\n\n"
+        "💎 Premium members skip every verification step.\n"
+        "Never enter passwords or install unknown apps on the external site.",
+        reply_markup=InlineKeyboardMarkup(keys))
+
+
+async def complete_verification(u,c,token):
+    uid=u.effective_user.id
+    m=u.effective_message
+    digest=hashlib.sha256(token.encode()).hexdigest()
+    now=int(time.time())
+    policy=verification_policy()
+    rows=sql("SELECT stage,movie_id FROM verification_tokens WHERE digest=%s AND uid=%s AND expiry>%s",(digest,uid,now))
+    if not rows:
+        await m.reply_text("Invalid or expired link. Use /verify to try again.")
+        return
+    stage,movie_id=rows[0]
+    keys=[[InlineKeyboardButton("📂 Get File",callback_data=f"movie:{movie_id}")]] if movie_id else []
+    keys.append([InlineKeyboardButton("🏠 Home",callback_data="home")])
+    if not policy[0] or uid==ADMIN or active(uid):
+        sql("DELETE FROM verification_tokens WHERE digest=%s AND uid=%s",(digest,uid))
+        await m.reply_text("No verification required.",reply_markup=InlineKeyboardMarkup(keys))
+        return
+    required=next_verification(uid,policy,now)
+    if required!=stage:
+        await m.reply_text("Verification status changed. Open your file again.",reply_markup=InlineKeyboardMarkup(keys))
+        return
+    expiry=now+policy[1]*3600
+    if stage>1:
+        expiry=sql("SELECT expiry FROM verified_users WHERE uid=%s",(uid,))[0][0]
+    saved=sql("WITH consumed AS (DELETE FROM verification_tokens WHERE digest=%s AND uid=%s AND expiry>%s AND stage=%s RETURNING uid) "
+              "INSERT INTO verified_users(uid,expiry,stage,checked_at) SELECT uid,%s,%s,%s FROM consumed "
+              "ON CONFLICT(uid) DO UPDATE SET expiry=EXCLUDED.expiry,stage=EXCLUDED.stage,checked_at=EXCLUDED.checked_at RETURNING uid",
+              (digest,uid,now,stage,expiry,stage,now))
+    if not saved:
+        await m.reply_text("Link already used. Open the original file again.",reply_markup=InlineKeyboardMarkup(keys))
+        return
+    await m.reply_text(f"✅ Verification {stage}/{policy[2]} successful! Tap Get File to continue." if movie_id else "✅ Verification successful! Search for your file.",reply_markup=InlineKeyboardMarkup(keys))
+
 
 async def start(u,c):
+    if u.effective_chat.type!="private":
+        await u.effective_message.reply_text("Open the bot to search and receive files.",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Open Bot",url=f"https://t.me/{c.bot.username}")]]))
+        return
     new=sql("INSERT INTO users(id,joined_at) VALUES (%s,%s) ON CONFLICT DO NOTHING RETURNING id",(u.effective_user.id,int(time.time())))
     if new:
         await send_log(c,f"#NewUser\nBot: @{c.bot.username}\nNew registration")
@@ -152,14 +244,8 @@ async def start(u,c):
     if u.message and c.args and c.args[0].startswith("verify_"):
         if u.effective_chat.type!="private":
             return
-        uid=u.effective_user.id
-        digest=hashlib.sha256(c.args[0][7:].encode()).hexdigest()
-        now=int(time.time())
-        enabled,hours=verification_settings()
-        if enabled:
-            rows=sql("WITH consumed AS (DELETE FROM verification_tokens WHERE digest=%s AND uid=%s AND expiry>%s RETURNING uid) INSERT INTO verified_users(uid,expiry) SELECT uid,%s FROM consumed ON CONFLICT(uid) DO UPDATE SET expiry=EXCLUDED.expiry RETURNING uid",(digest,uid,now,now+hours*3600))
-            await u.effective_message.reply_text(f"Verification successful for {hours} hours." if rows else "Invalid or expired link. Use /verify to try again.",reply_markup=home())
-            return
+        await complete_verification(u,c,c.args[0][7:])
+        return
     from datetime import datetime
     from zoneinfo import ZoneInfo
     from html import escape
@@ -185,89 +271,162 @@ def size_label(size):
             return f"[{size/divisor:.1f} {unit}] "
     return f"[{size} B] "
 
-async def listing(m,c,mode="all",name="",page=0,edit=False,quality="all",language="all"):
+async def listing(m,c,mode="all",name="",page=0,edit=False,quality="all",language="all",season="all",episode="all",year="all"):
     import re
-    terms=re.findall(r"\w+",name.casefold())[:12]
-    where="(%s='all' OR access=%s)"
-    args=[mode,mode]
-    for term in terms:
-        where+=" AND (name ILIKE %s OR COALESCE(description,'') ILIKE %s)"
-        args.extend(["%"+term+"%"]*2)
-    if quality!="all":
-        where+=" AND (name ILIKE %s OR COALESCE(description,'') ILIKE %s)"
-        args.extend(["%"+quality+"%"]*2)
-    if language!="all":
-        where+=" AND (name ILIKE %s OR COALESCE(description,'') ILIKE %s)"
-        args.extend(["%"+language+"%"]*2)
+    from html import escape
+    selections=dict(quality=quality,language=language,season=season,episode=episode,year=year)
+    name=name.strip()[:150]
+    where,args=build_where(mode,name,selections)
     total=sql("SELECT COUNT(*) FROM catalogue WHERE "+where,args)[0][0]
+    terms=re.findall(r"[^\W_]+",name.casefold())[:12]
     corrected=""
     suggestions=[]
-    if not total and terms and len("".join(terms))>=3:
+    # Do not suggest a different title simply because a selected filter has no matches.
+    if not total and all(v=="all" for v in selections.values()) and terms and len("".join(terms))>=3:
         from difflib import SequenceMatcher
-        # Compare title prefixes, not full filenames with release metadata.
-        candidates=sql("SELECT DISTINCT name FROM catalogue WHERE (%s='all' OR access=%s) AND name IS NOT NULL ORDER BY name LIMIT 20000",(mode,mode))
+        candidates=sql("SELECT DISTINCT name FROM catalogue WHERE (%s='all' OR access=%s) AND name IS NOT NULL ORDER BY name LIMIT 5000",(mode,mode))
         query=" ".join(terms)
         scores={}
         for (candidate,) in candidates:
-            words=re.findall(r"\w+",candidate.casefold())
-            for start in range(min(3,len(words))):
+            words=re.findall(r"[^\W_]+",candidate.casefold())
+            for offset in range(min(3,len(words))):
                 for length in range(max(1,len(terms)-1),len(terms)+2):
-                    phrase=" ".join(words[start:start+length])
+                    phrase=" ".join(words[offset:offset+length])
                     if not phrase:
                         continue
-                    score=SequenceMatcher(None,query,phrase,autojunk=False).ratio()
-                    score=max(score,SequenceMatcher(None,query.replace(" ",""),phrase.replace(" ",""),autojunk=False).ratio())
+                    score=max(SequenceMatcher(None,query,phrase,autojunk=False).ratio(),SequenceMatcher(None,query.replace(" ",""),phrase.replace(" ",""),autojunk=False).ratio())
                     if score>=0.65:
                         scores[phrase]=max(score,scores.get(phrase,0))
         ranked=sorted(scores,key=lambda p:(-scores[p],p))
         suggestions=ranked[:3]
         if ranked and scores[ranked[0]]>=0.75 and (len(ranked)==1 or scores[ranked[0]]-scores[ranked[1]]>=0.06):
-            corrected=ranked[0]
-            fixed_where="(%s='all' OR access=%s)"
-            fixed_args=[mode,mode]
-            for value in corrected.split()+[v for v in (quality,language) if v!="all"]:
-                fixed_where+=" AND (name ILIKE %s OR COALESCE(description,'') ILIKE %s)"
-                fixed_args.extend(["%"+value+"%"]*2)
+            fixed_where,fixed_args=build_where(mode,ranked[0],selections)
             fixed_total=sql("SELECT COUNT(*) FROM catalogue WHERE "+fixed_where,fixed_args)[0][0]
             if fixed_total:
+                corrected=ranked[0]
                 where,args,total=fixed_where,fixed_args,fixed_total
-            else:
-                corrected=""
-    pages=max(1,(total+7)//8)
+    pages=max(1,(total+PAGE_SIZE-1)//PAGE_SIZE)
     page=max(0,min(page,pages-1))
-    rows=sql("SELECT id,name,access,file_size FROM catalogue WHERE "+where+" ORDER BY id DESC LIMIT 8 OFFSET %s",args+[page*8])
+    rows=sql("SELECT id,name,file_size FROM catalogue WHERE "+where+" ORDER BY id DESC LIMIT %s OFFSET %s",args+[PAGE_SIZE,page*PAGE_SIZE])
     key=secrets.token_hex(6)
     states=c.user_data.setdefault("search_pages",{})
-    states[key]=(mode,name,quality,language)
+    state=dict(mode=mode,name=corrected or name,selections=selections,page=page,chat=m.chat_id,ids=[r[0] for r in rows],created=int(time.time()))
+    states[key]=state
     while len(states)>30:
         states.pop(next(iter(states)))
-    from html import escape
-    keys=[]
-    keys.append([InlineKeyboardButton("📚 Languages",callback_data=f"fm:{key}:lg"),InlineKeyboardButton("🎬 Qualities",callback_data=f"fm:{key}:ql")])
-    nav=[InlineKeyboardButton("« PREV",callback_data=f"pg:{key}:{page-1}" if page>0 else "noop"),InlineKeyboardButton(f"{page+1}/{pages}",callback_data="noop"),InlineKeyboardButton("NEXT »",callback_data=f"pg:{key}:{page+1}" if page+1<pages else "noop")]
-    keys.append(nav)
-    keys.append([InlineKeyboardButton("🔎 New Search",callback_data="search"),InlineKeyboardButton("🏠 Home",callback_data="home")])
-    text=f"✦ VJ • SMART FILTER\n\n🔎 Search: {name[:150] or mode.title()}\n📂 Files found: {total}\n📄 Page: {page+1}/{pages}\n\n"+("Select a file below." if rows else "No matching files. Try fewer words or check spelling.")
-    text=escape(text)
+    def filter_button(kind):
+        field,label,_=FILTERS[kind]
+        chosen=selections[field]
+        if chosen!="all":
+            label+=": "+filter_label(kind,chosen)
+        return InlineKeyboardButton(label,callback_data=f"fm:{key}:{kind}:0")
+    sendall=InlineKeyboardButton("📦 Send All (page)",callback_data=f"batch:{key}") if rows else InlineKeyboardButton("📦 No files",callback_data="noop")
+    keys=[[filter_button("ep"),sendall],[filter_button("lg"),filter_button("ql")],[filter_button("yr"),filter_button("sn")]]
+    keys.append([InlineKeyboardButton("« Prev",callback_data=f"pg:{key}:{page-1}" if page else "noop"),InlineKeyboardButton(f"{page+1}/{pages}",callback_data="noop"),InlineKeyboardButton("Next »",callback_data=f"pg:{key}:{page+1}" if page+1<pages else "noop")])
+    if m.chat.type=="private":
+        keys.append([InlineKeyboardButton("🔎 New Search",callback_data="search"),InlineKeyboardButton("🏠 Home",callback_data="home")])
+    else:
+        keys.append([InlineKeyboardButton("Open Bot",url=f"https://t.me/{c.bot.username}")])
+    text=escape(f"✦ VJ • SMART FILTER\n\n🔎 Search: {name or mode.title()}\n📂 Files found: {total}\n📄 Page: {page+1}/{pages}")
+    labels=[FILTERS[k][1]+": "+filter_label(k,selections[FILTERS[k][0]]) for k in FILTERS if selections[FILTERS[k][0]]!="all"]
+    if labels:
+        text+="\n"+escape(" | ".join(labels))
     if rows:
-        text+="\n\n"+"\n\n".join(f'<a href="https://t.me/{c.bot.username}?start=file_{i}">{escape(size_label(size)+" ➤ "+n[:300])}</a>' for i,n,access,size in rows)
+        text+="\n\n"+"\n\n".join(f'<a href="https://t.me/{c.bot.username}?start=file_{i}">{escape(size_label(size)+" ➤ "+(n or "Untitled")[:220])}</a>' for i,n,size in rows)
+    else:
+        text+="\n\nNo matching files. Try fewer words or reset filters."
     if corrected:
         text+="\n\n✨ Smart correction: "+escape(corrected[:150])
     elif not rows and suggestions:
         text+="\n\nDid you mean?"
         for suggestion in suggestions:
             sid=secrets.token_hex(6)
-            states[sid]=(mode,suggestion,quality,language)
-            keys.append([InlineKeyboardButton(suggestion[:90],callback_data=f"pg:{sid}:0")])
+            states[sid]=dict(state,name=suggestion,page=0,ids=[])
+            keys.append([InlineKeyboardButton(suggestion[:80],callback_data=f"pg:{sid}:0")])
+    if any(v!="all" for v in selections.values()):
+        keys.append([InlineKeyboardButton("Reset Filters",callback_data=f"reset:{key}")])
     if edit:
         await m.edit_text(text,parse_mode="HTML",disable_web_page_preview=True,reply_markup=InlineKeyboardMarkup(keys))
     else:
         sent=await m.reply_text(text,parse_mode="HTML",disable_web_page_preview=True,reply_markup=InlineKeyboardMarkup(keys))
-        if m.chat.type=="private":
-            due=int(time.time())+600
+        enabled,minutes=sql("SELECT enabled,minutes FROM delete_settings WHERE id=1")[0]
+        if enabled:
+            due=int(time.time())+minutes*60
             sql("INSERT INTO pending_deletes VALUES (%s,%s,%s) ON CONFLICT DO NOTHING",(sent.chat_id,sent.message_id,due))
-            if m.from_user and not m.from_user.is_bot and m.text:
+            if m.chat.type=="private" and m.from_user and not m.from_user.is_bot and m.text:
                 sql("INSERT INTO pending_deletes VALUES (%s,%s,%s) ON CONFLICT DO NOTHING",(m.chat_id,m.message_id,due))
+
+
+async def search_callback(u,c,d):
+    q=u.callback_query
+    parts=d.split(":")
+    action,key=parts[:2]
+    state=c.user_data.get("search_pages",{}).get(key)
+    if not state or state["chat"]!=q.message.chat_id or int(time.time())-state["created"]>3600:
+        await q.message.reply_text("Search expired or belongs to another user. Please search again.")
+        return
+    if q.message.chat.type!="private" and not group_filter_enabled(q.message.chat_id):
+        await q.message.reply_text("Group filtering is disabled.")
+        return
+    if q.message.chat.type=="private" and u.effective_user.id!=ADMIN and not sql("SELECT private_enabled FROM search_preferences WHERE id=1")[0][0]:
+        await q.message.reply_text("Private searching is disabled.")
+        return
+    if action=="fm":
+        kind=parts[2]
+        if kind not in FILTERS:
+            return
+        field,label,values=FILTERS[kind]
+        page=max(0,min(int(parts[3]),(len(values)-1)//12))
+        choices=values[page*12:(page+1)*12]
+        selected=state["selections"][field]
+        keys=[[InlineKeyboardButton(("✓ " if selected==v else "")+filter_label(kind,v),callback_data=f"apply:{key}:{kind}:{v}") for v in choices[i:i+3]] for i in range(0,len(choices),3)]
+        if len(values)>12:
+            keys.append([InlineKeyboardButton("«",callback_data=f"fm:{key}:{kind}:{page-1}" if page else "noop"),InlineKeyboardButton(f"{page+1}/{(len(values)+11)//12}",callback_data="noop"),InlineKeyboardButton("»",callback_data=f"fm:{key}:{kind}:{page+1}" if (page+1)*12<len(values) else "noop")])
+        keys.append([InlineKeyboardButton("« Back",callback_data=f"pg:{key}:{state['page']}")])
+        await q.edit_message_reply_markup(reply_markup=InlineKeyboardMarkup(keys))
+        return
+    if action in ("batch","batchyes"):
+        if q.message.chat.type!="private":
+            await q.message.reply_text("Search in the private bot to send all files from a page.",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Open Bot",url=f"https://t.me/{c.bot.username}")]]))
+            return
+        if not state["ids"]:
+            await q.message.reply_text("No files to send.")
+            return
+        if action=="batch":
+            await q.edit_message_reply_markup(reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(f"Send {len(state['ids'])} files",callback_data=f"batchyes:{key}")],[InlineKeyboardButton("Cancel",callback_data=f"pg:{key}:{state['page']}")]]))
+            return
+        if state.get("batch_used"):
+            await q.message.reply_text("This batch was already requested. Search again to retry.")
+            return
+        # At most one page per confirmed action; normal file access checks apply to every item.
+        state["batch_used"]=True
+        await q.edit_message_reply_markup(reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Back to Results",callback_data=f"pg:{key}:{state['page']}")]]))
+        sent=0
+        for movie_id in state["ids"][:PAGE_SIZE]:
+            result=await deliver_file(u,c,movie_id)
+            if result is None:
+                break
+            if result:
+                sent+=1
+                await asyncio.sleep(1.1)
+        if sent:
+            await q.message.reply_text(f"Sent {sent}/{len(state['ids'])} files from this page.")
+        return
+    selections=dict(state["selections"])
+    page=state["page"]
+    if action=="apply":
+        kind,value=parts[2:4]
+        if kind not in FILTERS or value not in FILTERS[kind][2]:
+            return
+        selections[FILTERS[kind][0]]=value
+        page=0
+    elif action=="pg":
+        page=int(parts[2])
+    elif action=="reset":
+        selections={k:"all" for k in selections}
+        page=0
+    await listing(q.message,c,state["mode"],state["name"],page=page,edit=True,**selections)
+
 
 async def join_request(u,c):
     request=u.chat_join_request
@@ -310,6 +469,13 @@ async def buttons(u,c):
         if uid!=ADMIN or q.message.chat.type!="private":
             return
         action=d[4:]
+        if action in ("pm","protect"):
+            column="private_enabled" if action=="pm" else "protect"
+            sql("UPDATE search_preferences SET "+column+"=NOT "+column+" WHERE id=1")
+        if action=="verifystatus":
+            enabled,hours,stages,second,third=verification_policy()
+            await q.message.reply_text(f"Verification: {'ON' if enabled else 'OFF'}\nWindow: {hours}h\nStages: {stages}\nGaps: {second}h / {third}h\nPremium bypasses all stages.\n/setverify HOURS\n/verifystages 3 4 4")
+            return
         toggles={"fsub":("fsub_settings",),"verify":("verification_settings",),"delete":("delete_settings",)}
         if action in toggles:
             table=toggles[action][0]
@@ -376,43 +542,16 @@ async def buttons(u,c):
         c.application.create_task(range_worker(c,first,last))
         await q.message.reply_text("Index approved. MTProto history scan started.")
     elif d in ("all","free","vip"):
+        if q.message.chat.type!="private" or (uid!=ADMIN and not sql("SELECT private_enabled FROM search_preferences WHERE id=1")[0][0]):
+            await q.message.reply_text("Private searching is disabled.")
+            return
         await listing(q.message,c,d)
     elif d=="noop":
         return
-    elif d.startswith("fm:"):
-        _,key,kind=d.split(":")
-        state=c.user_data.get("search_pages",{}).get(key)
-        if not state or kind not in ("lg","ql"):
-            await q.message.reply_text("Search expired. Please search again.")
-            return
-        values=("all","hindi","english","dual") if kind=="lg" else ("all","480p","720p","1080p","4k")
-        selected=state[3] if kind=="lg" else state[2]
-        keys=[[InlineKeyboardButton(("✓ " if selected==v else "")+v.title(),callback_data=f"{kind}:{key}:{v}") for v in values[i:i+2]] for i in range(0,len(values),2)]
-        keys.append([InlineKeyboardButton("« Back",callback_data=f"pg:{key}:0")])
-        await q.edit_message_reply_markup(reply_markup=InlineKeyboardMarkup(keys))
-    elif d.startswith("pg:"):
-        _,key,page=d.split(":")
-        state=c.user_data.get("search_pages",{}).get(key)
-        if not state:
-            await q.message.reply_text("Search expired. Please search again.")
-            return
-        await listing(q.message,c,state[0],state[1],page=int(page),edit=True,quality=state[2] if len(state)>2 else "all",language=state[3] if len(state)>3 else "all")
-    elif d.startswith("ql:"):
-        _,key,quality=d.split(":")
-        state=c.user_data.get("search_pages",{}).get(key)
-        if not state or quality not in ("all","480p","720p","1080p","4k"):
-            await q.message.reply_text("Search expired. Please search again.")
-            return
-        await listing(q.message,c,state[0],state[1],edit=True,quality=quality,language=state[3] if len(state)>3 else "all")
-    elif d.startswith("lg:"):
-        _,key,language=d.split(":")
-        state=c.user_data.get("search_pages",{}).get(key)
-        if not state or language not in ("all","hindi","english","dual"):
-            await q.message.reply_text("Search expired. Please search again.")
-            return
-        await listing(q.message,c,state[0],state[1],edit=True,quality=state[2],language=language)
-    elif d=="verify":
-        await verification_link(u,c)
+    elif d.split(":")[0] in ("fm","pg","apply","reset","batch","batchyes"):
+        await search_callback(u,c,d)
+    elif d=="verify" or d.startswith("verify:"):
+        await verification_link(u,c,int(d.split(":")[1]) if ":" in d else None)
     elif d=="home":
         await start(u,c)
     elif d=="search":
@@ -421,6 +560,8 @@ async def buttons(u,c):
         if uid!=ADMIN or str(q.message.chat_id)!=LOG_CHANNEL:
             return
         _,action,rid=d.split(":")
+        if action not in ("yes","no") or not rid.isascii() or not rid.isdigit():
+            return
         if action=="yes":
             now=int(time.time())
             rows=sql("WITH approved AS (UPDATE payment_requests SET status='approved' WHERE id=%s AND status='pending' RETURNING uid,days), grant_vip AS (INSERT INTO members(id,expiry) SELECT uid,%s+days*86400::bigint FROM approved ON CONFLICT(id) DO UPDATE SET expiry=GREATEST(members.expiry,%s)+(EXCLUDED.expiry-%s) RETURNING id) SELECT id FROM grant_vip",(int(rid),now,now,now))
@@ -445,10 +586,23 @@ async def buttons(u,c):
         payload=secrets.token_urlsafe(24)
         sql("INSERT INTO stars_orders(payload,uid,price,days) VALUES (%s,%s,%s,%s)",(payload,uid,price,days))
         await c.bot.send_invoice(chat_id=uid,title=f"VIP membership • {days} days",description=f"One-time VIP membership for {days} days. No automatic renewal.",payload=payload,provider_token="",currency="XTR",prices=[LabeledPrice("VIP membership",price)])
-    elif d=="verifyhelp":
-        await q.message.reply_text("1. Tap Verify Now.\n2. Follow the shortlink instructions safely.\n3. Return to this bot using the final Telegram link.\n4. Open your file again.\nNever share passwords or install unknown apps.",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Verify Now",callback_data="verify")],[InlineKeyboardButton("Go Premium",callback_data="plans")]]))
+    elif d=="verifyhelp" or d.startswith("verifyhelp:"):
+        if q.message.chat.type!="private":
+            return
+        movie_id=int(d.split(":")[1]) if ":" in d else None
+        await q.message.reply_text("1. Tap Verify Now.\n2. Follow the shortlink instructions safely.\n3. Return to the bot via the final Telegram link.\n4. Tap Get File.\nNever share passwords or install unknown apps.",reply_markup=InlineKeyboardMarkup(verification_buttons(movie_id)))
     elif d=="plans":
-        await q.message.reply_text("💎 VJ • PREMIUM CLUB\n\n✨ VIP access\n⚡ Skip verification\n⭐ Automatic activation after Telegram Stars payment\n\nChoose your membership duration:",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(f"{days} days • ⭐ {price}",callback_data="payplan:"+n)] for n,(price,days) in STARS_PLANS.items()]))
+        await plans_command(u,c)
+    elif d=="oldpayment":
+        await previous_payment_help(u,c)
+    elif d.startswith("utrplan:"):
+        if q.message.chat.type!="private" or not LOG_CHANNEL or not os.getenv("BHARATPE_QR_FILE_ID","").strip():
+            return
+        plan=d.split(":")[1]
+        if plan not in STARS_PLANS or not sql("SELECT name FROM plans WHERE name=%s",(plan,)):
+            return
+        sql("INSERT INTO selected_payment_plan(uid,plan) VALUES (%s,%s) ON CONFLICT(uid) DO UPDATE SET plan=EXCLUDED.plan",(uid,plan))
+        await q.message.reply_text("Send the actual 12-digit UTR for your previous payment. Admin will verify the received transaction before approval.")
     elif d=="profile":
         await q.message.reply_text(f"ID: {uid}\nVIP: {'Active' if active(uid) else 'Inactive'}")
     elif d=="trending":
@@ -469,27 +623,70 @@ async def deliver_file(u,c,movie_id):
     rows=sql("SELECT name,description,file_id,kind,access FROM catalogue WHERE id=%s",(movie_id,))
     if not rows:
         await u.effective_message.reply_text("Movie not found")
-        return
+        return False
     if not await subscription_ok(u,c,movie_id):
         return
     n,desc,fid,kind,access=rows[0]
     if uid!=ADMIN and not active(uid) and verification_settings()[0] and not verified(uid):
-        await verification_link(u,c)
+        await verification_link(u,c,movie_id)
         return
     if fid:
         send={"video":u.effective_message.reply_video,"document":u.effective_message.reply_document,"photo":u.effective_message.reply_photo}.get(kind)
         if send:
             enabled,minutes=sql("SELECT enabled,minutes FROM delete_settings WHERE id=1")[0]
-            caption="📂 VJ • FILE DELIVERY\n\n"+n[:650]+"\n\n"+("💎 Premium Access" if active(uid) else "📁 Catalogue File")
+            caption="📂 VJ • FILE DELIVERY\n\n"+(n or "Untitled")[:650]+"\n\n"+("💎 Premium Access" if active(uid) else "📁 Catalogue File")
             if enabled:
                 caption+=f"\n⚠️ This message will be deleted after {minutes} minutes."
-            sent=await send(fid,caption=caption,reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("💎 Premium",callback_data="plans"),InlineKeyboardButton("🏠 Home",callback_data="home")]]))
+            sent=await send(fid,caption=caption,protect_content=sql("SELECT protect FROM search_preferences WHERE id=1")[0][0],reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("💎 Premium",callback_data="plans"),InlineKeyboardButton("🏠 Home",callback_data="home")]]))
             if uid!=ADMIN:
                 sql("INSERT INTO movie_popularity VALUES (%s,%s,%s) ON CONFLICT DO NOTHING",(movie_id,uid,int(time.time())//86400))
             if enabled:
                 sql("INSERT INTO pending_deletes VALUES (%s,%s,%s) ON CONFLICT DO NOTHING",(sent.chat_id,sent.message_id,int(time.time())+minutes*60))
+            return True
+    if not fid and kind=="text":
+        await u.effective_message.reply_text((n or "Untitled")[:150]+"\n"+(desc or "")[:3000])
+        return True
+    await u.effective_message.reply_text("File unavailable.")
+    return False
+
+def group_filter_enabled(chat_id):
+    return bool(sql("SELECT id FROM filter_groups WHERE id=%s AND enabled",(chat_id,)))
+
+
+async def group_search(u,c):
+    if not group_filter_enabled(u.effective_chat.id) or not u.effective_user or u.effective_user.is_bot:
+        return
+    name=u.effective_message.text.strip()
+    if 2<=len(name)<=150 and not name.startswith(("http://","https://","@","#")):
+        await listing(u.effective_message,c,name=name)
+
+
+async def plans_command(u,c):
+    if u.effective_chat.type!="private":
+        await u.effective_message.reply_text("Open the private bot to view Premium.")
+        return
+    keys=[[InlineKeyboardButton(f"{days} days • ⭐ {price}",callback_data="payplan:"+n)] for n,(price,days) in STARS_PLANS.items()]
+    if LOG_CHANNEL and os.getenv("BHARATPE_QR_FILE_ID","").strip():
+        keys.append([InlineKeyboardButton("Previous BharatPe payment / UTR",callback_data="oldpayment")])
+    await u.effective_message.reply_text("💎 VJ • PREMIUM CLUB\n\n⚡ Skip all verification\n⭐ Automatic activation after Telegram Stars payment\n\nChoose your membership duration:",reply_markup=InlineKeyboardMarkup(keys))
+
+
+async def previous_payment_help(u,c):
+    if u.effective_chat.type!="private":
+        return
+    if not LOG_CHANNEL or not os.getenv("BHARATPE_QR_FILE_ID","").strip():
+        await u.effective_message.reply_text("Payment receipt review is unavailable. Contact admin.")
+        return
+    keys=[[InlineKeyboardButton(f"{days} days • ₹{price}",callback_data=f"utrplan:{plan}")] for plan,price,days in sql("SELECT name,price,days FROM plans ORDER BY days")]
+    await u.effective_message.reply_text("Already paid via BharatPe? Select the plan for your actual previous payment, then send its UTR. Admin checks the received transaction before approving. This is for reviewing existing payments, not a new purchase.",reply_markup=InlineKeyboardMarkup(keys))
+
 
 async def search(u,c):
+    if u.effective_chat.type=="private" and u.effective_user.id!=ADMIN and not sql("SELECT private_enabled FROM search_preferences WHERE id=1")[0][0]:
+        await u.effective_message.reply_text("Private searching is disabled.")
+        return
+    if u.effective_chat.type!="private" and not group_filter_enabled(u.effective_chat.id):
+        return
     await listing(u.effective_message,c,name=" ".join(c.args) if c.args else "")
 
 async def submit_utr(u,c):
@@ -503,7 +700,7 @@ async def submit_utr(u,c):
     if len(args)==1:
         selected=sql("SELECT plan FROM selected_payment_plan WHERE uid=%s",(u.effective_user.id,))
         if not selected:
-            await m.reply_text("Choose your membership plan first using /plans.")
+            await m.reply_text("Use /utr PLAN UTR for an existing BharatPe payment (e.g. /utr month YOUR_UTR).")
             return
         args=[selected[0][0],args[0]]
     if len(args)!=2 or len(args[1])!=12 or not args[1].isascii() or not args[1].isdigit():
@@ -528,17 +725,20 @@ async def submit_utr(u,c):
     except Exception:
         await m.reply_text("Request saved but log delivery failed. Retry the same command.")
         return
+    sql("DELETE FROM selected_payment_plan WHERE uid=%s",(uid,))
     await m.reply_text("UTR submitted. Awaiting admin verification.")
 
 async def text_search(u,c):
     value=u.effective_message.text.strip()
-    if len(value)==12 and value.isascii() and value.isdigit():
+    if len(value)==12 and value.isascii() and value.isdigit() and sql("SELECT plan FROM selected_payment_plan WHERE uid=%s",(u.effective_user.id,)):
         old_args=c.args
         try:
             c.args=[value]
             await submit_utr(u,c)
         finally:
             c.args=old_args
+        return
+    if u.effective_user.id!=ADMIN and not sql("SELECT private_enabled FROM search_preferences WHERE id=1")[0][0]:
         return
     await listing(u.effective_message,c,name=value)
 
@@ -653,13 +853,17 @@ async def admin_panel(m,edit=False):
     for label,action,table in (("Force Subscribe","fsub","fsub_settings"),("Verification","verify","verification_settings"),("Auto Delete","delete","delete_settings")):
         enabled=sql("SELECT enabled FROM "+table+" WHERE id=1")[0][0]
         keys.append([InlineKeyboardButton(label+": "+("ON" if enabled else "OFF"),callback_data="adm:"+action)])
-    keys.append([InlineKeyboardButton("Refresh Stats",callback_data="adm:refresh")])
+    private_enabled,protect=sql("SELECT private_enabled,protect FROM search_preferences WHERE id=1")[0]
+    keys.append([InlineKeyboardButton("Private search: "+("ON" if private_enabled else "OFF"),callback_data="adm:pm"),InlineKeyboardButton("Protect files: "+("ON" if protect else "OFF"),callback_data="adm:protect")])
+    keys.append([InlineKeyboardButton("Verification details",callback_data="adm:verifystatus"),InlineKeyboardButton("Refresh Stats",callback_data="adm:refresh")])
     await m.reply_text(f"⚙️ ADMIN CONTROL PANEL\nUsers: {users[0]}\nNew users (24h): {users[1]}\nActive VIP: {members}\nCatalogue: {files}\nUse /commands for advanced controls. /logs for recent errors.",reply_markup=InlineKeyboardMarkup(keys))
 
 async def access_guard(u,c):
-    if not u.effective_user or u.effective_user.id==ADMIN or not u.effective_chat or u.effective_chat.type!="private":
+    if not u.effective_user or u.effective_user.id==ADMIN or not u.effective_chat:
         return
     if not (u.message or u.callback_query):
+        return
+    if u.effective_chat.type!="private" and not group_filter_enabled(u.effective_chat.id):
         return
     banned=sql("SELECT uid FROM banned_users WHERE uid=%s",(u.effective_user.id,))
     maintenance=sql("SELECT maintenance FROM bot_preferences WHERE id=1")[0][0]
@@ -717,6 +921,37 @@ async def admin(u,c):
                 await m.reply_text("\n".join(f"{i}: {title}" for i,title in rows) or "No requests.")
                 return
             await m.reply_text("Updated.")
+            return
+        if cmd in ("/groupfilteron","/groupfilteroff"):
+            if m.chat.type not in ("group","supergroup"):
+                await m.reply_text("Use this command in the group you want to configure.")
+                return
+            sql("INSERT INTO filter_groups VALUES (%s,%s) ON CONFLICT(id) DO UPDATE SET enabled=EXCLUDED.enabled",(m.chat_id,cmd=="/groupfilteron"))
+            await m.reply_text("Group filter "+("enabled" if cmd=="/groupfilteron" else "disabled")+". Make bot admin for text auto-filter.")
+            return
+        if cmd in ("/pmsearchon","/pmsearchoff","/protecton","/protectoff"):
+            if m.chat.type!="private":
+                return
+            column="private_enabled" if cmd.startswith("/pmsearch") else "protect"
+            sql("UPDATE search_preferences SET "+column+"=%s WHERE id=1",(cmd.endswith("on"),))
+            await m.reply_text("Setting updated.")
+            return
+        if cmd in ("/verifystages","/verifystatus"):
+            if m.chat.type!="private":
+                return
+            if cmd=="/verifystages":
+                stages=int(a[0])
+                second=int(a[1]) if len(a)>1 else 4
+                third=int(a[2]) if len(a)>2 else 4
+                if stages not in (1,2,3) or min(second,third)<1 or max(second,third)>168:
+                    raise ValueError()
+                enabled,hours=verification_settings()
+                if (second if stages>=2 else 0)+(third if stages>=3 else 0)>=hours:
+                    await m.reply_text("Stage gaps must total less than /setverify hours.")
+                    return
+                sql("UPDATE verification_settings SET stages=%s,second_gap=%s,third_gap=%s WHERE id=1",(stages,second,third))
+            enabled,hours,stages,second,third=verification_policy()
+            await m.reply_text(f"Verification: {'ON' if enabled else 'OFF'}\nWindow: {hours} hours\nStages: {stages}\nStage gaps: {second}h / {third}h\nShortener: SoftURL (existing SOFTURL_API)\nPremium: bypass all stages.")
             return
         if cmd in ("/deleteon","/deleteoff","/setdelete"):
             if cmd=="/setdelete":
@@ -837,6 +1072,10 @@ async def admin(u,c):
             hours=int(a[0])
             if not 1<=hours<=168:
                 raise ValueError()
+            _,_,stages,second,third=verification_policy()
+            if (second if stages>=2 else 0)+(third if stages>=3 else 0)>=hours:
+                await m.reply_text("Reduce stage gaps with /verifystages first.")
+                return
             sql("UPDATE verification_settings SET hours=%s WHERE id=1",(hours,))
             await m.reply_text(f"New verifications last {hours} hours.")
             return
@@ -845,7 +1084,7 @@ async def admin(u,c):
                 await admin_panel(m)
             return
         if cmd=="/commands":
-            await m.reply_text("/addmovie Name | Description | free\nUpload owned/licensed media with caption Name | Description | vip\n/deletemovie ID\n/addvip USER_ID month\n/removevip USER_ID\n/setprice week 9\n/members\n/users\n/broadcast Message\n/verifyon\n/verifyoff\n/setverify 12\n/indexstatus\n/logtest\n/index START_ID END_ID\n/indexpause\n/indexresume\n/setskip 0\n/indexstop\n/fsubadd CHANNEL_ID JOIN_LINK\n/fsubremove CHANNEL_ID\n/fsubon\n/fsuboff\n/fsublist\n/deleteon\n/deleteoff\n/setdelete MINUTES")
+            await m.reply_text("/addmovie Name | Description | free\nUpload owned/licensed media with caption Name | Description | vip\n/deletemovie ID\n/addvip USER_ID month\n/removevip USER_ID\n/setprice week 9\n/members\n/users\n/broadcast Message\n/verifyon\n/verifyoff\n/setverify 12\n/indexstatus\n/logtest\n/index START_ID END_ID\n/indexpause\n/indexresume\n/setskip 0\n/indexstop\n/fsubadd CHANNEL_ID JOIN_LINK\n/fsubremove CHANNEL_ID\n/fsubon\n/fsuboff\n/fsublist\n/deleteon\n/deleteoff\n/setdelete MINUTES\n/verifystages 3 4 4\n/verifystatus\n/groupfilteron (in group)\n/groupfilteroff\n/pmsearchon | /pmsearchoff\n/protecton | /protectoff")
             return
         if cmd=="/addmovie":
             n,d,v=map(str.strip," ".join(a).split("|",2))
@@ -976,7 +1215,7 @@ async def delete_worker(app):
 
 async def backup_data(bot):
     import io,json,gzip
-    tables=("users","members","plans","catalogue","stars_orders","payment_requests","fsub_channels","fsub_settings","delete_settings","pending_deletes","verification_settings","index_checkpoint","vip_reminders","bot_preferences","banned_users","movie_requests","movie_popularity")
+    tables=("users","members","plans","catalogue","stars_orders","payment_requests","fsub_channels","fsub_settings","delete_settings","pending_deletes","verification_settings","verified_users","filter_groups","search_preferences","selected_payment_plan","index_checkpoint","vip_reminders","bot_preferences","banned_users","movie_requests","movie_popularity")
     with psycopg.connect(os.environ["DATABASE_URL"],sslmode="require") as db:
         with db.cursor() as cur:
             cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
@@ -1077,6 +1316,8 @@ async def stars_paid(u,c):
     raise ApplicationHandlerStop
 
 async def paysupport(u,c):
+    if u.effective_chat.type!="private":
+        return
     await u.effective_message.reply_text("For payment support, contact the bot administrator. Keep your Telegram Stars receipt.")
     await send_log(c,f"#PaymentSupport User: {u.effective_user.id}")
 
@@ -1086,10 +1327,11 @@ def main():
     app.add_handler(PreCheckoutQueryHandler(stars_checkout),group=-2)
     app.add_handler(MessageHandler(filters.SUCCESSFUL_PAYMENT,stars_paid),group=-2)
     app.add_handler(CommandHandler("paysupport",paysupport),group=-2)
-    app.add_handler(MessageHandler(filters.ChatType.PRIVATE,access_guard),group=-1)
+    app.add_handler(MessageHandler(filters.ChatType.PRIVATE | filters.ChatType.GROUPS,access_guard),group=-1)
     app.add_handler(CallbackQueryHandler(access_guard),group=-1)
     app.add_handler(CommandHandler("request",request_movie))
     app.add_handler(CommandHandler("utr",submit_utr))
+    app.add_handler(CommandHandler("plans",plans_command))
     app.add_error_handler(capture_error)
     app.add_handler(CommandHandler("logs",logs_command))
     app.add_handler(CommandHandler("backup",backup_command))
@@ -1098,14 +1340,16 @@ def main():
     app.add_handler(CommandHandler("myid",myid))
     app.add_handler(CommandHandler("search",search))
     app.add_handler(CommandHandler("movies",search))
-    app.add_handler(CommandHandler(["ban","unban","maintenanceon","maintenanceoff","setwelcome","requests","admin","commands","addmovie","deletemovie","addvip","removevip","setprice","members","users","broadcast","verifyon","verifyoff","setverify","indexstatus","logtest","index","indexstop","indexpause","indexresume","setskip","fsubadd","fsubremove","fsubon","fsuboff","fsublist","deleteon","deleteoff","setdelete"],admin))
+    app.add_handler(CommandHandler(["ban","unban","maintenanceon","maintenanceoff","setwelcome","requests","admin","commands","addmovie","deletemovie","addvip","removevip","setprice","members","users","broadcast","verifyon","verifyoff","setverify","indexstatus","logtest","index","indexstop","indexpause","indexresume","setskip","fsubadd","fsubremove","fsubon","fsuboff","fsublist","deleteon","deleteoff","setdelete","verifystages","verifystatus","groupfilteron","groupfilteroff","pmsearchon","pmsearchoff","protecton","protectoff"],admin))
     app.add_handler(ChatJoinRequestHandler(join_request))
     app.add_handler(ChatMemberHandler(membership_changed,ChatMemberHandler.CHAT_MEMBER))
     app.add_handler(CallbackQueryHandler(buttons))
     app.add_handler(MessageHandler(filters.UpdateType.CHANNEL_POST & (filters.VIDEO | filters.Document.ALL),channel_index))
     app.add_handler(MessageHandler(filters.ChatType.PRIVATE & (filters.VIDEO | filters.Document.ALL | filters.PHOTO),upload))
     app.add_handler(MessageHandler(filters.ChatType.PRIVATE & filters.TEXT & ~filters.COMMAND,text_search))
+    app.add_handler(MessageHandler(filters.ChatType.GROUPS & filters.TEXT & ~filters.COMMAND,group_search))
     app.run_webhook(listen="0.0.0.0",port=int(os.getenv("PORT","8000")),url_path="telegram",webhook_url=os.environ["WEBHOOK_URL"].rstrip("/")+"/telegram",secret_token=os.environ["WEBHOOK_SECRET"],bootstrap_retries=5,allowed_updates=["message","callback_query","channel_post","chat_join_request","chat_member","pre_checkout_query"])
 
 if __name__=="__main__":
     main()
+
