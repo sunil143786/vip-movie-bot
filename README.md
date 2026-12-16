@@ -13,18 +13,66 @@ users, members, UTR requests, Stars orders, or previous verification validity.
 Use a private database backup before a production update. Don't run two webhook bots with the
 same token. The Dockerfile includes the history indexer, index wizard and filter helper.
 
-Existing variables are unchanged:
+### Deployment variables — complete list
 
-- BOT_TOKEN, ADMIN_ID, DATABASE_URL
-- WEBHOOK_URL, WEBHOOK_SECRET, PORT (default 8000)
-- INDEX_CHANNEL_ID, LOG_CHANNEL_ID; API_ID and API_HASH are optional for faster MTProto history scans
-- SOFTURL_API, VERIFY_HOURS (used for initial setup; existing settings remain)
-- WELCOME_PHOTO_ID, BHARATPE_QR_FILE_ID, AUTO_BACKUP, INDEX_STORAGE_ID (legacy)
+Koyeb → your app/service → Settings → Environment variables. Use the Dockerfile
+builder on the `main` branch, expose HTTP port `8000`, and use the service's own
+public HTTPS domain. A copyable template is available in
+[.env.example](.env.example). The example values are placeholders; replace them
+privately in Koyeb. The application reads environment variables directly, not a
+local .env file.
 
-Optional OPENAI_API_KEY enables AI Photo for active Premium users.
-Never commit their values. Docker installs the PostgreSQL connection pool dependency
-from requirements.txt automatically. Existing variables remain supported; the optional
-Force Subscribe variables below simplify setup.
+#### Required for the main bot
+
+| Variable | What to enter / where to get it |
+| --- | --- |
+| `BOT_TOKEN` | Your bot token from Telegram BotFather. Secret. |
+| `ADMIN_ID` | Your own numeric Telegram user ID (not a username or channel ID). |
+| `DATABASE_URL` | Your Neon/PostgreSQL connection string, including database credentials; use your existing database when redeploying. Secret. |
+| `WEBHOOK_URL` | The public HTTPS domain of your running Koyeb service, e.g. `https://your-service.koyeb.app`. Do not use the Koyeb dashboard/deploy link. The bot adds the Telegram webhook path itself. |
+| `WEBHOOK_SECRET` | A private random string using letters, digits, underscores and hyphens. Generate a 32-byte random value with Python: `python -c "import secrets; print(secrets.token_urlsafe(32))"`. Secret. |
+
+`PORT=8000` is recommended and is the default when not set. Match the Koyeb
+service's exposed HTTP port to this value.
+
+#### Optional — required only for the feature you want
+
+| Variable | Value / purpose |
+| --- | --- |
+| `API_ID` | Numeric Telegram API ID from my.telegram.org. Set both this and API_HASH for MTProto history indexing, browser streaming/download and video quality preview/thumbnail. |
+| `API_HASH` | Matching Telegram API hash from my.telegram.org. Secret. Without the pair, history indexing can use slower Bot API mode and media preview/browser streaming are unavailable. |
+| `INDEX_CHANNEL_ID` | Numeric authorized source channel ID, e.g. `-1001234567890`; enables automatic processing of new posts in this channel. Add the bot as an admin. Historical /index can also select another accessible authorized channel. |
+| `LOG_CHANNEL_ID` | Numeric private log channel ID; required for previous BharatPe receipt/UTR review and optional log notifications. Give the bot permission to post; choose a channel visible only to trusted administrators. |
+| `AUTH_CHANNEL` | Numeric required-join channel/group ID. Configure only if you want Force Subscribe. Make the bot admin in that chat. |
+| `AUTH_CHANNEL_LINK` | Correct public Telegram join URL or private invite for AUTH_CHANNEL; optional if the bot can resolve or create a join link. Do not set a link without the ID. |
+| `SOFTURL_API` | Your SoftURL API key; required to enable free single-step verification. Secret. Verification can be enabled by admin after configuration. |
+| `VERIFY_HOURS` | Initial verification validity, default `12`; valid range 1–168 hours. Existing saved settings are retained on redeploy; /setverify updates them. |
+| `WELCOME_PHOTO_ID` | A Telegram photo file ID obtained by sending a photo with caption /welcomephoto to this bot as owner. Leave unset for text welcome. |
+| `OPENAI_API_KEY` | Optional OpenAI key for safe AI Photo editing (provider charges/limits may apply). Secret. |
+| `OMDB_API_KEY` | Optional OMDb API key for movie/series details, posters and metadata. Secret. Not needed for official trailer search links; manual poster posts can use a fallback. |
+| `AUTO_BACKUP` | Set to `on` for daily private database backups to the owner while the bot is running. Default `off`. |
+| `CLONE_MODE` | Only set `1` for a new, independent clone deployment. Omit or set `0` for the original bot. Clone must have a different bot token and a fresh database. |
+| `KOYEB_PUBLIC_DOMAIN` | Koyeb-provided public hostname used as a WEBHOOK_URL fallback in clone mode only; do not set manually if Koyeb provides it. For the main bot, use WEBHOOK_URL. |
+
+#### Legacy variables — not needed in the current version
+
+- `BHARATPE_QR_FILE_ID`, `PAYTM_MID`, and BharatPe merchant/token credentials:
+  not used for new digital VIP purchases; Telegram Stars handles these.
+  Actual previous BharatPe receipts may be submitted for admin review when
+  LOG_CHANNEL_ID is configured.
+- `INDEX_STORAGE_ID` is not used by the current authorized channel indexer.
+
+VIP, Stars, referrals, free trial, support tickets, captions, anti-spam, fonts,
+voice, welcome text, ratings, recommendations, analytics, announcements and
+duplicate reporting do not need additional environment variables. Their
+settings are managed by the bot/admin and persisted in PostgreSQL.
+
+**Existing service:** keep your currently working values and database. Redeploy
+after updating the repository. Do not replace actual values with the examples,
+remove working optional settings unintentionally, publish credentials in GitHub,
+or include them in deploy links or screenshots. Use Koyeb secrets/private
+environment settings for credentials. Rotate any tokens or passwords previously
+exposed. Docker installs the required dependencies automatically.
 
 ## Clone Bot (independent deployment)
 
@@ -49,8 +97,8 @@ environment/secret settings, never in a URL or Telegram message:
 - Add the existing optional variables (including `API_ID`, `API_HASH`, `INDEX_CHANNEL_ID`,
   `AUTH_CHANNEL`, `AUTH_CHANNEL_LINK`, `LOG_CHANNEL_ID`, `SOFTURL_API` and `OPENAI_API_KEY`)
   as appropriate for the new bot. Give it the appropriate administrator permissions on the
-  channels you own or manage. Re-upload any welcome image or previous-receipt QR and configure
-  it specifically for this bot rather than reusing bot-specific file identifiers.
+  channels you own or manage. Re-upload any welcome image and configure it specifically for this bot rather
+  than reusing bot-specific file identifiers.
 
 The original keeps its files, members and settings; the clone starts with empty catalogue,
 users, payments, memberships and default settings. Index only authorized content in the clone.
