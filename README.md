@@ -225,7 +225,7 @@ New settings, counters, ratings, ticket metadata, subscriptions and schedule dat
 No additional deployment variables, tokens or payment credentials are required.
 Use the existing service and database; new tables/columns are additive.
 
-The compact /start menu has one **⚡ Advanced Features** button for Smart Search, Movie Details, Watchlist, History, Redeem Code, Gift VIP, New Movie Alerts, Language, My VIP, Discount Coupon, Coming Soon, Surprise Me, Free Trial, Refer & Earn, Bot Status, Last File, Recommended, Referral Rank, Feedback, My Tickets, Announcements and Support. A Back button returns to the main menu. Existing commands and shortcuts in other relevant screens (such as Premium and file delivery) still work. The Features help page links to this submenu and keeps the full feature list.
+The compact /start menu has one **⚡ Advanced Features** button for Smart Search, Movie Details, Watchlist, History, Redeem Code, Gift VIP, New Movie Alerts, Language, My VIP, Discount Coupon, Coming Soon, Surprise Me, Free Trial, Refer & Earn, Bot Status, Last File, Recommended, Referral Rank, Feedback, My Tickets, Announcements and Support. A Back button returns to the main menu. Existing commands and shortcuts in other relevant screens (such as Premium and file delivery) still work. The Features help page links to this submenu and keeps the full feature list. My Tickets includes a Hindi/English usage guide, sample support question, ticket status explanations, refresh, and a Create New Ticket button. The sample is instructional, never a real support ticket.
 
 | Member feature | Command / behavior |
 | --- | --- |

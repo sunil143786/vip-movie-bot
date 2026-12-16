@@ -1484,7 +1484,9 @@ async def support_begin(u,c):
     support_mode(c)
     await u.effective_message.reply_text(
         "💬 SUPPORT • NEW TICKET\n\nType your question below. It will be sent privately to the bot administrator. "
-        "You will receive a ticket number after successful delivery. The admin can reply here.\n\nDo not send passwords, OTPs or card details.",
+        "You will receive a ticket number after successful delivery. The admin can reply here.\n\n"
+        "📝 Example: Hello Admin, mera verification link open nahi ho raha hai. Please help.\n"
+        "Follow-up mein purana ticket number likhein.\n\nDo not send passwords, OTPs or card details.",
         reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🎫 My Tickets",callback_data="ops:tickets"),InlineKeyboardButton("✖ Cancel",callback_data="supportcancel")]]))
 
 

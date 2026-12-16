@@ -101,8 +101,14 @@ class TestOperations(unittest.IsolatedAsyncioTestCase):
         await op.tickets_page(m,db,202)
         self.assertIn("WHERE uid=%s",db.await_args.args[0])
         self.assertEqual(db.await_args.args[1],(202,))
-        self.assertIn("#4",m.reply_text.await_args.args[0])
+        page=m.reply_text.await_args.args[0]
+        self.assertIn("#4 • Open",page)
+        for term in ("HOW TO USE","EXAMPLE MESSAGE","TICKET STATUS","Open —","Replied —","Closed —","Failed —"):
+            self.assertIn(term,page)
+        buttons=[b.callback_data for row in m.reply_text.await_args.kwargs["reply_markup"].inline_keyboard for b in row]
+        self.assertEqual(buttons,["support","ops:tickets","advanced"])
         await op.tickets_page(m,db)
+        self.assertNotIn("EXAMPLE MESSAGE",m.reply_text.await_args.args[0])
         self.assertEqual(m.reply_text.await_args.kwargs["reply_markup"].inline_keyboard[0][0].callback_data,"adm:ops_ticketreply:4")
 
     async def test_duplicate_check_is_read_only(self):

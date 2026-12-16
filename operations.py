@@ -159,9 +159,28 @@ async def tickets_page(m,db,uid=None):
     else:
         rows=await db("SELECT id,status,updated FROM ops_tickets WHERE uid=%s AND status<>'pending' ORDER BY updated DESC LIMIT 15",(uid,))
         title="🎫 MY SUPPORT TICKETS"
-        keys=[[B("💬 New ticket",callback_data="support")]]
+        keys=[[B("➕ Create New Ticket",callback_data="support")],
+              [B("🔄 Refresh",callback_data="ops:tickets"),B("🔙 Back",callback_data="advanced")]]
     lines="\n".join(f"#{tid} • {status.title()}" for tid,status,_ in rows) or "No tickets yet."
-    await m.reply_text(title+"\n\n"+lines+"\n\nMessage text is relayed privately; only ticket status metadata is stored.",
+    guide=""
+    if uid is not None:
+        guide=(
+            "\n\n📖 TICKET KAISE BANAYE? / HOW TO USE\n"
+            "1. Create New Ticket button dabayein.\n"
+            "2. Apni problem ek text message mein likh kar bhejein.\n"
+            "3. Message admin ko privately milega. Send hone par ticket number milega.\n"
+            "4. Admin ka jawab isi bot chat mein aayega. Refresh se status dekhein.\n\n"
+            "📝 EXAMPLE MESSAGE\n"
+            "Hello Admin, mera verification link open nahi ho raha hai. Please meri help karein.\n\n"
+            "📌 TICKET STATUS\n"
+            "Open — admin ka reply pending hai.\n"
+            "Replied — admin ne isi chat mein reply bheja hai.\n"
+            "Closed — ticket admin ne band kar diya hai.\n"
+            "Failed — message admin tak nahi pahucha; kuch der baad naya ticket banayein.\n\n"
+            "Follow-up ke liye New Ticket mein purana ticket number likhein. "
+            "OTP, password ya card details kabhi na bhejein."
+        )
+    await m.reply_text(title+"\n\n"+lines+guide+"\n\nMessage text is relayed privately; only ticket status metadata is stored.",
                        reply_markup=M(keys) if keys else None)
 
 
