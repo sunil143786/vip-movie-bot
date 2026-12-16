@@ -13,6 +13,7 @@ import clone_setup
 import vip_features
 import movie_posts
 import extras
+import help_catalog
 from search_filters import FILTERS, PAGE_SIZE, build_where, filter_label
 from font_styles import generate_styles, MAX_FONT_TEXT, FONT_TTL
 from ai_photo import edit_photo, PRESETS as AI_PHOTO_PRESETS, MAX_PHOTO_BYTES, PHOTO_TTL, PER_USER_DAILY, TOTAL_DAILY, PhotoError
@@ -208,19 +209,32 @@ def home(username,lang="en"):
 async def features_page(u,c):
     if u.effective_chat.type!="private":
         return
-    await u.effective_message.reply_text(
-        "⚙️ VJ • FEATURES\n\n"
-        "🔎 Send a movie or series title to search.\n"
-        "🎭 Filter by language, quality, year, season or episode.\n"
-        "📂 Tap a file or Send All to receive the current page.\n"
-        "♻️ Verify for free access, or use Premium to skip verification.\n"
-        "👥 Add the bot to your group; the bot owner must enable group filtering.\n"
-        "💎 Premium tools: Stylish Fonts (/font), Hindi/English Voice (/voice), "
-        "and AI Photo (/aiphoto) for safe outfit, colour, background and enhancement edits.",
-        reply_markup=InlineKeyboardMarkup([
-            [InlineKeyboardButton("🔎 Search",callback_data="search"),InlineKeyboardButton("♻️ Verify",callback_data="verify")],
-            [InlineKeyboardButton("💎 Premium",callback_data="plans"),InlineKeyboardButton("🏠 Back",callback_data="home")],
-        ]))
+    keys=[
+        [InlineKeyboardButton("📋 All Commands",callback_data="commands"),InlineKeyboardButton("📡 Bot Status",callback_data="extra:status")],
+        [InlineKeyboardButton("💎 Premium",callback_data="plans"),InlineKeyboardButton("♻️ Verify",callback_data="verify")],
+        [InlineKeyboardButton("🎁 Free Trial",callback_data="extra:trial"),InlineKeyboardButton("🤝 Refer & Earn",callback_data="extra:refer")],
+        [InlineKeyboardButton("🔎 Search",callback_data="search"),InlineKeyboardButton("💬 Support",callback_data="support")],
+    ]
+    if getattr(u,"effective_user",None) and u.effective_user.id==ADMIN:
+        keys.append([InlineKeyboardButton("⚙️ Admin Panel",callback_data="adm:refresh")])
+    keys.append([InlineKeyboardButton("🏠 Back",callback_data="home")])
+    await u.effective_message.reply_text(help_catalog.features_text(),reply_markup=InlineKeyboardMarkup(keys))
+
+
+async def commands_page(u,c):
+    if not u.effective_user or not u.effective_chat:
+        return
+    m=u.effective_message
+    if u.effective_chat.type!="private":
+        await m.reply_text("Open the private bot to see the command list.",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Open Bot",url=f"https://t.me/{c.bot.username}")]]))
+        return
+    await m.reply_text(help_catalog.command_text(help_catalog.MEMBER_SECTIONS,"📋 MEMBER COMMANDS"),
+        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("⚙️ Features",callback_data="features")]]))
+    if u.effective_user.id==ADMIN:
+        owner=help_catalog.command_text(help_catalog.ADMIN_SECTIONS,"🛠 ADMIN COMMANDS • OWNER ONLY")
+        owner+="\n\nButton-only settings: /admin → Extra Features (Anti Spam, Custom Caption, Free Trial, Refer & Earn). Result mode and payment review also use admin buttons. Group filter commands must be used in the group."
+        await m.reply_text(owner,reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("⚙️ Admin Panel",callback_data="adm:refresh")]]))
 
 
 async def about_page(u,c):
@@ -856,6 +870,8 @@ async def buttons(u,c):
         await start(u,c)
     elif d=="features":
         await features_page(u,c)
+    elif d=="commands":
+        await commands_page(u,c)
     elif d=="about":
         await about_page(u,c)
     elif d=="search":
@@ -2019,7 +2035,7 @@ async def admin_panel(m,edit=False):
     keys.append([InlineKeyboardButton("Streaming: "+("ON" if stream_enabled else "OFF"),callback_data="adm:stream"),
                  InlineKeyboardButton("🎬 Media Status",callback_data="adm:mediastatus")])
     keys.append([InlineKeyboardButton("🤖 Clone Bot",callback_data="adm:clone"),InlineKeyboardButton("📊 VIP Dashboard",callback_data="adm:dashboard")])
-    keys.append([InlineKeyboardButton("🛡 Extra Features",callback_data="adm:extras")])
+    keys.append([InlineKeyboardButton("🛡 Extra Features",callback_data="adm:extras"),InlineKeyboardButton("📋 All Commands",callback_data="commands")])
     await m.reply_text(f"⚙️ ADMIN CONTROL PANEL\nUsers: {users[0]}\nNew users (24h): {users[1]}\nActive VIP: {members}\nCatalogue: {files}\nUse /commands for advanced controls. /logs for errors. /speed for response checks.",reply_markup=InlineKeyboardMarkup(keys))
 
 async def access_guard(u,c):
@@ -2283,9 +2299,6 @@ async def admin(u,c):
         if cmd=="/admin":
             if m.chat.type=="private":
                 await admin_panel(m)
-            return
-        if cmd=="/commands":
-            await m.reply_text("/addmovie Name | Description | free\nUpload owned/licensed media with caption Name | Description | vip\n/deletemovie ID\n/addvip USER_ID month\n/removevip USER_ID\n/setprice week 9\n/members\n/users\n/broadcast Message\n/verifyon\n/verifyoff\n/setverify 12\n/indexstatus\n/logtest\n/index (forward last message or link)\n/channel\n/indexpause\n/indexresume\n/indexstop\n/fsubadd CHANNEL_ID [JOIN_LINK]\nOr set AUTH_CHANNEL and optional AUTH_CHANNEL_LINK\n/fsubremove CHANNEL_ID\n/fsubon\n/fsuboff\n/fsublist\n/deleteon\n/deleteoff\n/setdelete MINUTES\n/verifystages 1\n/verifystatus\n/verifyresetme\n/groupfilteron (in group)\n/groupfilteroff\n/pmsearchon | /pmsearchoff\n/protecton | /protectoff\n/streamon | /streamoff | /streamstatus\n/clone — separate bot setup\n/dashboard — VIP stats\n/makecode DAYS USES HOURS\n/post TITLE — create manual poster post\n/admin → Extra Features — anti-spam, trial, referral, custom caption\n/status — bot status")
             return
         if cmd=="/addmovie":
             n,d,v=map(str.strip," ".join(a).split("|",2))
@@ -2627,6 +2640,10 @@ async def shutdown_delete(app):
 async def startup(app):
     import asyncio
     await extras.load_settings(db_query,app.bot_data)
+    try:
+        await asyncio.wait_for(help_catalog.sync_menus(app.bot,ADMIN),timeout=10)
+    except Exception:
+        logging.warning("Telegram command menu sync unavailable; /commands remains available")
     if not app.bot_data.get("preview_service") and media_stream.mtproto_configured():
         from quality_preview import PreviewService
         service=media_stream.StreamService(app.bot,db_query,ADMIN)
@@ -2804,7 +2821,8 @@ def run_bot():
     app.add_handler(CommandHandler(["trial","refer","status"],extra_command))
     app.add_handler(CommandHandler("backup",backup_command))
     app.add_handler(CommandHandler("start",start))
-    app.add_handler(CommandHandler("help",features_page))
+    app.add_handler(CommandHandler(["help","features"],features_page))
+    app.add_handler(CommandHandler(["commands","allcommands"],commands_page))
     app.add_handler(CommandHandler("about",about_page))
     app.add_handler(CommandHandler("verify",verification_link))
     app.add_handler(CommandHandler("myid",myid))
@@ -2816,7 +2834,7 @@ def run_bot():
     app.add_handler(CommandHandler("aiphotocancel",ai_photo_cancel))
     app.add_handler(CommandHandler("search",search))
     app.add_handler(CommandHandler("movies",search))
-    app.add_handler(CommandHandler(["ban","unban","maintenanceon","maintenanceoff","setwelcome","requests","admin","commands","addmovie","deletemovie","addvip","removevip","setprice","members","users","broadcast","verifyon","verifyoff","setverify","indexstatus","logtest","index","indexstop","indexpause","indexresume","indexcancel","channel","setskip","fsubadd","fsubremove","fsubon","fsuboff","fsublist","deleteon","deleteoff","setdelete","verifystages","verifystatus","verifyresetme","groupfilteron","groupfilteroff","pmsearchon","pmsearchoff","protecton","protectoff","streamon","streamoff","streamstatus","clone","dashboard","makecode","post"],admin))
+    app.add_handler(CommandHandler(["ban","unban","maintenanceon","maintenanceoff","setwelcome","requests","admin","addmovie","deletemovie","addvip","removevip","setprice","members","users","broadcast","verifyon","verifyoff","setverify","indexstatus","logtest","index","indexstop","indexpause","indexresume","indexcancel","channel","setskip","fsubadd","fsubremove","fsubon","fsuboff","fsublist","deleteon","deleteoff","setdelete","verifystages","verifystatus","verifyresetme","groupfilteron","groupfilteroff","pmsearchon","pmsearchoff","protecton","protectoff","streamon","streamoff","streamstatus","clone","dashboard","makecode","post"],admin))
     app.add_handler(ChatJoinRequestHandler(join_request))
     app.add_handler(ChatMemberHandler(membership_changed,ChatMemberHandler.CHAT_MEMBER))
     app.add_handler(CallbackQueryHandler(buttons))

@@ -94,6 +94,12 @@ user records, payment information or file IDs are copied or collected by the Clo
 - Admin-only /speed measures database and Telegram API round-trip times. Actual
   response times depend on the hosting region, network and catalogue size.
 
+## Complete Features and commands menu
+
+The Features button (also /help or /features) now shows the complete member and admin feature catalogue, distinguishing conditional services and Premium tools. The page includes an All Commands button. /commands or /allcommands displays member commands to everyone in private chat and the complete additional admin command list to the configured owner only; group requests direct users to the private bot. Button-only settings are explained under the admin command list.
+
+At startup the bot attempts to publish scope-specific Telegram command menus: basic group commands, full private member commands, and all 87 registered commands in the configured owner's private chat. These menus do not grant privileges; the existing handler authorization checks still apply. If menu registration fails, /commands remains usable and the error is logged. No additional deployment variables are needed.
+
 ## VIP Club features
 
 The welcome screen now adds the active VIP badge, Smart Search, Movie Details,

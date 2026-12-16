@@ -1,0 +1,197 @@
+"""One structured catalogue for the Features page, command help and Telegram menus."""
+import asyncio
+import logging
+
+import extras
+
+# Command, argument hint (not part of Telegram's command name), description.
+MEMBER_SECTIONS = (
+    ("🏠 Main menu & search", (
+        ("start", "", "Open the welcome menu"),
+        ("help", "", "Show every bot feature"),
+        ("features", "", "Show every bot feature"),
+        ("commands", "", "List available commands"),
+        ("allcommands", "", "List available commands"),
+        ("about", "", "About this bot"),
+        ("search", "TITLE", "Search the catalogue"),
+        ("movies", "[TITLE]", "Browse or search catalogue files"),
+        ("smartsearch", "", "Smart search and spelling suggestions"),
+        ("details", "[TITLE]", "Movie information and trailer search"),
+        ("request", "TITLE", "Request a title"),
+        ("myid", "", "Show your Telegram user ID"),
+    )),
+    ("💎 Access & VIP", (
+        ("verify", "", "Start free verification when required"),
+        ("plans", "", "VIP plans and Stars checkout"),
+        ("trial", "", f"Claim a one-time {extras.TRIAL_MINUTES}-minute VIP trial"),
+        ("refer", "", "Refer new users and earn VIP time"),
+        ("gift", "[USER_ID]", "Gift VIP through Telegram Stars"),
+        ("redeem", "[CODE]", "Redeem a VIP code"),
+        ("utr", "PLAN UTR", "Submit an actual previous payment receipt"),
+        ("paysupport", "", "Payment support"),
+    )),
+    ("🎨 Premium tools", (
+        ("font", "[TEXT]", "Stylish Unicode fonts"),
+        ("fontcancel", "", "Exit font mode"),
+        ("voice", "[hi/en] [TEXT]", "Hindi or English text-to-speech"),
+        ("voicecancel", "", "Exit voice mode"),
+        ("aiphoto", "", "Safe AI photo edits"),
+        ("aiphotocancel", "", "Exit AI photo mode"),
+    )),
+    ("📚 Personal tools & help", (
+        ("watchlist", "", "Manage saved movies"),
+        ("history", "", "Manage private delivery history"),
+        ("alerts", "", "Manage release alerts"),
+        ("language", "", "Choose Hindi or English"),
+        ("status", "", "View bot uptime and database response"),
+        ("support", "", "Contact bot support"),
+        ("supportcancel", "", "Exit support mode"),
+    )),
+)
+
+ADMIN_SECTIONS = (
+    ("⚙️ Administration", (
+        ("admin", "", "Open admin control panel and Extra Features"),
+        ("dashboard", "", "View VIP and usage statistics"),
+        ("users", "", "Count registered users"),
+        ("members", "", "List active VIP members"),
+        ("ban", "USER_ID", "Restrict a user"),
+        ("unban", "USER_ID", "Restore a user's access"),
+        ("maintenanceon", "", "Enable maintenance mode"),
+        ("maintenanceoff", "", "Disable maintenance mode"),
+        ("setwelcome", "TEXT", "Set the welcome message"),
+        ("broadcast", "TEXT", "Send a message to registered users"),
+        ("requests", "", "View submitted title requests"),
+        ("clone", "", "Independent clone bot setup guide"),
+        ("backup", "", "Send a private database backup"),
+        ("logs", "", "Read recent sanitized bot error logs"),
+        ("logtest", "", "Test the configured log channel"),
+        ("speed", "", "Test database and Telegram API response"),
+    )),
+    ("📂 Catalogue & index", (
+        ("addmovie", "NAME | DESCRIPTION | free", "Add a text catalogue entry"),
+        ("deletemovie", "ID", "Delete a catalogue entry"),
+        ("index", "", "Start the channel index wizard"),
+        ("indexstatus", "", "View indexing progress and checkpoint"),
+        ("indexpause", "", "Pause an active index"),
+        ("indexresume", "", "Resume from the saved checkpoint"),
+        ("indexstop", "", "Stop indexing and retain saved files"),
+        ("indexcancel", "", "Cancel an index request or job"),
+        ("channel", "", "List indexing channels"),
+        ("setskip", "", "Show the index wizard skip instructions"),
+        ("post", "[TITLE]", "Create a manual poster draft"),
+    )),
+    ("💎 Membership & verification", (
+        ("addvip", "USER_ID PLAN", "Grant VIP membership"),
+        ("removevip", "USER_ID", "Remove VIP membership"),
+        ("setprice", "PLAN PRICE", "Set legacy receipt plan price"),
+        ("makecode", "DAYS USES HOURS", "Generate a VIP redemption code"),
+        ("verifyon", "", "Enable single-step verification"),
+        ("verifyoff", "", "Disable verification"),
+        ("setverify", "HOURS", "Set verification validity"),
+        ("verifystages", "1", "Keep one verification step"),
+        ("verifystatus", "", "View verification configuration and status"),
+        ("verifyresetme", "", "Reset only your own verification"),
+    )),
+    ("📢 Force Subscribe & group search", (
+        ("fsubadd", "CHANNEL_ID [JOIN_LINK]", "Add a required channel or group"),
+        ("fsubremove", "CHANNEL_ID", "Remove a manually added channel"),
+        ("fsubon", "", "Enable Force Subscribe"),
+        ("fsuboff", "", "Disable Force Subscribe"),
+        ("fsublist", "", "List required channels and setup status"),
+        ("groupfilteron", "", "Enable auto-filter in the current group"),
+        ("groupfilteroff", "", "Disable auto-filter in the current group"),
+        ("pmsearchon", "", "Enable private search"),
+        ("pmsearchoff", "", "Disable private search"),
+    )),
+    ("🎬 File settings", (
+        ("deleteon", "", "Enable auto-delete of new deliveries"),
+        ("deleteoff", "", "Disable auto-delete"),
+        ("setdelete", "MINUTES", "Set auto-delete timeout"),
+        ("protecton", "", "Enable file protection and lock browser access"),
+        ("protectoff", "", "Disable bot delivery protection"),
+        ("streamon", "", "Enable browser streaming and downloads"),
+        ("streamoff", "", "Disable browser streaming and downloads"),
+        ("streamstatus", "", "Check streaming and quality preview setup"),
+    )),
+)
+
+def entries(sections):
+    return [entry for _, rows in sections for entry in rows]
+
+
+def command_names(sections):
+    return {name for name, _, _ in entries(sections)}
+
+
+def command_menu(sections):
+    return [(name, description) for name, _, description in entries(sections)]
+
+
+def command_text(sections, heading):
+    return heading + "\n\n" + "\n\n".join(
+        name + "\n" + "\n".join(
+            "/" + command + (" " + args if args else "") + " — " + description
+            for command, args, description in rows
+        ) for name, rows in sections
+    )
+
+
+def features_text():
+    return (
+        "⚙️ VJ • ALL FEATURES\n\n"
+        "🔎 SEARCH & CATALOGUE\n"
+        "• Movie / series search, Smart Search & spelling suggestions\n"
+        "• Language, Quality, Year, Season & Episode filters\n"
+        "• Recent, Trending, result links/buttons & pagination\n"
+        "• Send All (current page) and group auto-filter\n"
+        "• Movie Details, optional poster / IMDb metadata, official trailer search\n\n"
+        "📂 FILE DELIVERY\n"
+        "• Telegram video / file delivery and auto-delete\n"
+        "• Browser Streaming & Download (requires media server setup and unprotected delivery)\n"
+        "• Premium Quality Preview — actual video frame when supported\n"
+        "• Custom Caption, file protection controls & Support\n\n"
+        "💎 VIP & FREE ACCESS\n"
+        "• Single-step free verification & verification-free Premium\n"
+        "• Force Subscribe (configured channels/groups)\n"
+        "• VIP plans with automatic Telegram Stars activation\n"
+        "• Previous BharatPe receipt / UTR review by admin\n"
+        f"• Free Trial — {extras.TRIAL_MINUTES} minutes, once per account\n"
+        f"• Refer & Earn — {extras.REFERRALS_PER_REWARD} qualifying invitations = {extras.REWARD_DAYS} day VIP\n"
+        "• Redeem VIP codes, Gift VIP & expiry reminders\n\n"
+        "🎨 PREMIUM TOOLS\n"
+        "• Stylish Fonts & copyable Unicode text\n"
+        "• Hindi / English voice generation\n"
+        "• Safe AI Photo edits (outfit, colour, background and enhancement)\n\n"
+        "👤 MEMBER TOOLS\n"
+        "• Watchlist, private History & release Alerts\n"
+        "• Hindi / English language selection\n"
+        "• Movie Requests, Bot Status & private Support\n\n"
+        "🛡️ ADMIN & BOT MANAGEMENT\n"
+        "• Anti-spam cooldown and ban / unban\n"
+        "• Admin panel, VIP dashboard, user and file statistics\n"
+        "• Channel indexing, duplicate checks, pause/resume/cancel\n"
+        "• Manual poster post with Get File button (no automatic posting)\n"
+        "• Clone setup, database backup, error logs & speed check\n"
+        "• Welcome message, broadcast, maintenance and settings\n\n"
+        "Only owned/licensed media may be shared. Some features depend on admin settings or service availability."
+    )
+
+
+async def sync_menus(bot, admin_id):
+    """Publish scope-specific command menus. Access checks remain in handlers."""
+    from telegram import BotCommandScopeDefault, BotCommandScopeAllPrivateChats, BotCommandScopeChat
+    member = command_menu(MEMBER_SECTIONS)
+    owner = member + command_menu(ADMIN_SECTIONS)
+    # Only group-capable commands in default scope; private scope has the full member list.
+    group = [(name, desc) for name, desc in member if name in {"start", "search", "movies", "commands", "allcommands"}]
+    scoped = [
+        (group, BotCommandScopeDefault()),
+        (member, BotCommandScopeAllPrivateChats()),
+        (owner, BotCommandScopeChat(chat_id=admin_id)),
+    ]
+    results = await asyncio.gather(*(bot.set_my_commands(commands, scope=scope) for commands, scope in scoped),
+                                   return_exceptions=True)
+    if not all(result is True for result in results):
+        logging.warning("One or more Telegram command menus could not be updated")
+    return all(result is True for result in results)
