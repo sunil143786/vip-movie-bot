@@ -39,7 +39,7 @@ EXAMPLES = {
     "verifystages": ("1", "/verifystages 1", "Only one verification step is supported."),
     "fsubadd": ("CHANNEL_ID [JOIN_LINK]", "/fsubadd -1001234567890", "Replace the sample ID; optionally add its matching Telegram join link. Bot must be admin."),
     "fsubremove": ("CHANNEL_ID", "/fsubremove -1001234567890", "Replace the sample with the manually configured chat ID."),
-    "setdelete": ("MINUTES", "/setdelete 10", "Delete newly delivered messages after 10 minutes (1–1440)."),
+    "setdelete": ("MINUTES", "/setdelete 10", "Delete new chat messages and files after 10 minutes (1–1440)."),
 }
 
 REDEEM_SAMPLE = "VJ-0123456789ABCDEF"

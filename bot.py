@@ -17,6 +17,7 @@ import help_catalog
 import usage_examples
 import price_settings
 import operations
+import chat_cleanup
 from search_filters import FILTERS, PAGE_SIZE, build_where, filter_label
 from font_styles import generate_styles, MAX_FONT_TEXT, FONT_TTL
 from ai_photo import edit_photo, PRESETS as AI_PHOTO_PRESETS, MAX_PHOTO_BYTES, PHOTO_TTL, PER_USER_DAILY, TOTAL_DAILY, PhotoError
@@ -54,6 +55,7 @@ async def capture_error(u,c):
 INDEX_CHANNEL = os.getenv("INDEX_CHANNEL_ID","").strip()
 INDEX_ACCESS = "free"
 LOG_CHANNEL = os.getenv("LOG_CHANNEL_ID","").strip()
+CLEANUP_EXCLUDED = chat_cleanup.excluded_chats(INDEX_CHANNEL, LOG_CHANNEL, os.getenv("INDEX_STORAGE_ID"))
 
 async def send_log(c, message):
     if not LOG_CHANNEL:
@@ -134,8 +136,11 @@ def setup():
     sql("CREATE INDEX IF NOT EXISTS movie_popularity_day ON movie_popularity(day)")
     sql("CREATE TABLE IF NOT EXISTS payment_requests (id BIGSERIAL PRIMARY KEY, uid BIGINT NOT NULL, plan TEXT NOT NULL, price INTEGER NOT NULL, days INTEGER NOT NULL, utr TEXT UNIQUE NOT NULL, status TEXT NOT NULL DEFAULT 'pending')")
     sql("CREATE TABLE IF NOT EXISTS delete_settings (id INTEGER PRIMARY KEY, enabled BOOLEAN NOT NULL, minutes INTEGER NOT NULL)")
-    sql("INSERT INTO delete_settings VALUES (1,TRUE,10) ON CONFLICT DO NOTHING")
+    sql("INSERT INTO delete_settings(id,enabled,minutes) VALUES (1,TRUE,10) ON CONFLICT DO NOTHING")
+    sql("ALTER TABLE delete_settings ADD COLUMN IF NOT EXISTS chat_cleanup_migrated BOOLEAN NOT NULL DEFAULT FALSE")
+    sql("UPDATE delete_settings SET enabled=TRUE,minutes=10,chat_cleanup_migrated=TRUE WHERE id=1 AND NOT chat_cleanup_migrated")
     sql("CREATE TABLE IF NOT EXISTS pending_deletes (chat BIGINT, message BIGINT, due BIGINT, PRIMARY KEY(chat,message))")
+    sql("CREATE INDEX IF NOT EXISTS pending_deletes_due ON pending_deletes(due)")
     sql("CREATE TABLE IF NOT EXISTS fsub_requests (channel BIGINT, uid BIGINT, PRIMARY KEY(channel,uid))")
     sql("CREATE TABLE IF NOT EXISTS fsub_channels (id BIGINT PRIMARY KEY, link TEXT NOT NULL)")
     sql("ALTER TABLE fsub_channels ADD COLUMN IF NOT EXISTS env_managed BOOLEAN NOT NULL DEFAULT FALSE")
@@ -500,6 +505,9 @@ async def start(u,c):
         +vip_features.tr(lang,"Send a movie or series name to search the catalogue.","फ़िल्म या सीरीज़ का नाम भेजकर खोजें।")+"</blockquote>\n"
         +"<blockquote>"+vip_features.tr(lang,"Premium members get verification-free access, Fonts, Voice and AI Photo. Verification appears when a file requires it.","प्रीमियम में बिना वेरिफिकेशन फ़ाइल, फ़ॉन्ट, आवाज़ और AI फोटो।")+"</blockquote>"
     )
+    cleanup_enabled,cleanup_minutes=(await db_query("SELECT enabled,minutes FROM delete_settings WHERE id=1"))[0]
+    if cleanup_enabled:
+        caption+="\n\n"+vip_features.tr(lang,f"🕒 Chat messages auto-delete after {cleanup_minutes} minutes.",f"🕒 चैट संदेश {cleanup_minutes} मिनट बाद हट जाएंगे।")
     if new:
         caption+="\n\n"+vip_features.tr(lang,"👋 Welcome! Open Advanced Features for member tools and Support.","👋 स्वागत है! एडवांस सुविधाओं में सभी विकल्प और सहायता मिलेंगे।")
     if welcome.strip() and welcome.strip()!="✦ VJ • SMART FILTER\n\nSend a movie name to search the catalogue.":
@@ -632,13 +640,7 @@ async def listing(m,c,mode="all",name="",page=0,edit=False,quality="all",languag
     if edit:
         await m.edit_text(text,parse_mode="HTML",disable_web_page_preview=True,reply_markup=InlineKeyboardMarkup(keys))
     else:
-        sent=await m.reply_text(text,parse_mode="HTML",disable_web_page_preview=True,reply_markup=InlineKeyboardMarkup(keys))
-        enabled,minutes=(await db_query("SELECT enabled,minutes FROM delete_settings WHERE id=1"))[0]
-        if enabled:
-            due=int(time.time())+minutes*60
-            (await db_query("INSERT INTO pending_deletes VALUES (%s,%s,%s) ON CONFLICT DO NOTHING",(sent.chat_id,sent.message_id,due)))
-            if m.chat.type=="private" and m.from_user and not m.from_user.is_bot and m.text:
-                (await db_query("INSERT INTO pending_deletes VALUES (%s,%s,%s) ON CONFLICT DO NOTHING",(m.chat_id,m.message_id,due)))
+        await m.reply_text(text,parse_mode="HTML",disable_web_page_preview=True,reply_markup=InlineKeyboardMarkup(keys))
 
 
 async def search_callback(u,c,d):
@@ -884,7 +886,10 @@ async def buttons(u,c):
             if action=="verify" and not os.getenv("SOFTURL_API","").strip():
                 await q.message.reply_text("Configure SOFTURL_API first.")
                 return
-            sql("UPDATE "+table+" SET enabled=NOT enabled WHERE id=1")
+            if action=="delete":
+                sql("WITH switched AS (UPDATE delete_settings SET enabled=NOT enabled WHERE id=1 RETURNING enabled) DELETE FROM pending_deletes WHERE EXISTS (SELECT 1 FROM switched WHERE NOT enabled)")
+            else:
+                sql("UPDATE "+table+" SET enabled=NOT enabled WHERE id=1")
         await admin_panel(q.message,edit=False)
     elif d.startswith(("ixconfirm:","ixclose:")):
         await index_confirmation(u,c,d)
@@ -1276,12 +1281,8 @@ async def quality_worker(u,c,movie_id,media,service,delivered=None):
                 caption+=f"\nReported video dimensions: {width} × {height}"
             photo=io.BytesIO(thumbnail)
             photo.name="telegram-thumbnail.jpg"
-        sent=await m.reply_photo(photo=photo,caption=caption[:1000],protect_content=True)
+        await m.reply_photo(photo=photo,caption=caption[:1000],protect_content=True)
         getattr(c,"bot_data",{})["last_preview_status"]="Actual frame sent" if frame else "Thumbnail sent; actual frame unavailable: "+PREVIEW_REASONS[error]
-        settings=await db_query("SELECT enabled,minutes FROM delete_settings WHERE id=1")
-        if settings and settings[0][0]:
-            await db_query("INSERT INTO pending_deletes VALUES (%s,%s,%s) ON CONFLICT DO NOTHING",
-                           (sent.chat_id,sent.message_id,int(time.time())+settings[0][1]*60))
     except asyncio.CancelledError:
         raise
     except Exception:
@@ -1345,8 +1346,6 @@ async def deliver_file(u,c,movie_id,batch_key=None):
                     await operations.record_delivery(db_query,uid,movie_id,int(time.time())//86400)
                 except Exception:
                     logging.warning("Delivery analytics unavailable")
-            if enabled:
-                (await db_query("INSERT INTO pending_deletes VALUES (%s,%s,%s) ON CONFLICT DO NOTHING",(sent.chat_id,sent.message_id,int(time.time())+minutes*60)))
             if uid!=ADMIN and getattr(c,"bot_data",{}).get("extra_settings",{}).get("referral",True):
                 try:
                     rewards=await extras.qualify_referral(db_query,uid)
@@ -2270,7 +2269,11 @@ async def admin(u,c):
                 await m.reply_text("Use this command in the group you want to configure.")
                 return
             sql("INSERT INTO filter_groups VALUES (%s,%s) ON CONFLICT(id) DO UPDATE SET enabled=EXCLUDED.enabled",(m.chat_id,cmd=="/groupfilteron"))
-            await m.reply_text("Group filter "+("enabled" if cmd=="/groupfilteron" else "disabled")+". Make bot admin for text auto-filter.")
+            if cmd=="/groupfilteroff":
+                sql("DELETE FROM pending_deletes WHERE chat=%s",(m.chat_id,))
+                await m.reply_text("Group filter and scheduled group chat cleanup disabled.")
+            else:
+                await m.reply_text("Group filter enabled. If Auto Delete is ON, member messages and bot replies will expire. Give the bot admin permission to Delete Messages.")
             return
         if cmd in ("/streamon","/streamoff","/streamstatus"):
             if m.chat.type!="private":
@@ -2315,10 +2318,10 @@ async def admin(u,c):
                 if not 1<=minutes<=1440:
                     raise ValueError()
                 sql("UPDATE delete_settings SET minutes=%s WHERE id=1",(minutes,))
-                await m.reply_text(f"New files expire after {minutes} minutes.")
+                await m.reply_text(f"New chat messages and files expire after {minutes} minutes when Auto Delete is ON.")
             else:
-                sql("UPDATE delete_settings SET enabled=%s WHERE id=1",(cmd=="/deleteon",))
-                await m.reply_text("Auto delete updated for future deliveries.")
+                sql("WITH switched AS (UPDATE delete_settings SET enabled=%s WHERE id=1 RETURNING enabled) DELETE FROM pending_deletes WHERE EXISTS (SELECT 1 FROM switched WHERE NOT enabled)",(cmd=="/deleteon",))
+                await m.reply_text("Auto-delete ON for new chat messages and files." if cmd=="/deleteon" else "Auto-delete OFF. Pending chat deletions cancelled.")
             return
         if cmd=="/fsubadd":
             if m.chat.type!="private":
@@ -2691,14 +2694,7 @@ async def delete_worker(app):
     from telegram.error import BadRequest, Forbidden
     while True:
         try:
-            for chat,message in (await db_query("SELECT chat,message FROM pending_deletes WHERE due<=%s ORDER BY due LIMIT 50",(int(time.time()),))):
-                try:
-                    await app.bot.delete_message(chat,message)
-                except (BadRequest,Forbidden):
-                    pass
-                except Exception:
-                    continue
-                (await db_query("DELETE FROM pending_deletes WHERE chat=%s AND message=%s",(chat,message)))
+            await chat_cleanup.drain_due(db_query,app.bot,CLEANUP_EXCLUDED,(BadRequest,Forbidden))
         except Exception:
             logging.warning("Auto delete worker error")
         await asyncio.sleep(10)
@@ -3048,8 +3044,9 @@ def run_bot():
         clone_setup.claim_database(db,bot_id,is_clone)
     setup()
     use_stream=media_stream.configured()
-    builder=Application.builder().token(os.environ["BOT_TOKEN"]).concurrent_updates(UserUpdateProcessor()).post_init(startup).post_stop(shutdown_delete)
+    builder=Application.builder().bot(chat_cleanup.make_bot(token,db_query,CLEANUP_EXCLUDED,ADMIN)).concurrent_updates(UserUpdateProcessor()).post_init(startup).post_stop(shutdown_delete)
     app=(builder.updater(None) if use_stream else builder).build()
+    app.add_handler(MessageHandler(filters.UpdateType.MESSAGE & (filters.ChatType.PRIVATE | filters.ChatType.GROUPS),chat_cleanup.incoming_handler(db_query,CLEANUP_EXCLUDED)),group=-5)
     app.add_handler(MessageHandler(filters.ChatType.PRIVATE & filters.COMMAND,support_reset_on_command),group=-4)
     app.add_handler(MessageHandler(filters.ChatType.PRIVATE & filters.User(ADMIN) & ~filters.COMMAND & ~filters.SUCCESSFUL_PAYMENT,index_wizard_input),group=-3)
     app.add_handler(PreCheckoutQueryHandler(stars_checkout),group=-2)

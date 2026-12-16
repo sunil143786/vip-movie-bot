@@ -359,9 +359,18 @@ The compact /start menu has one **⚡ Advanced Features** button for Smart Searc
   same file access gate as other non-premium users. Admin-only /verifyresetme
   clears only the admin's own verification for testing (not their membership).
 - /groupfilteron in an authorized group enables text auto-filter for that group.
-  Make the bot an admin so it receives group messages; /groupfilteroff disables it.
+  Make the bot an admin with **Delete Messages** permission so it receives and can clean up group messages; /groupfilteroff disables filtering and cancels pending group cleanup.
   Files are delivered in private chat; Send All sends at most eight current-page files
   when the original searcher opens the private batch link.
+- **Chat auto-delete:** automatically ON for 10 minutes on first deployment of
+  this update. Both ordinary member/admin messages (including commands, searches
+  and media) and bot replies/files expire in private chats and enabled auto-filter
+  groups. It only applies to new messages; channel posts, database/log/storage
+  channels, service/payment messages and private backup files are excluded.
+  /deleteon enables cleanup, /deleteoff disables it and cancels queued deletions,
+  and /setdelete 10 sets the delay for new messages. No extra variable needed.
+  Pending deletions survive restarts; deletion may be delayed during downtime or
+  Telegram rate limits. Subsequent deployments preserve the configured settings.
 - /pmsearchon and /pmsearchoff — private text search toggle
 - /protecton and /protectoff — Telegram file forward protection
 - **Biisal-style indexing:** in private chat, send /index, forward the channel's

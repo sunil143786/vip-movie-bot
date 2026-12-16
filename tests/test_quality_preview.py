@@ -58,7 +58,7 @@ class TestPremiumQuality(unittest.IsolatedAsyncioTestCase):
         sub.assert_not_awaited()
         svc.release.assert_called_once()
 
-    async def test_worker_sends_protected_frame_and_schedules_deletion(self):
+    async def test_worker_sends_protected_frame(self):
         user=self.update()
         ctx=NS(bot_data={})
         svc=NS(generate=AsyncMock(return_value=Preview(b"image",1920,1080,"h264",65)),release=Mock())
@@ -71,7 +71,6 @@ class TestPremiumQuality(unittest.IsolatedAsyncioTestCase):
         self.assertIn("H264",kwargs["caption"])
         self.assertIn("00:01:05",kwargs["caption"])
         self.assertEqual(kwargs["photo"].getvalue(),b"image")
-        self.assertIn("INSERT INTO pending_deletes",query.await_args.args[0])
         svc.release.assert_called_once()
 
     async def test_worker_releases_when_decoder_fails(self):

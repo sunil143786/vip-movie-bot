@@ -129,8 +129,8 @@ ADMIN_SECTIONS = (
         ("pmsearchoff", "", "Disable private search"),
     )),
     ("🎬 File settings", (
-        ("deleteon", "", "Enable auto-delete of new deliveries"),
-        ("deleteoff", "", "Disable auto-delete"),
+        ("deleteon", "", "Enable auto-delete of new private and enabled-group messages"),
+        ("deleteoff", "", "Disable auto-delete and cancel pending deletions"),
         ("setdelete", "MINUTES", "Set auto-delete timeout"),
         ("protecton", "", "Enable file protection and lock browser access"),
         ("protectoff", "", "Disable bot delivery protection"),
@@ -198,7 +198,7 @@ def features_text():
         "• Send All (current page) and group auto-filter\n"
         "• Movie Details, optional poster / IMDb metadata, official trailer search\n\n"
         "📂 FILE DELIVERY\n"
-        "• Telegram video / file delivery and auto-delete\n"
+        "• Telegram files, member messages and bot replies auto-delete\n"
         "• Browser Streaming & Download (requires media server setup and unprotected delivery)\n"
         "• Premium Quality Preview / Thumbnail Maker — actual video frame when supported\n"
         "• Custom Caption, file protection controls & Support\n\n"

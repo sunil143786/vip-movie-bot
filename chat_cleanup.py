@@ -1,0 +1,129 @@
+"""Persistent, opt-in group and private-chat message cleanup."""
+import logging
+import time
+
+QUEUE_SQL = (
+    "INSERT INTO pending_deletes(chat,message,due) "
+    "SELECT %s,%s,%s+minutes*60 FROM delete_settings WHERE id=1 AND enabled "
+    "AND (%s OR (EXISTS (SELECT 1 FROM filter_groups WHERE id=%s AND enabled) "
+    "AND NOT EXISTS (SELECT 1 FROM index_channels WHERE id=%s))) "
+    "ON CONFLICT DO NOTHING"
+)
+# Limit inbound cleanup to member content (not service/payment messages).
+CONTENT_FIELDS = (
+    "text", "photo", "video", "document", "audio", "voice", "animation",
+    "video_note", "sticker", "contact", "location", "venue", "poll", "dice",
+    "game", "paid_media", "story",
+)
+
+
+def excluded_chats(*values):
+    ids = set()
+    for value in values:
+        try:
+            ids.add(int(value))
+        except (ValueError, TypeError):
+            pass
+    return frozenset(ids)
+
+
+async def queue_message(db, message, excluded=frozenset()):
+    chat = getattr(message, "chat", None)
+    chat_id = getattr(chat, "id", None)
+    chat_type = getattr(chat, "type", None)
+    msg_id = getattr(message, "message_id", None)
+    if chat_type not in ("private", "group", "supergroup"):
+        return
+    if not isinstance(chat_id, int) or chat_id in excluded or not isinstance(msg_id, int) or msg_id <= 0:
+        return
+    try:
+        await db(QUEUE_SQL, (chat_id, msg_id, int(time.time()), chat_type == "private", chat_id, chat_id))
+    except Exception:
+        # A cleanup database error must never cause a successful send to be retried.
+        logging.warning("Chat auto-delete scheduling failed")
+
+
+def incoming_handler(db, excluded=frozenset()):
+    async def incoming(u, c):
+        m = getattr(u, "message", None)
+        author = getattr(m, "from_user", None)
+        if m is None or author is None or getattr(author, "is_bot", False):
+            return
+        if getattr(m, "sender_chat", None) or getattr(m, "is_automatic_forward", False):
+            return
+        if getattr(m, "successful_payment", None) or getattr(m, "refunded_payment", None):
+            return
+        # Telegram does not allow deleting private dice within 24 hours.
+        if getattr(m, "dice", None) and getattr(m.chat, "type", None) == "private":
+            return
+        if not any(getattr(m, field, None) for field in CONTENT_FIELDS):
+            return
+        await queue_message(db, m, excluded)
+    return incoming
+
+
+def make_bot(token, db, excluded=frozenset(), admin_id=None, base_class=None):
+    if base_class is None:
+        from telegram.ext import ExtBot
+        base_class = ExtBot
+
+    class CleanupBot(base_class):
+        __slots__ = ()
+
+    def wrap(method):
+        async def send(self, *args, **kwargs):
+            message = await getattr(super(CleanupBot, self), method)(*args, **kwargs)
+            if method == "send_document" and getattr(getattr(message, "chat", None), "id", None) == admin_id:
+                filename = kwargs.get("filename")
+                if isinstance(filename, str) and filename.startswith("vip-backup-"):
+                    return message
+            await queue_message(db, message, excluded)
+            return message
+        return send
+
+    for method in ("send_message", "send_photo", "send_video", "send_document",
+                   "send_voice", "send_audio", "send_animation", "send_sticker", "send_video_note"):
+        setattr(CleanupBot, method, wrap(method))
+    # Payment invoices and index transport forwarding intentionally stay untouched.
+    return CleanupBot(token=token)
+
+
+async def drain_due(db, bot, excluded, permanent_errors):
+    """Consume a bounded batch, grouping Telegram deletions by chat."""
+    rows = await db(
+        "SELECT p.chat,p.message,EXISTS(SELECT 1 FROM delete_settings WHERE id=1 AND enabled) "
+        "AND (p.chat>0 OR (EXISTS(SELECT 1 FROM filter_groups WHERE id=p.chat AND enabled) "
+        "AND NOT EXISTS(SELECT 1 FROM index_channels WHERE id=p.chat))) "
+        "FROM pending_deletes p WHERE p.due<=%s ORDER BY p.due LIMIT 100",
+        (int(time.time()),),
+    )
+    groups, done = {}, []
+    for chat, message, allowed in rows:
+        if chat in excluded or not allowed:
+            done.append((chat, message))
+        else:
+            groups.setdefault(chat, []).append(message)
+    for chat, ids in groups.items():
+        try:
+            await bot.delete_messages(chat_id=chat, message_ids=ids)
+            done.extend((chat, msg) for msg in ids)
+        except permanent_errors:
+            # One non-deletable message must not block the others in this chat.
+            for msg in ids:
+                try:
+                    await bot.delete_message(chat_id=chat, message_id=msg)
+                except permanent_errors:
+                    pass
+                except Exception:
+                    continue
+                done.append((chat, msg))
+        except Exception:
+            # Leave transient failures in PostgreSQL for the next poll.
+            continue
+    if done:
+        chats, ids = zip(*done)
+        await db(
+            "DELETE FROM pending_deletes p USING unnest(%s::bigint[],%s::bigint[]) AS d(chat,message) "
+            "WHERE p.chat=d.chat AND p.message=d.message",
+            (list(chats), list(ids)),
+        )

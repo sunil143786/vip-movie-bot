@@ -78,6 +78,7 @@ class TestResultMenus(unittest.IsolatedAsyncioTestCase):
     async def test_start_photo_and_real_home_actions(self):
         u,c,m=self.context()
         def sql(q,args=()):
+            if q.startswith("SELECT enabled,minutes"): return [(True,10)]
             return [("Welcome custom!",)] if q.startswith("SELECT welcome") else []
         with patch.dict(os.environ,{"WELCOME_PHOTO_ID":"existing-photo-id"}),patch.object(bot,"sql",side_effect=sql):
             await bot.start(u,c)
@@ -86,6 +87,7 @@ class TestResultMenus(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Jai Shree Krishna",kwargs["caption"])
         self.assertIn("A &amp; B",kwargs["caption"])
         self.assertIn("Welcome custom!",kwargs["caption"])
+        self.assertIn("Chat messages auto-delete after 10 minutes",kwargs["caption"])
         markup=kwargs["reply_markup"]
         self.assertTrue(markup.inline_keyboard[0][0].url.endswith("?startgroup=start"))
         actions={getattr(b,"callback_data",None) for row in markup.inline_keyboard for b in row}
