@@ -862,8 +862,8 @@ async def buttons(u,c):
             if vip_features.valid_id(value):
                 await vip_features.remove_coming(q.message,db_query,int(value))
             return
-        if action=="clone":
-            await clone_setup_page(q.message)
+        if action in ("clone","cloneopts"):
+            await clone_setup_page(q.message,optional=action=="cloneopts")
             return
         if action=="stream":
             rows=await db_query("UPDATE stream_settings SET enabled=NOT enabled WHERE id=1 RETURNING enabled")
@@ -2132,12 +2132,20 @@ async def indexed_channels(u,c):
 
 
 
-async def clone_setup_page(m):
+async def clone_setup_page(m,optional=False):
     # Called only through the private admin command or guarded callback.
-    await m.reply_text(clone_setup.SETUP_TEXT,reply_markup=InlineKeyboardMarkup([
+    if optional:
+        await m.reply_text(clone_setup.OPTIONAL_TEXT,parse_mode="HTML",reply_markup=InlineKeyboardMarkup([
+            [InlineKeyboardButton("◀️ Back to Clone Setup",callback_data="adm:clone")],
+            [InlineKeyboardButton("🚀 Deploy Clone on Koyeb",url=clone_setup.deploy_url())],
+            [InlineKeyboardButton("⚙️ Admin",callback_data="adm:refresh")]]))
+        return
+    await m.reply_text(clone_setup.SETUP_TEXT,parse_mode="HTML",reply_markup=InlineKeyboardMarkup([
         [InlineKeyboardButton("🤖 Create new bot",url="https://t.me/BotFather")],
         [InlineKeyboardButton("🚀 Deploy Clone on Koyeb",url=clone_setup.deploy_url())],
+        [InlineKeyboardButton("🧩 Optional Variables • Examples",callback_data="adm:cloneopts")],
         [InlineKeyboardButton("⚙️ Admin",callback_data="adm:refresh")]]))
+
 
 
 async def admin_panel(m,edit=False):

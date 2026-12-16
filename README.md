@@ -76,7 +76,7 @@ exposed. Docker installs the required dependencies automatically.
 
 ## Clone Bot (independent deployment)
 
-The private `/admin` panel has a **Clone Bot** button (also `/clone`) with setup instructions.
+The private `/admin` panel has a **Clone Bot** button (also `/clone`) with a six-step formatted guide, copyable sample values for required variables, and an **Optional Variables • Examples** page. All sample values are placeholders; no live secrets appear in the bot.
 Deploy the original service on this updated branch first. Create a different bot in BotFather,
 create a fresh separate Neon/PostgreSQL project and deploy a **new Koyeb app**, not a second
 instance of the original service. The clone uses this same code, not a copied user database.

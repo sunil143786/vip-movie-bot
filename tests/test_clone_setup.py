@@ -92,8 +92,10 @@ class TestCloneSetup(unittest.IsolatedAsyncioTestCase):
             await bot.buttons(u,NS(user_data={},bot_data={}))
             if allowed:
                 self.assertIn("Do not send its token here",m.reply_text.await_args.args[0])
+                self.assertEqual(m.reply_text.await_args.kwargs["parse_mode"],"HTML")
                 markup=m.reply_text.await_args.kwargs["reply_markup"].inline_keyboard
                 self.assertEqual(markup[1][0].url,clone.deploy_url())
+                self.assertEqual(markup[2][0].callback_data,"adm:cloneopts")
             else:
                 m.reply_text.assert_not_awaited()
 
@@ -104,3 +106,44 @@ class TestCloneSetup(unittest.IsolatedAsyncioTestCase):
             await bot.admin(u,NS(args=[]))
             if allowed: m.reply_text.assert_awaited_once()
             else: m.reply_text.assert_not_awaited()
+
+
+    def test_guide_is_readable_static_html_with_safe_examples(self):
+        from html.parser import HTMLParser
+        class CheckHTML(HTMLParser):
+            def __init__(self):
+                super().__init__()
+                self.stack=[]
+            def handle_starttag(self, tag, attrs):
+                self_outer.assertIn(tag, {"b","i","code"})
+                self_outer.assertFalse(attrs)
+                self.stack.append(tag)
+            def handle_endtag(self, tag):
+                self_outer.assertEqual(self.stack.pop(),tag)
+        self_outer=self
+        for guide in (clone.SETUP_TEXT,clone.OPTIONAL_TEXT):
+            self.assertLess(len(guide.encode("utf-16-le"))//2,4096)
+            parser=CheckHTML()
+            parser.feed(guide)
+            self.assertFalse(parser.stack)
+        for name in ("BOT_TOKEN","DATABASE_URL","ADMIN_ID","WEBHOOK_SECRET","WEBHOOK_URL","CLONE_MODE","PORT"):
+            self.assertIn(f"<b>{name}</b>",clone.SETUP_TEXT)
+        for n in range(1,7):
+            self.assertIn(f"STEP {n}",clone.SETUP_TEXT)
+        for name in ("INDEX_CHANNEL_ID","AUTH_CHANNEL","API_ID","API_HASH","SOFTURL_API","OPENAI_API_KEY","WELCOME_PHOTO_ID"):
+            self.assertIn(f"<b>{name}</b>",clone.OPTIONAL_TEXT)
+        self.assertIn("YOUR_NEW_BOT_TOKEN",clone.SETUP_TEXT)
+        self.assertIn("YOUR_NEW_DATABASE_URL",clone.SETUP_TEXT)
+
+    async def test_optional_examples_private_admin_only(self):
+        for uid,chat_type,allowed in ((bot.ADMIN,"private",True),(202,"private",False),(bot.ADMIN,"group",False)):
+            m=NS(chat=NS(type=chat_type),reply_text=AsyncMock())
+            q=NS(data="adm:cloneopts",message=m,answer=AsyncMock())
+            await bot.buttons(NS(callback_query=q,effective_user=NS(id=uid)),NS(user_data={},bot_data={}))
+            if allowed:
+                m.reply_text.assert_awaited_once()
+                self.assertEqual(m.reply_text.await_args.args[0],clone.OPTIONAL_TEXT)
+                self.assertEqual(m.reply_text.await_args.kwargs["parse_mode"],"HTML")
+                self.assertEqual(m.reply_text.await_args.kwargs["reply_markup"].inline_keyboard[0][0].callback_data,"adm:clone")
+            else:
+                m.reply_text.assert_not_awaited()
