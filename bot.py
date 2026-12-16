@@ -12,6 +12,7 @@ import force_subscribe
 import clone_setup
 import vip_features
 import movie_posts
+import extras
 from search_filters import FILTERS, PAGE_SIZE, build_where, filter_label
 from font_styles import generate_styles, MAX_FONT_TEXT, FONT_TTL
 from ai_photo import edit_photo, PRESETS as AI_PHOTO_PRESETS, MAX_PHOTO_BYTES, PHOTO_TTL, PER_USER_DAILY, TOTAL_DAILY, PhotoError
@@ -171,6 +172,7 @@ def setup():
     sql("CREATE UNIQUE INDEX IF NOT EXISTS catalogue_unique_file ON catalogue(unique_file_id)")
     vip_features.setup(sql)
     movie_posts.setup(sql)
+    extras.setup(sql)
     for plan in [('week',9,7),('month',29,30),('quarter',79,90),('year',299,365)]:
         sql("INSERT INTO plans VALUES (%s,%s,%s) ON CONFLICT DO NOTHING", plan)
 
@@ -198,6 +200,7 @@ def home(username,lang="en"):
         [InlineKeyboardButton(t("ℹ️ ᴀʙᴏᴜᴛ","ℹ️ जानकारी"),callback_data="about"),InlineKeyboardButton(t("📮 ʀᴇǫᴜᴇsᴛ","📮 अनुरोध"),callback_data="requestmovie")],
         [InlineKeyboardButton(t("🆕 ʀᴇᴄᴇɴᴛ","🆕 नई फ़ाइलें"),callback_data="all"),InlineKeyboardButton(t("🔥 ᴛʀᴇɴᴅɪɴɢ","🔥 लोकप्रिय"),callback_data="trending")],
         *vip_features.menu_labels(lang),
+        *extras.menu(lang),
         [InlineKeyboardButton(t("💬 sᴜᴘᴘᴏʀᴛ","💬 सहायता"),callback_data="support")],
     ])
 
@@ -409,7 +412,12 @@ async def start(u,c):
         c.user_data.pop("voice_until",None)
         c.user_data.pop("voice_lang",None)
         c.user_data.pop("ai_photo",None)
-    new=(await db_query("INSERT INTO users(id,joined_at) VALUES (%s,%s) ON CONFLICT DO NOTHING RETURNING id",(u.effective_user.id,int(time.time()))))
+    uid=u.effective_user.id
+    ref=extras.referrer_id(c.args[0],uid) if u.message and c.args else None
+    if ref is not None:
+        new=await extras.register_referral(db_query,uid,ref)
+    else:
+        new=await db_query("INSERT INTO users(id,joined_at) VALUES (%s,%s) ON CONFLICT DO NOTHING RETURNING id",(uid,int(time.time())))
     if new:
         await send_log(c,f"#NewUser\nBot: @{c.bot.username}\nNew registration")
     if u.message and c.args and c.args[0].startswith("post_"):
@@ -742,6 +750,10 @@ async def buttons(u,c):
         return
     if not (d in ("support","supportcancel") or d.startswith("supportreply:")):
         reset_support(c)
+    if d.startswith("extra:"):
+        if q.message.chat.type=="private":
+            await extra_user_action(u,c,d[6:])
+        return
     if d=="support":
         await support_begin(u,c)
         return
@@ -755,6 +767,12 @@ async def buttons(u,c):
         if uid!=ADMIN or q.message.chat.type!="private":
             return
         action=d[4:]
+        if action=="extras":
+            await extras.admin_page(q.message,db_query,c)
+            return
+        if action.startswith("extra_"):
+            await extras.admin_action(q.message,db_query,c,action[6:])
+            return
         if action in ("pm","resultmode"):
             column={"pm":"private_enabled","resultmode":"result_links"}[action]
             sql("UPDATE search_preferences SET "+column+"=NOT "+column+" WHERE id=1")
@@ -1017,6 +1035,10 @@ async def file_action_keys(c,uid,movie_id,name,fid,kind,size,protected,enabled,m
     if preview:
         keys.append(preview)
     keys.append(vip_features.delivery_keys(movie_id))
+    if media_stream.video_candidate(name,kind):
+        trailer=extras.trailer_url(name)
+        if trailer:
+            keys.append([InlineKeyboardButton("🎞️ Find official trailer",url=trailer)])
     keys.append([InlineKeyboardButton("💎 Premium",callback_data="plans"),
                  InlineKeyboardButton("💬 Support",callback_data="support")])
     return keys
@@ -1226,13 +1248,14 @@ async def deliver_file(u,c,movie_id,batch_key=None):
         send={"video":u.effective_message.reply_video,"document":u.effective_message.reply_document,"photo":u.effective_message.reply_photo}.get(kind)
         if send:
             enabled,minutes=(await db_query("SELECT enabled,minutes FROM delete_settings WHERE id=1"))[0]
-            caption="📂 VJ • FILE DELIVERY\n\n"+(n or "Untitled")[:650]+"\n\n"+("💎 Premium Access" if is_premium else "📁 Catalogue File")
+            caption="📂 VJ • FILE DELIVERY\n\n"+extras.utf16_limit(n or "Untitled",650)+"\n\n"+("💎 Premium Access" if is_premium else "📁 Catalogue File")
             if enabled:
                 caption+=f"\n⚠️ This message will be deleted after {minutes} minutes."
             protected=(await db_query("SELECT protect FROM search_preferences WHERE id=1"))[0][0]
             keys=await file_action_keys(c,uid,movie_id,n,fid,kind,file_size,protected,enabled,minutes,is_premium)
             if media_stream.video_candidate(n,kind):
                 caption+=("\n🔒 Browser access disabled by file protection." if protected else "\n🔗 Private browser links expire; do not share them.")
+            caption=extras.add_caption(caption,c)
             sent=await send(fid,caption=caption,protect_content=protected,reply_markup=InlineKeyboardMarkup(keys))
             if media_stream.video_candidate(n,kind) and not media_stream.eligible(n,kind,file_size):
                 # Old catalogue entries may have been indexed without file_size.
@@ -1251,6 +1274,13 @@ async def deliver_file(u,c,movie_id,batch_key=None):
                 (await db_query("INSERT INTO movie_popularity VALUES (%s,%s,%s) ON CONFLICT DO NOTHING",(movie_id,uid,int(time.time())//86400)))
             if enabled:
                 (await db_query("INSERT INTO pending_deletes VALUES (%s,%s,%s) ON CONFLICT DO NOTHING",(sent.chat_id,sent.message_id,int(time.time())+minutes*60)))
+            if uid!=ADMIN and getattr(c,"bot_data",{}).get("extra_settings",{}).get("referral",True):
+                try:
+                    rewards=await extras.qualify_referral(db_query,uid)
+                    if rewards:
+                        await c.bot.send_message(rewards[0][0],f"🎉 Referral reward unlocked! {extras.REWARD_DAYS} day VIP added to your membership.")
+                except Exception:
+                    logging.warning("Referral reward processing or notification unavailable")
             return True
     if not fid and kind=="text":
         await u.effective_message.reply_text((n or "Untitled")[:150]+"\n"+(desc or "")[:3000],reply_markup=InlineKeyboardMarkup([vip_features.delivery_keys(movie_id)]))
@@ -1279,6 +1309,7 @@ async def plans_command(u,c):
         return
     keys=[[InlineKeyboardButton(f"{days} days • ⭐ {price}",callback_data="payplan:"+n)] for n,(price,days) in STARS_PLANS.items()]
     keys.append([InlineKeyboardButton("🎁 Gift VIP",callback_data="vf:gift"),InlineKeyboardButton("🎟️ Redeem Code",callback_data="vf:redeem")])
+    keys.extend(extras.menu()[:1])
     if LOG_CHANNEL:
         keys.append([InlineKeyboardButton("Previous BharatPe receipt / UTR",callback_data="oldpayment")])
     await u.effective_message.reply_text("💎 VJ • PREMIUM CLUB\n\n⚡ Skip all verification\n⭐ Automatic activation after Telegram Stars payment\n\nChoose a Stars plan for a new purchase. Previous BharatPe is only for existing receipts:",reply_markup=InlineKeyboardMarkup(keys))
@@ -1482,6 +1513,11 @@ async def text_search(u,c):
     if await support_text(u,c,value):
         return
     state=getattr(c,"user_data",{}).get("vip_input")
+    if state and state.get("kind")=="custom_caption":
+        vip_features.clear_state(c)
+        if u.effective_user.id==ADMIN and u.effective_chat.type=="private" and state.get("until",0)>time.time():
+            await extras.save_caption(u.effective_message,db_query,c,value)
+        return
     if state and state.get("kind")=="post":
         vip_features.clear_state(c)
         if u.effective_user.id==ADMIN and u.effective_chat.type=="private" and state.get("until",0)>time.time():
@@ -1983,6 +2019,7 @@ async def admin_panel(m,edit=False):
     keys.append([InlineKeyboardButton("Streaming: "+("ON" if stream_enabled else "OFF"),callback_data="adm:stream"),
                  InlineKeyboardButton("🎬 Media Status",callback_data="adm:mediastatus")])
     keys.append([InlineKeyboardButton("🤖 Clone Bot",callback_data="adm:clone"),InlineKeyboardButton("📊 VIP Dashboard",callback_data="adm:dashboard")])
+    keys.append([InlineKeyboardButton("🛡 Extra Features",callback_data="adm:extras")])
     await m.reply_text(f"⚙️ ADMIN CONTROL PANEL\nUsers: {users[0]}\nNew users (24h): {users[1]}\nActive VIP: {members}\nCatalogue: {files}\nUse /commands for advanced controls. /logs for errors. /speed for response checks.",reply_markup=InlineKeyboardMarkup(keys))
 
 async def access_guard(u,c):
@@ -1992,6 +2029,13 @@ async def access_guard(u,c):
         return
     if u.effective_chat.type!="private" and not (await asyncio.to_thread(group_filter_enabled, u.effective_chat.id)):
         return
+    allowed,warn=extras.spam_check(c,u.effective_user.id)
+    if not allowed:
+        if u.callback_query:
+            await u.callback_query.answer("Too many requests. Please wait a few seconds." if warn else None)
+        elif warn:
+            await u.effective_message.reply_text("🛡 Too many requests. Please wait a few seconds.")
+        raise ApplicationHandlerStop
     banned,maintenance=(await db_query("SELECT EXISTS(SELECT 1 FROM banned_users WHERE uid=%s),maintenance FROM bot_preferences WHERE id=1",(u.effective_user.id,)))[0]
     if banned or maintenance:
         msg="Access restricted. Contact admin." if banned else "Bot is under maintenance. Please try later."
@@ -2241,7 +2285,7 @@ async def admin(u,c):
                 await admin_panel(m)
             return
         if cmd=="/commands":
-            await m.reply_text("/addmovie Name | Description | free\nUpload owned/licensed media with caption Name | Description | vip\n/deletemovie ID\n/addvip USER_ID month\n/removevip USER_ID\n/setprice week 9\n/members\n/users\n/broadcast Message\n/verifyon\n/verifyoff\n/setverify 12\n/indexstatus\n/logtest\n/index (forward last message or link)\n/channel\n/indexpause\n/indexresume\n/indexstop\n/fsubadd CHANNEL_ID [JOIN_LINK]\nOr set AUTH_CHANNEL and optional AUTH_CHANNEL_LINK\n/fsubremove CHANNEL_ID\n/fsubon\n/fsuboff\n/fsublist\n/deleteon\n/deleteoff\n/setdelete MINUTES\n/verifystages 1\n/verifystatus\n/verifyresetme\n/groupfilteron (in group)\n/groupfilteroff\n/pmsearchon | /pmsearchoff\n/protecton | /protectoff\n/streamon | /streamoff | /streamstatus\n/clone — separate bot setup\n/dashboard — VIP stats\n/makecode DAYS USES HOURS\n/post TITLE — create manual poster post")
+            await m.reply_text("/addmovie Name | Description | free\nUpload owned/licensed media with caption Name | Description | vip\n/deletemovie ID\n/addvip USER_ID month\n/removevip USER_ID\n/setprice week 9\n/members\n/users\n/broadcast Message\n/verifyon\n/verifyoff\n/setverify 12\n/indexstatus\n/logtest\n/index (forward last message or link)\n/channel\n/indexpause\n/indexresume\n/indexstop\n/fsubadd CHANNEL_ID [JOIN_LINK]\nOr set AUTH_CHANNEL and optional AUTH_CHANNEL_LINK\n/fsubremove CHANNEL_ID\n/fsubon\n/fsuboff\n/fsublist\n/deleteon\n/deleteoff\n/setdelete MINUTES\n/verifystages 1\n/verifystatus\n/verifyresetme\n/groupfilteron (in group)\n/groupfilteroff\n/pmsearchon | /pmsearchoff\n/protecton | /protectoff\n/streamon | /streamoff | /streamstatus\n/clone — separate bot setup\n/dashboard — VIP stats\n/makecode DAYS USES HOURS\n/post TITLE — create manual poster post\n/admin → Extra Features — anti-spam, trial, referral, custom caption\n/status — bot status")
             return
         if cmd=="/addmovie":
             n,d,v=map(str.strip," ".join(a).split("|",2))
@@ -2503,7 +2547,7 @@ async def delete_worker(app):
 
 def backup_payload():
     import json,gzip
-    tables=("users","members","plans","catalogue","stars_orders","payment_requests","fsub_channels","fsub_settings","fsub_env_state","delete_settings","pending_deletes","verification_settings","verified_users","filter_groups","search_preferences","selected_payment_plan","index_checkpoint","index_channels","vip_reminders","bot_preferences","banned_users","movie_requests","movie_popularity","ai_photo_usage","stream_settings")+vip_features.BACKUP_TABLES+movie_posts.BACKUP_TABLES
+    tables=("users","members","plans","catalogue","stars_orders","payment_requests","fsub_channels","fsub_settings","fsub_env_state","delete_settings","pending_deletes","verification_settings","verified_users","filter_groups","search_preferences","selected_payment_plan","index_checkpoint","index_channels","vip_reminders","bot_preferences","banned_users","movie_requests","movie_popularity","ai_photo_usage","stream_settings")+vip_features.BACKUP_TABLES+movie_posts.BACKUP_TABLES+extras.BACKUP_TABLES
     with psycopg.connect(os.environ["DATABASE_URL"],sslmode="require") as db:
         with db.cursor() as cur:
             cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
@@ -2582,6 +2626,7 @@ async def shutdown_delete(app):
 
 async def startup(app):
     import asyncio
+    await extras.load_settings(db_query,app.bot_data)
     if not app.bot_data.get("preview_service") and media_stream.mtproto_configured():
         from quality_preview import PreviewService
         service=media_stream.StreamService(app.bot,db_query,ADMIN)
@@ -2671,6 +2716,30 @@ async def vip_user_command(u,c):
     await vip_features.route(u,c,db_query,"vf:"+("search" if cmd=="smartsearch" else cmd),STARS_PLANS)
 
 
+async def extra_user_action(u,c,action):
+    if not vip_features.private(u):
+        return
+    m=u.effective_message
+    uid=u.effective_user.id
+    if action=="trial":
+        await extras.trial_page(m,db_query,uid)
+    elif action=="claim":
+        rows=await extras.claim_trial(db_query,uid)
+        if rows:
+            await m.reply_text(f"✅ Your {extras.TRIAL_MINUTES}-minute VIP trial is active! It expires automatically. No payment required.")
+        else:
+            await extras.trial_page(m,db_query,uid)
+    elif action=="refer":
+        await extras.referral_page(m,db_query,uid,c.bot.username)
+    elif action=="status":
+        await extras.status_page(m,c,db_query)
+
+
+async def extra_command(u,c):
+    command=u.effective_message.text.split()[0].split("@")[0].lower()
+    await extra_user_action(u,c,{"/trial":"trial","/refer":"refer","/status":"status"}.get(command,""))
+
+
 async def speed_command(u,c):
     if not u.effective_user or u.effective_user.id!=ADMIN or u.effective_chat.type!="private":
         return
@@ -2732,6 +2801,7 @@ def run_bot():
     app.add_error_handler(capture_error)
     app.add_handler(CommandHandler("logs",logs_command))
     app.add_handler(CommandHandler("speed",speed_command))
+    app.add_handler(CommandHandler(["trial","refer","status"],extra_command))
     app.add_handler(CommandHandler("backup",backup_command))
     app.add_handler(CommandHandler("start",start))
     app.add_handler(CommandHandler("help",features_page))

@@ -129,6 +129,19 @@ are retained. File delivery has Save and Details alongside the existing buttons.
   The 24-hour expiry reminder now links straight to Premium renewal. New data is per-bot;
   legacy records remain in place. No external media provider is used for search or streaming.
 
+## Extra VIP features (no new variables)
+
+The home menu exposes **Free Trial**, **Refer & Earn** and **Bot Status**; the first two are also on the Premium menu. Admin → Extra Features controls anti-spam, trial, referrals and the optional custom delivery caption. All three switches default ON and persist in PostgreSQL; no existing membership or payment settings are replaced.
+
+- **Anti-spam:** 12 member messages or callbacks in a rolling 10-second window, then an 8-second cooldown, with one warning. Applies to private and enabled filter groups, not owner updates or payment processing. The bounded per-instance limiter resets after a restart; it is not a permanent ban or a guarantee against distributed spam.
+- **Free Trial:** one 5-minute VIP grant per registered Telegram account, only if membership is not already active. No payment or renewal; channel membership requirements remain. The claim and VIP grant share one database transaction and the claim survives redeploys.
+- **Refer & Earn:** private invite deep link; only a new registered account can be attributed, and only once. The invitee must successfully receive an authorized file through the normal subscription/access flow at least 10 minutes after joining. Three qualifying invites grant one day VIP automatically, extending an existing membership. Self-referrals and duplicate claims are rejected. Reward time is not money; account uniqueness beyond Telegram account IDs cannot be guaranteed.
+- **Custom Caption:** owner-only text (up to 240 characters) appended to new file delivery messages, preserving required notices and Telegram's caption length. Reset restores default captions. The caption applies to future deliveries, not old messages.
+- **Bot Status:** process uptime, catalogue count and measured catalogue database response; database status is cached for up to 20 seconds. Existing admin /speed still tests Telegram API response.
+- **Trailer:** new video deliveries have a public YouTube search button for the cleaned title and year plus “official trailer”. This is a search, not a verified direct video link; no IMDb/OMDb API key is needed. No media-protection or access checks are bypassed.
+
+The optional commands /trial, /refer and /status open the same member pages. Database setup automatically adds the new tables at startup; backups include the settings, trial claims and referral progress.
+
 ## Manual movie poster posts (admin only)
 
 - In the private bot chat, use `/post Movie Name` or `/post Movie Name (2026)`.

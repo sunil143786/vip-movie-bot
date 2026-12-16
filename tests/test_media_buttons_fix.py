@@ -19,17 +19,18 @@ class TestVideoButtons(unittest.IsolatedAsyncioTestCase):
         context=NS(bot_data={})
         with patch.object(bot,"db_query",AsyncMock()) as query:
             keys=await bot.file_action_keys(context,202,42,"example.mkv",FID,"video",None,False,True,10,True)
-        self.assertEqual(keydata(keys),["browser:watch:42","browser:download:42","quality:42","vf:save:42","vf:detail:42","plans","support"])
+        self.assertEqual(keydata(keys),["browser:watch:42","browser:download:42","quality:42","vf:save:42","vf:detail:42",None,"plans","support"])
+        self.assertTrue(keys[-2][0].url.startswith("https://www.youtube.com/results?"))
         query.assert_not_awaited()
         keys=await bot.file_action_keys(context,202,42,"example.mkv",FID,"video",None,False,True,10,False)
         self.assertNotIn("quality:42",keydata(keys))
         self.assertNotIn("home",keydata(keys))
         self.assertEqual(keydata(keys)[-2:],["plans","support"])
 
-    async def test_protected_has_locked_controls_but_never_urls(self):
+    async def test_protected_has_locked_media_controls_but_trailer_search(self):
         with patch.object(bot,"db_query",AsyncMock()) as db:
             keys=await bot.file_action_keys(NS(bot_data={"stream_server":True}),202,42,"movie.mkv",FID,"video",500,True,True,10,True)
-        self.assertEqual(keydata(keys),["browser:watch:42","browser:download:42","quality:42","vf:save:42","vf:detail:42","plans","support"])
+        self.assertEqual(keydata(keys),["browser:watch:42","browser:download:42","quality:42","vf:save:42","vf:detail:42",None,"plans","support"])
         self.assertEqual([button.text for button in keys[0]],["🔒 Streaming","🔒 Download"])
         self.assertTrue(all(not getattr(button,"url",None) for button in keys[0]))
         db.assert_not_awaited()
