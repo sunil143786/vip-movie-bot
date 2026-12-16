@@ -302,6 +302,7 @@ def verification_buttons(movie_id=None,batch_key=None):
         [InlineKeyboardButton("♻️ Verify Now",callback_data=verify_data)],
         [InlineKeyboardButton("❓ How to Verify",callback_data=help_data)],
         [InlineKeyboardButton("💎 Get Premium",callback_data="plans")],
+        [InlineKeyboardButton(f"🎁 Free Trial • {extras.TRIAL_MINUTES} min",callback_data="extra:trial")],
     ]
 
 
@@ -377,7 +378,8 @@ async def verification_link(u,c,movie_id=None,batch_key=None):
     await m.reply_text(
         "🔐 Verification • One step\n\n"
         f"Free access: complete verification to unlock eligible files for up to {policy[1]} hours.\n"
-        "फाइल पाने के लिए Verify करें या Premium लें।\n\n"
+        "फाइल पाने के लिए Verify करें, Premium लें या Free Trial आज़माएँ।\n\n"
+        f"🎁 Eligible members can try {extras.TRIAL_MINUTES} minutes of VIP once.\n"
         "💎 Premium members skip verification.\n"
         "Never enter passwords or install unknown apps on the external site.",
         reply_markup=InlineKeyboardMarkup(keys))
@@ -2985,7 +2987,7 @@ async def extra_user_action(u,c,action):
     elif action=="claim":
         rows=await extras.claim_trial(db_query,uid)
         if rows:
-            await m.reply_text(f"✅ Your {extras.TRIAL_MINUTES}-minute VIP trial is active! It expires automatically. No payment required.")
+            await m.reply_text(f"✅ Your {extras.TRIAL_MINUTES}-minute VIP trial is active! It expires automatically. No payment required. Open your requested file again to use your VIP access.")
         else:
             await extras.trial_page(m,db_query,uid)
     elif action=="refer":

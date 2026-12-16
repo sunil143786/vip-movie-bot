@@ -156,7 +156,7 @@ class TestAccessReason(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Already verified",m.reply_text.await_args.args[0])
         self.assertIn("1h",m.reply_text.await_args.args[0])
 
-    async def test_unverified_free_user_offered_both_paths(self):
+    async def test_unverified_free_user_offered_all_access_options(self):
         u,c,m=self.update()
         response=NS(raise_for_status=lambda:None,json=lambda:{"status":"success","shortenedUrl":"https://softurl.in/test-link"})
         client=NS(get=AsyncMock(return_value=response))
@@ -175,4 +175,36 @@ class TestAccessReason(unittest.IsolatedAsyncioTestCase):
         rows=m.reply_text.await_args.kwargs["reply_markup"].inline_keyboard
         self.assertEqual(rows[0][0].url,"https://softurl.in/test-link")
         self.assertEqual(rows[2][0].callback_data,"plans")
+        self.assertEqual(rows[3][0].callback_data,"extra:trial")
+        self.assertIn("5 min",rows[3][0].text)
         self.assertTrue(any("INSERT INTO verification_tokens" in q and args[3:5]==(1,42) for q,args in queries))
+
+
+    def test_trial_offered_in_all_verification_keyboards(self):
+        for kwargs in ({}, {"movie_id":42}, {"batch_key":"example"}):
+            with self.subTest(kwargs=kwargs):
+                rows=bot.verification_buttons(**kwargs)
+                self.assertEqual(rows[-1][0].callback_data,"extra:trial")
+                self.assertEqual(rows[-1][0].text,"🎁 Free Trial • 5 min")
+
+    async def test_verification_trial_button_opens_existing_claim_flow(self):
+        u,c,m=self.update()
+        m.chat=u.effective_chat
+        u.callback_query=NS(data=bot.verification_buttons()[-1][0].callback_data,
+                            message=m,answer=AsyncMock())
+        with patch.object(bot,"db_query",AsyncMock(return_value=[(True,False,False,True)])):
+            await bot.buttons(u,c)
+        self.assertIn("5 minutes",m.reply_text.await_args.args[0])
+        rows=m.reply_text.await_args.kwargs["reply_markup"].inline_keyboard
+        self.assertEqual(rows[0][0].callback_data,"extra:claim")
+
+    async def test_verification_trial_button_respects_disabled_setting(self):
+        u,c,m=self.update()
+        m.chat=u.effective_chat
+        u.callback_query=NS(data=bot.verification_buttons()[-1][0].callback_data,
+                            message=m,answer=AsyncMock())
+        with patch.object(bot,"db_query",AsyncMock(return_value=[(False,False,False,True)])):
+            await bot.buttons(u,c)
+        self.assertIn("currently unavailable",m.reply_text.await_args.args[0])
+        rows=m.reply_text.await_args.kwargs["reply_markup"].inline_keyboard
+        self.assertFalse(any(b.callback_data=="extra:claim" for row in rows for b in row))
