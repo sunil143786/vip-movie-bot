@@ -15,6 +15,7 @@ import movie_posts
 import extras
 import help_catalog
 import usage_examples
+import price_settings
 import operations
 from search_filters import FILTERS, PAGE_SIZE, build_where, filter_label
 from font_styles import generate_styles, MAX_FONT_TEXT, FONT_TTL
@@ -114,7 +115,7 @@ class UserUpdateProcessor(BaseUpdateProcessor):
             if not entry[1]:
                 self._user_locks.pop(key,None)
 
-STARS_PLANS = {'week': (10,7), 'month': (30,30), 'quarter': (80,90), 'year': (300,365)}
+STARS_PLANS = price_settings.DEFAULT_STARS
 
 def setup():
     sql("CREATE TABLE IF NOT EXISTS support_rate (uid BIGINT PRIMARY KEY,last_sent BIGINT NOT NULL,day BIGINT NOT NULL,daily_count INTEGER NOT NULL)")
@@ -182,8 +183,7 @@ def setup():
     movie_posts.setup(sql)
     extras.setup(sql)
     operations.setup(sql)
-    for plan in [('week',9,7),('month',29,30),('quarter',79,90),('year',299,365)]:
-        sql("INSERT INTO plans VALUES (%s,%s,%s) ON CONFLICT DO NOTHING", plan)
+    price_settings.setup(sql)
 
 def apply_media_defaults():
     # One-time administrator-requested migration. Future ON/OFF choices survive
@@ -791,7 +791,8 @@ async def buttons(u,c):
     vip_features.clear_state(c)
     if d.startswith("vf:"):
         reset_support(c)
-        await vip_features.route(u,c,db_query,d,STARS_PLANS,owner=uid==ADMIN)
+        plans=await price_settings.stars_plans(db_query) if d.startswith("vf:giftplan:") and q.message.chat.type=="private" else STARS_PLANS
+        await vip_features.route(u,c,db_query,d,plans,owner=uid==ADMIN)
         return
     if not (d in ("support","supportcancel") or d.startswith("supportreply:")):
         reset_support(c)
@@ -971,12 +972,14 @@ async def buttons(u,c):
         if q.message.chat.type!="private":
             return
         plan=d.split(":")[1]
-        if plan not in STARS_PLANS:
+        plans=await price_settings.stars_plans(db_query)
+        if plan not in plans:
+            await q.message.reply_text("Plan unavailable. Open /plans to refresh.")
             return
-        price,days=STARS_PLANS[plan]
+        price,days=plans[plan]
         payload=secrets.token_urlsafe(24)
         sql("INSERT INTO stars_orders(payload,uid,price,days) VALUES (%s,%s,%s,%s)",(payload,uid,price,days))
-        await c.bot.send_invoice(chat_id=uid,title=f"VIP membership • {days} days",description=f"One-time VIP membership for {days} days. No automatic renewal.",payload=payload,provider_token="",currency="XTR",prices=[LabeledPrice("VIP membership",price)])
+        await c.bot.send_invoice(chat_id=uid,title=f"VIP membership • {days} days",description=f"One-time VIP membership for {days} days. No automatic renewal.",payload=payload,provider_token="",currency="XTR",prices=[LabeledPrice("VIP membership",amount=price)])
     elif d=="verifyhelp" or d.startswith("verifyhelp:"):
         if q.message.chat.type!="private":
             return
@@ -990,7 +993,7 @@ async def buttons(u,c):
         if q.message.chat.type!="private" or not LOG_CHANNEL:
             return
         plan=d.split(":")[1]
-        if plan not in STARS_PLANS or not sql("SELECT name FROM plans WHERE name=%s",(plan,)):
+        if plan not in price_settings.BY_NAME or not sql("SELECT name FROM plans WHERE name=%s",(plan,)):
             return
         sql("INSERT INTO selected_payment_plan(uid,plan) VALUES (%s,%s) ON CONFLICT(uid) DO UPDATE SET plan=EXCLUDED.plan",(uid,plan))
         await q.message.reply_text("Send the actual 12-digit UTR for your previous payment. Find it under the UTR/RRN field on your receipt. Send only those 12 digits (not a sample number). Admin will verify the received transaction before approval.")
@@ -1377,7 +1380,8 @@ async def plans_command(u,c):
     if u.effective_chat.type!="private":
         await u.effective_message.reply_text("Open the private bot to view Premium.")
         return
-    keys=[[InlineKeyboardButton(f"{days} days • ⭐ {price}",callback_data="payplan:"+n)] for n,(price,days) in STARS_PLANS.items()]
+    plans=await price_settings.stars_plans(db_query)
+    keys=[[InlineKeyboardButton(f"{days} days • ⭐ {price}",callback_data="payplan:"+n)] for n,(price,days) in plans.items()]
     keys.append([InlineKeyboardButton("🎁 Gift VIP",callback_data="vf:gift"),InlineKeyboardButton("🎟️ Redeem Code",callback_data="vf:redeem")])
     keys.append([InlineKeyboardButton("🎟️ Discount Coupon",callback_data="vf:coupon"),InlineKeyboardButton("👑 My VIP",callback_data="vf:vip")])
     keys.extend(extras.menu()[:1])
@@ -1429,6 +1433,7 @@ async def submit_utr(u,c):
         await m.reply_text(usage_examples.usage("utr"))
         return
     plan,utr=args
+    plan=price_settings.normalize(plan)
     rows=sql("SELECT price,days FROM plans WHERE name=%s",(plan,))
     if not rows:
         await m.reply_text("Invalid plan.\n"+usage_examples.usage("utr"))
@@ -1646,7 +1651,8 @@ async def text_search(u,c):
         if u.effective_user.id==ADMIN and u.effective_chat.type=="private" and state.get("until",0)>time.time():
             await movie_posts.create_post(u.effective_message,c,db_query,value)
         return
-    if await vip_features.input_text(u,c,db_query,value,STARS_PLANS):
+    plans=await price_settings.stars_plans(db_query) if state and state.get("kind")=="gift" and state.get("until",0)>time.time() else STARS_PLANS
+    if await vip_features.input_text(u,c,db_query,value,plans):
         return
     if len(value)==12 and value.isascii() and value.isdigit() and (await db_query("SELECT plan FROM selected_payment_plan WHERE uid=%s",(u.effective_user.id,))):
         old_args=c.args
@@ -2229,6 +2235,12 @@ async def admin(u,c):
     cmd=m.text.split()[0].split("@")[0].lower()
     a=c.args
     try:
+        if cmd in ("/setprice","/setplans","/setstars"):
+            if m.chat.type!="private":
+                await m.reply_text("Open the private bot chat to manage plan prices.")
+                return
+            await price_settings.admin_prices(m,db_query,a or [],stars=cmd=="/setstars")
+            return
         if cmd in ("/ban","/unban","/maintenanceon","/maintenanceoff","/setwelcome","/requests"):
             if m.chat.type!="private":
                 return
@@ -2450,18 +2462,12 @@ async def admin(u,c):
             await m.reply_text("Deleted")
         elif cmd=="/addvip":
             uid=int(a[0])
-            days=sql("SELECT days FROM plans WHERE name=%s",(a[1],))[0][0]
+            days=sql("SELECT days FROM plans WHERE name=%s",(price_settings.normalize(a[1]),))[0][0]
             sql("INSERT INTO members VALUES (%s,%s) ON CONFLICT(id) DO UPDATE SET expiry=GREATEST(members.expiry,%s)+%s",(uid,int(time.time())+days*86400,int(time.time()),days*86400))
             await m.reply_text("VIP activated")
         elif cmd=="/removevip":
             sql("DELETE FROM members WHERE id=%s",(int(a[0]),))
             await m.reply_text("VIP removed")
-        elif cmd=="/setprice":
-            price=int(a[1])
-            if price<0 or a[0] not in ("week","month","quarter","year"):
-                raise ValueError()
-            sql("UPDATE plans SET price=%s WHERE name=%s",(price,a[0]))
-            await m.reply_text("Price updated")
         elif cmd=="/members":
             rows=sql("SELECT id,expiry FROM members WHERE expiry>%s",(int(time.time()),))
             await m.reply_text("Active members: "+str(len(rows))+"\n"+"\n".join(str(i) for i,e in rows[:100]))
@@ -2875,7 +2881,7 @@ async def vip_user_command(u,c):
         value=" ".join(c.args)
         if cmd=="redeem": await vip_features.redeem(u.effective_message,db_query,uid,value,lang)
         elif cmd=="coupon": await vip_features.apply_coupon(u,c,db_query,value)
-        elif cmd=="gift": await vip_features.gift_recipient(u.effective_message,db_query,uid,value,lang,STARS_PLANS)
+        elif cmd=="gift": await vip_features.gift_recipient(u.effective_message,db_query,uid,value,lang,await price_settings.stars_plans(db_query))
         else: await vip_features.movie_details(u.effective_message,value[:150],lang)
         return
     await vip_features.route(u,c,db_query,"vf:"+("search" if cmd=="smartsearch" else cmd),STARS_PLANS,owner=uid==ADMIN)
@@ -2958,7 +2964,7 @@ async def ops_command(u,c):
         elif cmd=="/custombroadcast":
             await operations.custom_draft(u.effective_message,db_query,c.args)
         elif cmd=="/makecoupon":
-            await vip_features.make_coupon(u.effective_message,db_query,c.args,STARS_PLANS)
+            await vip_features.make_coupon(u.effective_message,db_query,c.args,await price_settings.stars_plans(db_query))
         elif cmd=="/comingadd":
             await vip_features.add_coming(u.effective_message,db_query,c.args)
         elif cmd=="/comingremove":
@@ -3078,7 +3084,7 @@ def run_bot():
     app.add_handler(CommandHandler("aiphotocancel",ai_photo_cancel))
     app.add_handler(CommandHandler("search",search))
     app.add_handler(CommandHandler("movies",search))
-    app.add_handler(CommandHandler(["ban","unban","maintenanceon","maintenanceoff","setwelcome","requests","admin","addmovie","deletemovie","addvip","removevip","setprice","members","users","broadcast","verifyon","verifyoff","setverify","indexstatus","logtest","index","indexstop","indexpause","indexresume","indexcancel","channel","setskip","fsubadd","fsubremove","fsubon","fsuboff","fsublist","deleteon","deleteoff","setdelete","verifystages","verifystatus","verifyresetme","groupfilteron","groupfilteroff","pmsearchon","pmsearchoff","protecton","protectoff","streamon","streamoff","streamstatus","clone","dashboard","post"],admin))
+    app.add_handler(CommandHandler(["ban","unban","maintenanceon","maintenanceoff","setwelcome","requests","admin","addmovie","deletemovie","addvip","removevip","setprice","setplans","setstars","members","users","broadcast","verifyon","verifyoff","setverify","indexstatus","logtest","index","indexstop","indexpause","indexresume","indexcancel","channel","setskip","fsubadd","fsubremove","fsubon","fsuboff","fsublist","deleteon","deleteoff","setdelete","verifystages","verifystatus","verifyresetme","groupfilteron","groupfilteroff","pmsearchon","pmsearchoff","protecton","protectoff","streamon","streamoff","streamstatus","clone","dashboard","post"],admin))
     app.add_handler(ChatJoinRequestHandler(join_request))
     app.add_handler(ChatMemberHandler(membership_changed,ChatMemberHandler.CHAT_MEMBER))
     app.add_handler(CallbackQueryHandler(buttons))

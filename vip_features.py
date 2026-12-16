@@ -11,6 +11,7 @@ from urllib.parse import urlencode, urlparse
 
 import httpx
 import usage_examples
+import price_settings
 import locale_ui
 from telegram import InlineKeyboardButton as B, InlineKeyboardMarkup as M, LabeledPrice
 
@@ -340,6 +341,7 @@ async def make_coupon(m,db,args,plans,now=None):
     now=int(time.time()) if now is None else now
     try:
         plan,pct,uses,hours=args
+        plan=price_settings.normalize(plan)
         if plan not in plans or not all(x.isascii() and x.isdecimal() and len(x)<=4 for x in (pct,uses,hours)):
             raise ValueError()
         pct,uses,hours=map(int,(pct,uses,hours))

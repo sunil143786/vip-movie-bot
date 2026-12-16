@@ -105,7 +105,9 @@ ADMIN_SECTIONS = (
     ("💎 Membership & verification", (
         ("addvip", "USER_ID PLAN", "Grant VIP membership"),
         ("removevip", "USER_ID", "Remove VIP membership"),
-        ("setprice", "PLAN PRICE", "Set legacy receipt plan price"),
+        ("setprice", "[PLAN PRICE]", "Set or view legacy receipt prices; six amounts also accepted"),
+        ("setplans", "[SIX PRICES]", "Set all six legacy receipt prices in rupees"),
+        ("setstars", "[SIX PRICES]", "Set or view six Telegram Stars prices for new purchases"),
         ("makecode", "DAYS [USES] [HOURS]", "Generate a VIP redemption code (defaults: 1 use, 24h)"),
         ("makecoupon", "PLAN PERCENT USES HOURS", "Create a Stars discount coupon"),
         ("verifyon", "", "Enable single-step verification"),

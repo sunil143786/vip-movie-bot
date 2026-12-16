@@ -171,7 +171,7 @@ are retained. File delivery has Save and Details alongside the existing buttons.
 - **Gift VIP:** enter the recipient's numeric Telegram ID (must already have started
   this bot), choose a duration, review the Stars invoice and pay once. The recipient,
   not the payer, receives the membership. No new BharatPe purchase flow or recurring
-  charge. Existing personal Stars plans remain unchanged. `/paysupport` handles problems.
+  charge. Existing four personal Stars plan defaults remain unchanged; two- and six-month choices are added. `/paysupport` handles problems.
 - **Release Alerts:** off by default; members can opt in/out for at most one daily
   digest of newly posted or uploaded authorized catalogue media. Bulk historic indexing
   does not generate alerts. Failed sends are not retried in a burst. Alerts are not
@@ -455,3 +455,11 @@ external channel IDs, or promotional branding have been copied.
 ### Command examples in the bot
 
 Open /commands (or /allcommands) for scoped member/admin command examples. Invalid argument prompts display the expected syntax and a concrete example. For redeem code generation, use /makecode 30 (30 days, one member, 24-hour claim window), /makecode 30 1 (same), or /makecode 30 5 24 (up to five members). Only the configured admin can generate codes. Members send their actual issued VJ code directly, without a command. Example IDs/codes are illustrative, never actual user credentials. Date examples for scheduling and Coming Soon are calculated in IST. The input prompts for redeem, discounts, gift VIP, support, search/details, post, index, voice, custom captions and welcome messages include examples too. No new environment variables or schema changes.
+
+
+### Bulk plan price settings (admin, private chat)
+
+- /setplans or /setprice shows the example and current rupee prices for **previous BharatPe receipts only**. Example: /setplans 21 41 81 149 349 599 (7, 30, 60, 90, 180, 365 days in order). /setprice month 41 still updates a single plan; /setprice also accepts six amounts.
+- /setstars displays the independent new-purchase Telegram Stars prices. Example: /setstars 21 41 81 149 349 599. /setstars month 41 also works. These are Stars, not rupees.
+- Existing four durations and stored INR prices are retained; new 60-day and 180-day defaults are ₹59/₹149 for historical receipts and 60/150 Stars for new checkout. The admin can edit them. Prices persist in PostgreSQL; startup fills only missing values. Already issued invoices, previously submitted receipts and active expiry dates are not rewritten. New personal/gift invoices and coupon generation use the current Stars prices; existing coupon values are preserved.
+- Use actual historic receipts only and review their received amount before manual approval. No new variables or QR purchase mechanism.
