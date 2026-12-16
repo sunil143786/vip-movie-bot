@@ -129,6 +129,22 @@ are retained. File delivery has Save and Details alongside the existing buttons.
   The 24-hour expiry reminder now links straight to Premium renewal. New data is per-bot;
   legacy records remain in place. No external media provider is used for search or streaming.
 
+## Manual movie poster posts (admin only)
+
+- In the private bot chat, use `/post Movie Name` or `/post Movie Name (2026)`.
+  `/post` alone prompts for the title. The bot sends a shareable photo message with
+  title, year, IMDb score and votes, genre and short plot when the OMDb title/year
+  matches. `OMDB_API_KEY` is the existing optional movie-info variable; no new
+  deployment variable is required. If metadata or its poster is unavailable, the
+  bot uses an original VIP title card and explicitly labels missing information.
+- A **GET FILE** URL button and a caption link open the same bot using a persistent
+  post key. They show currently matching video/document catalogue entries, not
+  a substitute fuzzy title. Existing verification, force-subscribe, ban and premium
+  gates still apply to file delivery. If no files are indexed yet, the post says so;
+  the link will check the current catalogue again each time. A year in the command
+  narrows the search. This is a manual draft only: no new channel messages are sent
+  automatically. Share only posts and media you are authorized to distribute.
+
 ## Users
 
 - /font NAME — Premium-only stylish Unicode names and bios. Use /font or Stylish Fonts

@@ -11,6 +11,7 @@ import media_stream
 import force_subscribe
 import clone_setup
 import vip_features
+import movie_posts
 from search_filters import FILTERS, PAGE_SIZE, build_where, filter_label
 from font_styles import generate_styles, MAX_FONT_TEXT, FONT_TTL
 from ai_photo import edit_photo, PRESETS as AI_PHOTO_PRESETS, MAX_PHOTO_BYTES, PHOTO_TTL, PER_USER_DAILY, TOTAL_DAILY, PhotoError
@@ -169,6 +170,7 @@ def setup():
     sql("ALTER TABLE catalogue ADD COLUMN IF NOT EXISTS unique_file_id TEXT")
     sql("CREATE UNIQUE INDEX IF NOT EXISTS catalogue_unique_file ON catalogue(unique_file_id)")
     vip_features.setup(sql)
+    movie_posts.setup(sql)
     for plan in [('week',9,7),('month',29,30),('quarter',79,90),('year',299,365)]:
         sql("INSERT INTO plans VALUES (%s,%s,%s) ON CONFLICT DO NOTHING", plan)
 
@@ -410,6 +412,16 @@ async def start(u,c):
     new=(await db_query("INSERT INTO users(id,joined_at) VALUES (%s,%s) ON CONFLICT DO NOTHING RETURNING id",(u.effective_user.id,int(time.time()))))
     if new:
         await send_log(c,f"#NewUser\nBot: @{c.bot.username}\nNew registration")
+    if u.message and c.args and c.args[0].startswith("post_"):
+        query=await movie_posts.lookup(db_query,c.args[0][5:])
+        if not query:
+            await u.effective_message.reply_text("This movie post is unavailable. Search for the title instead.")
+            return
+        if u.effective_user.id!=ADMIN and not (await db_query("SELECT private_enabled FROM search_preferences WHERE id=1"))[0][0]:
+            await u.effective_message.reply_text("Private searching is disabled.")
+            return
+        await listing(u.effective_message,c,name=query,strict=True)
+        return
     if u.message and c.args and c.args[0].startswith("file_"):
         value=c.args[0][5:]
         if u.effective_chat.type=="private" and value.isascii() and value.isdigit() and len(value)<=18:
@@ -456,15 +468,17 @@ def size_label(size):
             return f"[{size/divisor:.1f} {unit}] "
     return f"[{size} B] "
 
-def search_result_data(mode,name,page,selections):
+def search_result_data(mode,name,page,selections,strict=False):
     import re
     where,args=build_where(mode,name,selections)
+    if strict:
+        where+=" AND file_id IS NOT NULL AND file_id<>'' AND kind IN ('video','document')"
     total=sql("SELECT COUNT(*) FROM catalogue WHERE "+where,args)[0][0]
     terms=re.findall(r"[^\W_]+",name.casefold())[:12]
     corrected=""
     suggestions=[]
     # Do not suggest a different title simply because a selected filter has no matches.
-    if not total and all(v=="all" for v in selections.values()) and terms and len("".join(terms))>=3:
+    if not strict and not total and all(v=="all" for v in selections.values()) and terms and len("".join(terms))>=3:
         from difflib import SequenceMatcher
         candidates=sql("SELECT DISTINCT name FROM catalogue WHERE (%s='all' OR access=%s) AND name IS NOT NULL ORDER BY name LIMIT 5000",(mode,mode))
         query=" ".join(terms)
@@ -498,17 +512,17 @@ def search_result_data(mode,name,page,selections):
     return total,pages,page,rows,corrected,suggestions,links_mode
 
 
-async def listing(m,c,mode="all",name="",page=0,edit=False,quality="all",language="all",season="all",episode="all",year="all"):
+async def listing(m,c,mode="all",name="",page=0,edit=False,quality="all",language="all",season="all",episode="all",year="all",strict=False):
     from html import escape
     selections=dict(quality=quality,language=language,season=season,episode=episode,year=year)
     name=name.strip()[:150]
-    total,pages,page,rows,corrected,suggestions,links_mode=await asyncio.to_thread(search_result_data,mode,name,page,selections)
+    total,pages,page,rows,corrected,suggestions,links_mode=await asyncio.to_thread(search_result_data,mode,name,page,selections,strict)
     if name and not edit:
         try: await vip_features.record_search(db_query)
         except Exception: logging.warning("Search counter unavailable")
     key=secrets.token_hex(6)
     states=c.user_data.setdefault("search_pages",{})
-    state=dict(mode=mode,name=corrected or name,selections=selections,page=page,chat=m.chat_id,ids=[r[0] for r in rows],created=int(time.time()))
+    state=dict(mode=mode,name=corrected or name,selections=selections,page=page,chat=m.chat_id,ids=[r[0] for r in rows],created=int(time.time()),strict=strict)
     states[key]=state
     while len(states)>30:
         states.pop(next(iter(states)))
@@ -630,7 +644,7 @@ async def search_callback(u,c,d):
     elif action=="reset":
         selections={k:"all" for k in selections}
         page=0
-    await listing(q.message,c,state["mode"],state["name"],page=page,edit=True,**selections)
+    await listing(q.message,c,state["mode"],state["name"],page=page,edit=True,strict=state.get("strict",False),**selections)
 
 
 def get_batch_state(c,key):
@@ -1467,6 +1481,12 @@ async def text_search(u,c):
     value=u.effective_message.text.strip()
     if await support_text(u,c,value):
         return
+    state=getattr(c,"user_data",{}).get("vip_input")
+    if state and state.get("kind")=="post":
+        vip_features.clear_state(c)
+        if u.effective_user.id==ADMIN and u.effective_chat.type=="private" and state.get("until",0)>time.time():
+            await movie_posts.create_post(u.effective_message,c,db_query,value)
+        return
     if await vip_features.input_text(u,c,db_query,value,STARS_PLANS):
         return
     if len(value)==12 and value.isascii() and value.isdigit() and (await db_query("SELECT plan FROM selected_payment_plan WHERE uid=%s",(u.effective_user.id,))):
@@ -2193,6 +2213,16 @@ async def admin(u,c):
             sql("UPDATE verification_settings SET hours=%s WHERE id=1",(hours,))
             await m.reply_text(f"New verifications last {hours} hours.")
             return
+        if cmd=="/post":
+            if m.chat.type!="private": return
+            if index_wizard_state(c):
+                await m.reply_text("Finish the index request or use /indexcancel first.")
+                return
+            if a: await movie_posts.create_post(m,c,db_query," ".join(a))
+            else:
+                vip_features.set_state(c,"post")
+                await m.reply_text("🎬 Send the movie or series title (optionally year). Example: Movie Name (2026). Use /start to cancel.")
+            return
         if cmd=="/dashboard":
             if m.chat.type=="private": await vip_features.admin_dashboard(m,db_query)
             return
@@ -2211,7 +2241,7 @@ async def admin(u,c):
                 await admin_panel(m)
             return
         if cmd=="/commands":
-            await m.reply_text("/addmovie Name | Description | free\nUpload owned/licensed media with caption Name | Description | vip\n/deletemovie ID\n/addvip USER_ID month\n/removevip USER_ID\n/setprice week 9\n/members\n/users\n/broadcast Message\n/verifyon\n/verifyoff\n/setverify 12\n/indexstatus\n/logtest\n/index (forward last message or link)\n/channel\n/indexpause\n/indexresume\n/indexstop\n/fsubadd CHANNEL_ID [JOIN_LINK]\nOr set AUTH_CHANNEL and optional AUTH_CHANNEL_LINK\n/fsubremove CHANNEL_ID\n/fsubon\n/fsuboff\n/fsublist\n/deleteon\n/deleteoff\n/setdelete MINUTES\n/verifystages 1\n/verifystatus\n/verifyresetme\n/groupfilteron (in group)\n/groupfilteroff\n/pmsearchon | /pmsearchoff\n/protecton | /protectoff\n/streamon | /streamoff | /streamstatus\n/clone — separate bot setup\n/dashboard — VIP stats\n/makecode DAYS USES HOURS")
+            await m.reply_text("/addmovie Name | Description | free\nUpload owned/licensed media with caption Name | Description | vip\n/deletemovie ID\n/addvip USER_ID month\n/removevip USER_ID\n/setprice week 9\n/members\n/users\n/broadcast Message\n/verifyon\n/verifyoff\n/setverify 12\n/indexstatus\n/logtest\n/index (forward last message or link)\n/channel\n/indexpause\n/indexresume\n/indexstop\n/fsubadd CHANNEL_ID [JOIN_LINK]\nOr set AUTH_CHANNEL and optional AUTH_CHANNEL_LINK\n/fsubremove CHANNEL_ID\n/fsubon\n/fsuboff\n/fsublist\n/deleteon\n/deleteoff\n/setdelete MINUTES\n/verifystages 1\n/verifystatus\n/verifyresetme\n/groupfilteron (in group)\n/groupfilteroff\n/pmsearchon | /pmsearchoff\n/protecton | /protectoff\n/streamon | /streamoff | /streamstatus\n/clone — separate bot setup\n/dashboard — VIP stats\n/makecode DAYS USES HOURS\n/post TITLE — create manual poster post")
             return
         if cmd=="/addmovie":
             n,d,v=map(str.strip," ".join(a).split("|",2))
@@ -2473,7 +2503,7 @@ async def delete_worker(app):
 
 def backup_payload():
     import json,gzip
-    tables=("users","members","plans","catalogue","stars_orders","payment_requests","fsub_channels","fsub_settings","fsub_env_state","delete_settings","pending_deletes","verification_settings","verified_users","filter_groups","search_preferences","selected_payment_plan","index_checkpoint","index_channels","vip_reminders","bot_preferences","banned_users","movie_requests","movie_popularity","ai_photo_usage","stream_settings")+vip_features.BACKUP_TABLES
+    tables=("users","members","plans","catalogue","stars_orders","payment_requests","fsub_channels","fsub_settings","fsub_env_state","delete_settings","pending_deletes","verification_settings","verified_users","filter_groups","search_preferences","selected_payment_plan","index_checkpoint","index_channels","vip_reminders","bot_preferences","banned_users","movie_requests","movie_popularity","ai_photo_usage","stream_settings")+vip_features.BACKUP_TABLES+movie_posts.BACKUP_TABLES
     with psycopg.connect(os.environ["DATABASE_URL"],sslmode="require") as db:
         with db.cursor() as cur:
             cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
@@ -2716,7 +2746,7 @@ def run_bot():
     app.add_handler(CommandHandler("aiphotocancel",ai_photo_cancel))
     app.add_handler(CommandHandler("search",search))
     app.add_handler(CommandHandler("movies",search))
-    app.add_handler(CommandHandler(["ban","unban","maintenanceon","maintenanceoff","setwelcome","requests","admin","commands","addmovie","deletemovie","addvip","removevip","setprice","members","users","broadcast","verifyon","verifyoff","setverify","indexstatus","logtest","index","indexstop","indexpause","indexresume","indexcancel","channel","setskip","fsubadd","fsubremove","fsubon","fsuboff","fsublist","deleteon","deleteoff","setdelete","verifystages","verifystatus","verifyresetme","groupfilteron","groupfilteroff","pmsearchon","pmsearchoff","protecton","protectoff","streamon","streamoff","streamstatus","clone","dashboard","makecode"],admin))
+    app.add_handler(CommandHandler(["ban","unban","maintenanceon","maintenanceoff","setwelcome","requests","admin","commands","addmovie","deletemovie","addvip","removevip","setprice","members","users","broadcast","verifyon","verifyoff","setverify","indexstatus","logtest","index","indexstop","indexpause","indexresume","indexcancel","channel","setskip","fsubadd","fsubremove","fsubon","fsuboff","fsublist","deleteon","deleteoff","setdelete","verifystages","verifystatus","verifyresetme","groupfilteron","groupfilteroff","pmsearchon","pmsearchoff","protecton","protectoff","streamon","streamoff","streamstatus","clone","dashboard","makecode","post"],admin))
     app.add_handler(ChatJoinRequestHandler(join_request))
     app.add_handler(ChatMemberHandler(membership_changed,ChatMemberHandler.CHAT_MEMBER))
     app.add_handler(CallbackQueryHandler(buttons))
