@@ -27,7 +27,8 @@ class TestHelpCatalogue(unittest.IsolatedAsyncioTestCase):
         names=[name for name,_,_ in documented]
         self.assertEqual(sorted(registered),sorted(names))
         self.assertEqual(len(names),len(set(names)))
-        self.assertLessEqual(len(names),100)
+        self.assertLessEqual(len(hc.owner_command_menu()),100)
+        self.assertTrue({"vip","coming","surprise","coupon","makecoupon","comingadd","comingremove","custombroadcast"}.issubset(dict(hc.owner_command_menu())))
         for name,_,description in documented:
             self.assertRegex(name,r"^[a-z0-9_]{1,32}$")
             self.assertTrue(1<=len(description)<=256)
@@ -99,7 +100,9 @@ class TestHelpCatalogue(unittest.IsolatedAsyncioTestCase):
         self.assertIsInstance(member.kwargs["scope"],Private)
         self.assertNotIn("ban",dict(member.args[0]))
         self.assertEqual(owner.kwargs["scope"].chat_id,bot.ADMIN)
-        self.assertEqual(set(dict(owner.args[0])),hc.command_names(hc.MEMBER_SECTIONS)|hc.command_names(hc.ADMIN_SECTIONS))
+        self.assertEqual(owner.args[0],hc.owner_command_menu())
+        self.assertEqual(len(owner.args[0]),100)
+        self.assertTrue(set(dict(owner.args[0])).issubset(hc.command_names(hc.MEMBER_SECTIONS)|hc.command_names(hc.ADMIN_SECTIONS)))
 
     async def test_menu_sync_error_does_not_break_features(self):
         cls=lambda **kwargs: NS(**kwargs)

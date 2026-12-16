@@ -26,7 +26,9 @@ MEMBER_SECTIONS = (
         ("trial", "", f"Claim a one-time {extras.TRIAL_MINUTES}-minute VIP trial"),
         ("refer", "", "Refer new users and earn VIP time"),
         ("gift", "[USER_ID]", "Gift VIP through Telegram Stars"),
-        ("redeem", "[CODE]", "Redeem a VIP code"),
+        ("redeem", "[CODE]", "Redeem a free VIP code"),
+        ("vip", "", "View your VIP badge and expiry card"),
+        ("coupon", "[CODE]", "Use a Stars discount coupon"),
         ("utr", "PLAN UTR", "Submit an actual previous payment receipt"),
         ("paysupport", "", "Payment support"),
     )),
@@ -41,7 +43,9 @@ MEMBER_SECTIONS = (
     ("📚 Personal tools & help", (
         ("watchlist", "", "Manage saved movies"),
         ("history", "", "Manage private delivery history"),
-        ("alerts", "", "Manage release alerts"),
+        ("alerts", "", "Manage new movie and series alerts"),
+        ("coming", "", "See owner-announced upcoming titles"),
+        ("surprise", "", "Get a random catalogue suggestion"),
         ("language", "", "Choose English, Hindi, Tamil or Telugu welcome/menu"),
         ("status", "", "View bot uptime and database response"),
         ("support", "", "Create a private support ticket"),
@@ -67,6 +71,7 @@ ADMIN_SECTIONS = (
         ("maintenanceoff", "", "Disable maintenance mode"),
         ("setwelcome", "TEXT", "Set the welcome message"),
         ("broadcast", "TEXT", "Send a message to registered users"),
+        ("custombroadcast", "[LABEL | HTTPS_URL]", "Reply to your own text, photo or video to draft an opt-in broadcast"),
         ("requests", "", "View submitted title requests"),
         ("clone", "", "Independent clone bot setup guide"),
         ("backup", "", "Send a private database backup"),
@@ -93,12 +98,15 @@ ADMIN_SECTIONS = (
         ("channel", "", "List indexing channels"),
         ("setskip", "", "Show the index wizard skip instructions"),
         ("post", "[TITLE]", "Create a manual poster draft"),
+        ("comingadd", "YYYY-MM-DD TITLE", "Announce an upcoming title (IST date)"),
+        ("comingremove", "ID", "Remove an upcoming title"),
     )),
     ("💎 Membership & verification", (
         ("addvip", "USER_ID PLAN", "Grant VIP membership"),
         ("removevip", "USER_ID", "Remove VIP membership"),
         ("setprice", "PLAN PRICE", "Set legacy receipt plan price"),
         ("makecode", "DAYS USES HOURS", "Generate a VIP redemption code"),
+        ("makecoupon", "PLAN PERCENT USES HOURS", "Create a Stars discount coupon"),
         ("verifyon", "", "Enable single-step verification"),
         ("verifyoff", "", "Disable verification"),
         ("setverify", "HOURS", "Set verification validity"),
@@ -150,6 +158,32 @@ def command_text(sections, heading):
     )
 
 
+def command_pages(sections,heading,note=""):
+    """Telegram text must stay below 4096 UTF-16 units; all commands are still listed."""
+    pages=[]
+    page=heading
+    blocks=[command_text(((name,rows),),"").strip() for name,rows in sections]
+    if note: blocks.append(note)
+    for block in blocks:
+        candidate=page+"\n\n"+block
+        if len(candidate.encode("utf-16-le"))//2>3900:
+            pages.append(page)
+            page=heading+"\n\n"+block
+        else:
+            page=candidate
+    pages.append(page)
+    return pages
+
+
+def owner_command_menu():
+    # Telegram limits each menu scope to 100; retain the new commands and primary actions.
+    # /commands still shows EVERY registered command, including less-used commands/aliases.
+    commands=command_menu(MEMBER_SECTIONS)+command_menu(ADMIN_SECTIONS)
+    secondary={"help","allcommands","movies","fontcancel","voicecancel","aiphotocancel","supportcancel","verifystages","setskip","verifyresetme","logtest","indexcancel"}
+    primary=[entry for entry in commands if entry[0] not in secondary]
+    return (primary+[entry for entry in commands if entry[0] in secondary])[:100]
+
+
 def features_text():
     return (
         "⚙️ VJ • ALL FEATURES\n\n"
@@ -171,17 +205,19 @@ def features_text():
         "• Previous BharatPe receipt / UTR review by admin\n"
         f"• Free Trial — {extras.TRIAL_MINUTES} minutes, once per account\n"
         f"• Refer & Earn — {extras.REFERRALS_PER_REWARD} qualifying invitations = {extras.REWARD_DAYS} day VIP\n"
-        "• Redeem VIP codes, Gift VIP & expiry reminders\n\n"
+        "• VIP Badge / My VIP card (exact expiry & remaining time)\n"
+        "• Redeem free VIP codes, Stars discount coupons, Gift VIP & 24-hour expiry reminders\n\n"
         "🎨 PREMIUM TOOLS\n"
         "• Stylish Fonts & copyable Unicode text\n"
         "• Hindi / English voice generation\n"
         "• Safe AI Photo edits (outfit, colour, background and enhancement)\n\n"
         "👤 MEMBER TOOLS\n"
-        "• Watchlist, private History, Last File (reopen) & release Alerts\n"
+        "• Watchlist, private History, Last File (reopen) & new movie / series release Alerts\n"
+        "• Coming Soon (owner-announced dates) & Surprise Me (random catalogue suggestion)\n"
         "• Recommended files from saves and popularity, anonymous Referral Leaderboard\n"
-        "• Rate Bot (1–5 stars), private Support Tickets & opt-in Announcements\n"
+        "• Feedback / Rate Bot (1–5 stars), private Support Tickets & opt-in Announcements\n"
         "• English / Hindi / Tamil / Telugu welcome and menu language\n"
-        "• Movie Requests, Bot Status & private Support\n\n"
+        "• Movie Requests, Live Bot Status & private Support\n\n"
         "🛡️ ADMIN & BOT MANAGEMENT\n"
         "• Anti-spam cooldown and ban / unban\n"
         "• Admin panel, VIP dashboard, user and file statistics\n"
@@ -191,6 +227,7 @@ def features_text():
         "• Editable Welcome message & rate-limited new-member admin notification\n"
         "• Advanced Analytics, Duplicate File Manager (report only) & Database Health Monitor\n"
         "• Private ticket inbox/replies/close; confirmed Scheduled Broadcasts to opted-in users\n"
+        "• Custom Broadcast (text/photo/video + optional link button; owner confirms, opt-in recipients)\n"
         "• Broadcast, maintenance and settings\n\n"
         "Only owned/licensed media may be shared. Some features depend on admin settings or service availability."
     )
@@ -200,7 +237,7 @@ async def sync_menus(bot, admin_id):
     """Publish scope-specific command menus. Access checks remain in handlers."""
     from telegram import BotCommandScopeDefault, BotCommandScopeAllPrivateChats, BotCommandScopeChat
     member = command_menu(MEMBER_SECTIONS)
-    owner = (member + command_menu(ADMIN_SECTIONS))[:100]
+    owner = owner_command_menu()
     # Only group-capable commands in default scope; private scope has the full member list.
     group = [(name, desc) for name, desc in member if name in {"start", "search", "movies", "commands", "allcommands"}]
     scoped = [

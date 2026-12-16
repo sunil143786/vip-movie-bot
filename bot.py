@@ -217,6 +217,10 @@ async def features_page(u,c):
         [InlineKeyboardButton("💎 Premium",callback_data="plans"),InlineKeyboardButton("♻️ Verify",callback_data="verify")],
         [InlineKeyboardButton("🎁 Free Trial",callback_data="extra:trial"),InlineKeyboardButton("🤝 Refer & Earn",callback_data="extra:refer")],
         [InlineKeyboardButton("🔎 Search",callback_data="search"),InlineKeyboardButton("💬 Support",callback_data="support")],
+        [InlineKeyboardButton("👑 My VIP",callback_data="vf:vip"),InlineKeyboardButton("🎟️ Coupon",callback_data="vf:coupon")],
+        [InlineKeyboardButton("📅 Coming Soon",callback_data="vf:coming"),InlineKeyboardButton("🎲 Surprise Me",callback_data="vf:surprise")],
+        [InlineKeyboardButton("🔔 New Movie Alerts",callback_data="vf:alerts"),InlineKeyboardButton("🎁 Gift VIP",callback_data="vf:gift")],
+        [InlineKeyboardButton("⭐ Feedback",callback_data="ops:feedback")],
     ]
     if getattr(u,"effective_user",None) and u.effective_user.id==ADMIN:
         keys.append([InlineKeyboardButton("⚙️ Admin Panel",callback_data="adm:refresh")])
@@ -232,12 +236,12 @@ async def commands_page(u,c):
         await m.reply_text("Open the private bot to see the command list.",
             reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Open Bot",url=f"https://t.me/{c.bot.username}")]]))
         return
-    await m.reply_text(help_catalog.command_text(help_catalog.MEMBER_SECTIONS,"📋 MEMBER COMMANDS"),
-        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("⚙️ Features",callback_data="features")]]))
+    for page in help_catalog.command_pages(help_catalog.MEMBER_SECTIONS,"📋 MEMBER COMMANDS"):
+        await m.reply_text(page,reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("⚙️ Features",callback_data="features")]]))
     if u.effective_user.id==ADMIN:
-        owner=help_catalog.command_text(help_catalog.ADMIN_SECTIONS,"🛠 ADMIN COMMANDS • OWNER ONLY")
-        owner+="\n\nButton settings: /admin → Extra Features (Anti Spam, Custom Caption, Free Trial, Refer & Earn), Bot Management (welcome text/notices, database alerts). Group filter commands must be used in the group."
-        await m.reply_text(owner,reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("⚙️ Admin Panel",callback_data="adm:refresh")]]))
+        note="Button settings: /admin → Extra Features (Anti Spam, Custom Caption, Free Trial, Refer & Earn), Bot Management (welcome text/notices, database alerts, custom broadcast). Group filter commands must be used in the group."
+        for page in help_catalog.command_pages(help_catalog.ADMIN_SECTIONS,"🛠 ADMIN COMMANDS • OWNER ONLY",note):
+            await m.reply_text(page,reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("⚙️ Admin Panel",callback_data="adm:refresh")]]))
 
 
 async def about_page(u,c):
@@ -766,7 +770,7 @@ async def buttons(u,c):
     vip_features.clear_state(c)
     if d.startswith("vf:"):
         reset_support(c)
-        await vip_features.route(u,c,db_query,d,STARS_PLANS)
+        await vip_features.route(u,c,db_query,d,STARS_PLANS,owner=uid==ADMIN)
         return
     if not (d in ("support","supportcancel") or d.startswith("supportreply:")):
         reset_support(c)
@@ -814,6 +818,18 @@ async def buttons(u,c):
             return
         if action in ("code7","code30"):
             await vip_features.make_code(q.message,db_query,7 if action=="code7" else 30,1,24)
+            return
+        if action=="couponhelp":
+            await q.message.reply_text("🎟️ Create a discount coupon using /makecoupon PLAN PERCENT USES HOURS. Example: /makecoupon month 20 5 24. Member opens /coupon; VIP activates only after actual Stars payment.")
+            return
+        if action=="comingmanage":
+            await vip_features.coming_page(q.message,db_query,owner=True)
+            await q.message.reply_text("Add: /comingadd YYYY-MM-DD TITLE. Remove with the buttons above or /comingremove ID.")
+            return
+        if action.startswith("comingdel:"):
+            value=action.split(":",1)[1]
+            if vip_features.valid_id(value):
+                await vip_features.remove_coming(q.message,db_query,int(value))
             return
         if action=="clone":
             await clone_setup_page(q.message)
@@ -1340,6 +1356,7 @@ async def plans_command(u,c):
         return
     keys=[[InlineKeyboardButton(f"{days} days • ⭐ {price}",callback_data="payplan:"+n)] for n,(price,days) in STARS_PLANS.items()]
     keys.append([InlineKeyboardButton("🎁 Gift VIP",callback_data="vf:gift"),InlineKeyboardButton("🎟️ Redeem Code",callback_data="vf:redeem")])
+    keys.append([InlineKeyboardButton("🎟️ Discount Coupon",callback_data="vf:coupon"),InlineKeyboardButton("👑 My VIP",callback_data="vf:vip")])
     keys.extend(extras.menu()[:1])
     if LOG_CHANNEL:
         keys.append([InlineKeyboardButton("Previous BharatPe receipt / UTR",callback_data="oldpayment")])
@@ -2101,7 +2118,7 @@ async def admin_panel(m,edit=False):
                  InlineKeyboardButton("🎬 Media Status",callback_data="adm:mediastatus")])
     keys.append([InlineKeyboardButton("🤖 Clone Bot",callback_data="adm:clone"),InlineKeyboardButton("📊 VIP Dashboard",callback_data="adm:dashboard")])
     keys.append([InlineKeyboardButton("🛡 Extra Features",callback_data="adm:extras"),InlineKeyboardButton("📋 All Commands",callback_data="commands")])
-    keys.append([InlineKeyboardButton("🛠 Bot Management",callback_data="adm:ops_menu")])
+    keys.append([InlineKeyboardButton("🛠 Bot Management",callback_data="adm:ops_menu"),InlineKeyboardButton("📅 Coming Soon",callback_data="adm:comingmanage")])
     await m.reply_text(f"⚙️ ADMIN CONTROL PANEL\nUsers: {users[0]}\nNew users (24h): {users[1]}\nActive VIP: {members}\nCatalogue: {files}\nUse /commands for advanced controls. /logs for errors. /speed for response checks.",reply_markup=InlineKeyboardMarkup(keys))
 
 async def access_guard(u,c):
@@ -2668,7 +2685,7 @@ async def maintenance_worker(app):
                 if not claimed: continue
                 try:
                     message=vip_features.tr(lang,"👑 Your VIP membership expires within 24 hours. Renew if you want to continue.","👑 आपका VIP 24 घंटे में समाप्त होगा। जारी रखने के लिए रिन्यू करें।")
-                    await app.bot.send_message(uid,message,reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(vip_features.tr(lang,"💎 Renew Premium","💎 प्रीमियम रिन्यू"),callback_data="plans")]]))
+                    await app.bot.send_message(uid,message,reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(vip_features.tr(lang,"💎 Renew Premium","💎 प्रीमियम रिन्यू"),callback_data="plans"),InlineKeyboardButton("👑 My VIP",callback_data="vf:vip")]]))
                 except Exception:
                     continue
         except Exception:
@@ -2777,10 +2794,10 @@ async def stars_paid(u,c):
     if rows:
         target=rows[0][0]
         if target==uid:
-            await u.effective_message.reply_text("✅ Payment successful! Your VIP membership is active.")
+            await u.effective_message.reply_text("✅ Payment successful! Your VIP membership is active.",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("👑 My VIP",callback_data="vf:vip")]]))
         else:
             await u.effective_message.reply_text(f"🎁 Gift payment successful! VIP was activated for Telegram ID {target}.")
-            try: await c.bot.send_message(target,"🎁 You received a VIP membership gift! Premium is now active.")
+            try: await c.bot.send_message(target,"🎁 You received a VIP membership gift! Premium is now active.",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("👑 My VIP",callback_data="vf:vip")]]))
             except Exception: logging.warning("Gift notification unavailable")
         await send_log(c,f"#StarsPayment\\nUser: {uid}\\nStars: {p.total_amount}\\nVIP activated automatically")
     else:
@@ -2797,14 +2814,15 @@ async def vip_user_command(u,c):
     if not vip_features.private(u): return
     cmd=u.effective_message.text.split()[0].split("@")[0].lower().lstrip("/")
     uid=u.effective_user.id
-    if cmd in ("redeem","gift","details") and c.args:
+    if cmd in ("redeem","gift","details","coupon") and c.args:
         lang=await vip_features.lang_for(db_query,uid)
         value=" ".join(c.args)
         if cmd=="redeem": await vip_features.redeem(u.effective_message,db_query,uid,value,lang)
+        elif cmd=="coupon": await vip_features.apply_coupon(u,c,db_query,value)
         elif cmd=="gift": await vip_features.gift_recipient(u.effective_message,db_query,uid,value,lang,STARS_PLANS)
         else: await vip_features.movie_details(u.effective_message,value[:150],lang)
         return
-    await vip_features.route(u,c,db_query,"vf:"+("search" if cmd=="smartsearch" else cmd),STARS_PLANS)
+    await vip_features.route(u,c,db_query,"vf:"+("search" if cmd=="smartsearch" else cmd),STARS_PLANS,owner=uid==ADMIN)
 
 
 async def ops_user_action(u,c,action):
@@ -2856,6 +2874,8 @@ async def ops_admin_action(u,c,action):
         await m.reply_text("Send your new welcome text (max 220 characters). Use /admin to cancel.")
     elif action=="schedules":
         await operations.schedules(m,db_query)
+    elif action=="custom_help":
+        await m.reply_text("📣 CUSTOM BROADCAST\nReply to your own text, photo or video with /custombroadcast OR /custombroadcast Button Label | https://example.com. Review the draft and tap Confirm. Only opted-in members receive it.")
     elif action.startswith(("ticketreply:","ticketclose:","scheduleconfirm:","schedulecancel:")):
         sub,value=action.split(":",1)
         if not operations.valid_id(value):
@@ -2879,6 +2899,17 @@ async def ops_command(u,c):
     elif operations.private(u) and u.effective_user.id==ADMIN:
         if cmd in owner:
             await ops_admin_action(u,c,owner[cmd])
+        elif cmd=="/custombroadcast":
+            await operations.custom_draft(u.effective_message,db_query,c.args)
+        elif cmd=="/makecoupon":
+            await vip_features.make_coupon(u.effective_message,db_query,c.args,STARS_PLANS)
+        elif cmd=="/comingadd":
+            await vip_features.add_coming(u.effective_message,db_query,c.args)
+        elif cmd=="/comingremove":
+            if len(c.args)==1 and vip_features.valid_id(c.args[0]):
+                await vip_features.remove_coming(u.effective_message,db_query,int(c.args[0]))
+            else:
+                await u.effective_message.reply_text("Use /comingremove ID")
         elif cmd=="/schedule":
             await operations.schedule_draft(u.effective_message,db_query,c.args)
         elif cmd=="/schedulecancel":
@@ -2969,12 +3000,12 @@ def run_bot():
     app.add_handler(CommandHandler("supportcancel",support_cancel))
     app.add_handler(CommandHandler("utr",submit_utr))
     app.add_handler(CommandHandler("plans",plans_command))
-    app.add_handler(CommandHandler(["watchlist","history","redeem","gift","details","alerts","language","smartsearch"],vip_user_command))
+    app.add_handler(CommandHandler(["watchlist","history","redeem","gift","details","alerts","language","smartsearch","vip","coupon","coming","surprise"],vip_user_command))
     app.add_error_handler(capture_error)
     app.add_handler(CommandHandler("logs",logs_command))
     app.add_handler(CommandHandler("speed",speed_command))
     app.add_handler(CommandHandler(["trial","refer","status"],extra_command))
-    app.add_handler(CommandHandler(["continue","recommend","leaderboard","feedback","tickets","announcements","analytics","duplicates","dbhealth","ticketsadmin","schedules","schedule","schedulecancel"],ops_command))
+    app.add_handler(CommandHandler(["continue","recommend","leaderboard","feedback","tickets","announcements","analytics","duplicates","dbhealth","ticketsadmin","schedules","schedule","schedulecancel","custombroadcast","makecoupon","comingadd","comingremove"],ops_command))
     app.add_handler(CommandHandler("backup",backup_command))
     app.add_handler(CommandHandler("start",start))
     app.add_handler(CommandHandler(["help","features"],features_page))

@@ -151,7 +151,7 @@ class TestOperations(unittest.IsolatedAsyncioTestCase):
 
     async def test_schedule_claim_before_send_and_recheck_opt_in(self):
         api=NS(send_message=AsyncMock())
-        db=AsyncMock(side_effect=[[(7,"Message",0,50)],[(101,),(202,)],[(7,)],[(1,)],[],[]])
+        db=AsyncMock(side_effect=[[(7,"Message",0,50,"","","","")],[(101,),(202,)],[(7,)],[(1,)],[],[]])
         with patch.object(op.asyncio,"sleep",AsyncMock()):
             await op.schedule_once(api,db,100)
         api.send_message.assert_awaited_once()
@@ -162,7 +162,7 @@ class TestOperations(unittest.IsolatedAsyncioTestCase):
 
     async def test_schedule_no_claim_no_send(self):
         api=NS(send_message=AsyncMock())
-        db=AsyncMock(side_effect=[[(7,"Message",0,50)],[(101,)],[]])
+        db=AsyncMock(side_effect=[[(7,"Message",0,50,"","","","")],[(101,)],[]])
         await op.schedule_once(api,db,100)
         api.send_message.assert_not_awaited()
 
@@ -182,4 +182,5 @@ class TestOperations(unittest.IsolatedAsyncioTestCase):
         self.assertIn("CHECK(lang IN ('en','hi','ta','te'))"," ".join(vf.SCHEMA))
         for term in ("Last File","Recommended","Referral Leaderboard","Rate Bot","Support Tickets","Thumbnail Maker","Tamil","Scheduled Broadcasts","Database Health Monitor","Duplicate File Manager","Advanced Analytics","Welcome"):
             self.assertIn(term,hc.features_text())
-        self.assertEqual(len(hc.entries(hc.MEMBER_SECTIONS)+hc.entries(hc.ADMIN_SECTIONS)),100)
+        self.assertEqual(len(hc.owner_command_menu()),100)
+        self.assertGreater(len(hc.entries(hc.MEMBER_SECTIONS)+hc.entries(hc.ADMIN_SECTIONS)),100)

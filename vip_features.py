@@ -27,8 +27,12 @@ SCHEMA = (
     "CREATE TABLE IF NOT EXISTS vip_release_events (id BIGSERIAL PRIMARY KEY, movie_id BIGINT NOT NULL UNIQUE REFERENCES catalogue(id) ON DELETE CASCADE, created BIGINT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS vip_search_counts (day BIGINT PRIMARY KEY, searches BIGINT NOT NULL DEFAULT 0)",
     "ALTER TABLE stars_orders ADD COLUMN IF NOT EXISTS recipient BIGINT",
+    "CREATE TABLE IF NOT EXISTS vip_upcoming (id BIGSERIAL PRIMARY KEY, title TEXT NOT NULL, release_at BIGINT NOT NULL, created BIGINT NOT NULL, UNIQUE(title,release_at))",
+    "CREATE INDEX IF NOT EXISTS vip_upcoming_date ON vip_upcoming(release_at)",
+    "CREATE TABLE IF NOT EXISTS vip_discount_codes (digest TEXT PRIMARY KEY, price INT NOT NULL CHECK(price>0), original_price INT NOT NULL CHECK(original_price>price), days INT NOT NULL CHECK(days BETWEEN 1 AND 365), remaining INT NOT NULL CHECK(remaining>=0), expires BIGINT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS vip_discount_claims (digest TEXT NOT NULL REFERENCES vip_discount_codes(digest), uid BIGINT NOT NULL, payload TEXT NOT NULL UNIQUE, PRIMARY KEY(digest,uid))",
 )
-BACKUP_TABLES=("vip_user_settings","vip_watchlist","vip_history","vip_codes","vip_code_claims","vip_release_events","vip_search_counts")
+BACKUP_TABLES=("vip_user_settings","vip_watchlist","vip_history","vip_codes","vip_code_claims","vip_release_events","vip_search_counts","vip_upcoming","vip_discount_codes","vip_discount_claims")
 STATE_TTL=600
 MAX_ID=9223372036854775807
 META_CACHE=OrderedDict()
@@ -77,7 +81,9 @@ def menu_labels(lang):
     return [[B(tr(lang,"🔎 Smart Search","🔎 स्मार्ट सर्च"),callback_data="vf:search"),B(tr(lang,"🎬 Movie Details","🎬 फ़िल्म जानकारी"),callback_data="vf:details")],
             [B(tr(lang,"❤️ Watchlist","❤️ पसंदीदा"),callback_data="vf:watchlist"),B(tr(lang,"📜 History","📜 हिस्ट्री"),callback_data="vf:history")],
             [B(tr(lang,"🎟️ Redeem Code","🎟️ कूपन"),callback_data="vf:redeem"),B(tr(lang,"🎁 Gift VIP","🎁 VIP गिफ्ट"),callback_data="vf:gift")],
-            [B(tr(lang,"🔔 Alerts","🔔 नोटिफिकेशन"),callback_data="vf:alerts"),B(tr(lang,"🌐 Language","🌐 भाषा"),callback_data="vf:language")]]
+            [B(tr(lang,"🔔 New Movie Alerts","🔔 नई फ़िल्म की सूचना"),callback_data="vf:alerts"),B(tr(lang,"🌐 Language","🌐 भाषा"),callback_data="vf:language")],
+            [B(tr(lang,"👑 My VIP","👑 मेरा VIP"),callback_data="vf:vip"),B(tr(lang,"🎟️ Discount Coupon","🎟️ डिस्काउंट कूपन"),callback_data="vf:coupon")],
+            [B(tr(lang,"📅 Coming Soon","📅 जल्द आ रहा है"),callback_data="vf:coming"),B(tr(lang,"🎲 Surprise Me","🎲 सरप्राइज़"),callback_data="vf:surprise")]]
 
 
 def delivery_keys(mid):
@@ -256,7 +262,114 @@ async def admin_dashboard(m,db):
     now=int(time.time())
     rows=await db("SELECT (SELECT count(*) FROM users),(SELECT count(*) FROM members WHERE expiry>%s),(SELECT count(*) FROM catalogue),(SELECT count(*) FROM vip_history WHERE seen_at>%s),(SELECT count(*) FROM vip_watchlist),(SELECT count(*) FROM vip_user_settings WHERE alerts),(SELECT count(*) FROM stars_orders WHERE charge IS NOT NULL),(SELECT count(*) FROM vip_codes WHERE remaining>0 AND expires>%s),(SELECT COALESCE(sum(searches),0) FROM vip_search_counts WHERE day=%s)",(now,now-86400,now,now//86400))
     users,vip,files,deliveries,saves,alerts,orders,codes,searches=rows[0]
-    await m.reply_text(f"📊 VIP DASHBOARD\nUsers: {users}\nActive VIP: {vip}\nFiles: {files}\nSearches today (UTC): {searches}\nRecent history entries (24h): {deliveries}\nSaved files: {saves}\nAlert subscribers: {alerts}\nPaid Stars orders: {orders}\nActive codes: {codes}",reply_markup=M([[B("🎟️ Create 7-day code",callback_data="adm:code7"),B("30-day code",callback_data="adm:code30")],[B("Refresh",callback_data="adm:dashboard"),B("Back",callback_data="adm:refresh")]]))
+    await m.reply_text(f"📊 VIP DASHBOARD\nUsers: {users}\nActive VIP: {vip}\nFiles: {files}\nSearches today (UTC): {searches}\nRecent history entries (24h): {deliveries}\nSaved files: {saves}\nAlert subscribers: {alerts}\nPaid Stars orders: {orders}\nActive codes: {codes}",reply_markup=M([[B("🎟️ Create 7-day code",callback_data="adm:code7"),B("30-day code",callback_data="adm:code30")],[B("🎟️ Discount Coupons",callback_data="adm:couponhelp")],[B("Refresh",callback_data="adm:dashboard"),B("Back",callback_data="adm:refresh")]]))
+
+
+async def vip_card(m,db,uid,lang,now=None):
+    from zoneinfo import ZoneInfo
+    now=int(time.time()) if now is None else now
+    rows=await db("SELECT expiry FROM members WHERE id=%s",(uid,))
+    expiry=rows[0][0] if rows else None
+    if expiry and expiry>now:
+        days,rest=divmod(expiry-now,86400)
+        hours,rest=divmod(rest,3600)
+        mins=max(1,rest//60) if not days and not hours else rest//60
+        date=datetime.fromtimestamp(expiry,ZoneInfo("Asia/Kolkata")).strftime("%d %b %Y • %I:%M %p IST")
+        text=f"👑 VIP MEMBER CARD\n\n💎 Status: ACTIVE\nValid until: {date}\nTime left: {days}d {hours}h {mins}m\n\nVerification-free access • Premium tools"
+    else:
+        text="🎫 MEMBER CARD\n\nStatus: "+("VIP expired" if expiry else "Free member")+"\nChoose a plan, use a coupon or claim an eligible free trial."
+    await m.reply_text(text,reply_markup=M([[B("💎 VIP Plans",callback_data="plans"),B("🎟️ Coupon",callback_data="vf:coupon")],[B("🎁 Gift VIP",callback_data="vf:gift"),B("🔄 Refresh",callback_data="vf:vip")]]))
+
+
+async def coming_page(m,db,owner=False,now=None):
+    from zoneinfo import ZoneInfo
+    now=int(time.time()) if now is None else now
+    # Keep the whole announced calendar date visible, including release day.
+    rows=await db("SELECT id,title,release_at FROM vip_upcoming WHERE release_at+86400>%s ORDER BY release_at,id LIMIT 15",(now,))
+    lines=[f"• {title} — {datetime.fromtimestamp(d,ZoneInfo('Asia/Kolkata')):%d %b %Y}"+(f" (#{rid})" if owner else "") for rid,title,d in rows]
+    keys=[[B("🔔 New Movie / Series Alerts",callback_data="vf:alerts")]]
+    if owner:
+        keys.extend([[B(f"Remove #{rid}",callback_data=f"adm:comingdel:{rid}")] for rid,_,_ in rows])
+    await m.reply_text("📅 COMING SOON\n\n"+("\n".join(lines) or "No upcoming titles announced yet.")+"\n\nDates are manually announced by the owner, subject to changes; availability is not guaranteed.",reply_markup=M(keys))
+
+
+async def add_coming(m,db,args,now=None):
+    from zoneinfo import ZoneInfo
+    now=int(time.time()) if now is None else now
+    try:
+        date=datetime.strptime(args[0],"%Y-%m-%d").replace(tzinfo=ZoneInfo("Asia/Kolkata"))
+        due=int(date.timestamp())
+        title=" ".join(args[1:]).strip()
+        if not now-86400<due<=now+365*86400 or not 1<=len(title)<=120 or any(ord(x)<32 for x in title):
+            raise ValueError()
+    except (ValueError,IndexError,OverflowError):
+        await m.reply_text("Use /comingadd YYYY-MM-DD TITLE (India date, today through next 365 days).")
+        return
+    rows=await db("INSERT INTO vip_upcoming(title,release_at,created) VALUES (%s,%s,%s) ON CONFLICT(title,release_at) DO NOTHING RETURNING id",(title,due,now))
+    await m.reply_text("✅ Coming Soon entry added." if rows else "That title and date are already listed.")
+
+
+async def remove_coming(m,db,rid):
+    rows=await db("DELETE FROM vip_upcoming WHERE id=%s RETURNING id",(rid,))
+    await m.reply_text("Upcoming announcement removed." if rows else "Announcement not found.")
+
+
+async def surprise(m,db,uid,owner=False):
+    if not owner and not (await db("SELECT private_enabled FROM search_preferences WHERE id=1"))[0][0]:
+        await m.reply_text("Private searching is disabled.")
+        return
+    # Bounded selection by primary-key pivot avoids scanning/sorting all catalogue rows randomly.
+    rows=await db("WITH bounds AS (SELECT min(id) AS low,max(id) AS high FROM catalogue), "
+                  "pivot AS (SELECT low+floor(random()*(high-low+1))::bigint AS id FROM bounds), "
+                  "choices AS ((SELECT c.id,c.name,0 AS priority FROM catalogue c,pivot p WHERE c.id>=p.id AND c.kind IN ('video','document') AND c.file_id<>'' ORDER BY c.id LIMIT 1) UNION ALL "
+                  "(SELECT c.id,c.name,1 AS priority FROM catalogue c WHERE c.kind IN ('video','document') AND c.file_id<>'' ORDER BY c.id LIMIT 1)) "
+                  "SELECT id,name FROM choices ORDER BY priority LIMIT 1")
+    if not rows:
+        await m.reply_text("🎲 No catalogue titles available yet.");return
+    mid,name=rows[0]
+    await m.reply_text("🎲 SURPRISE PICK\n\n"+(name or "Untitled")[:250]+"\n\nNormal access rules still apply.",reply_markup=M([[B("🎬 View details",callback_data=f"vf:detail:{mid}"),B("Open file",callback_data=f"movie:{mid}")],[B("🎲 Try another",callback_data="vf:surprise")]]))
+
+
+async def make_coupon(m,db,args,plans,now=None):
+    now=int(time.time()) if now is None else now
+    try:
+        plan,pct,uses,hours=args
+        if plan not in plans or not all(x.isascii() and x.isdecimal() and len(x)<=4 for x in (pct,uses,hours)):
+            raise ValueError()
+        pct,uses,hours=map(int,(pct,uses,hours))
+        price,days=plans[plan]
+        discounted=max(1,(price*(100-pct)+99)//100)
+        if not (5<=pct<=90 and 1<=uses<=100 and 1<=hours<=720 and discounted<price):
+            raise ValueError()
+    except (ValueError,TypeError):
+        await m.reply_text("Use /makecoupon PLAN PERCENT USES HOURS (week/month/quarter/year, 5–90%, 1–100 uses, 1–720 hours; discount must reduce Stars price).")
+        return
+    code="VC-"+secrets.token_hex(8).upper()
+    await db("INSERT INTO vip_discount_codes(digest,price,original_price,days,remaining,expires) VALUES (%s,%s,%s,%s,%s,%s)",(code_hash(code),discounted,price,days,uses,now+hours*3600))
+    await m.reply_text(f"🎟️ DISCOUNT COUPON\n\n{code}\n{days} days VIP • ⭐ {discounted} instead of {price}\n{uses} invoice reservations • expires in {hours}h.\nShare privately. One reservation per user; payment required.")
+
+
+async def apply_coupon(u,c,db,value,now=None):
+    now=int(time.time()) if now is None else now
+    m=u.effective_message
+    uid=u.effective_user.id
+    if not re.fullmatch(r"VC-[A-Fa-f0-9]{16}",value.strip(),re.IGNORECASE):
+        await m.reply_text("Invalid discount coupon. Use /redeem for free VIP codes beginning VJ-.");return
+    digest=code_hash(value);payload=secrets.token_urlsafe(24)
+    # Claim and decrement atomically; the existing Stars checkout checks exact payer and price.
+    rows=await db("WITH eligible AS (SELECT digest,price,days FROM vip_discount_codes WHERE digest=%s AND remaining>0 AND expires>%s "
+                  "AND EXISTS(SELECT 1 FROM users WHERE id=%s) AND NOT EXISTS(SELECT 1 FROM banned_users WHERE uid=%s) FOR UPDATE), "
+                  "claimed AS (INSERT INTO vip_discount_claims(digest,uid,payload) SELECT digest,%s,%s FROM eligible ON CONFLICT DO NOTHING RETURNING digest,uid,payload), "
+                  "used AS (UPDATE vip_discount_codes v SET remaining=v.remaining-1 FROM claimed c WHERE v.digest=c.digest RETURNING v.price,v.days,c.uid,c.payload), "
+                  "ordered AS (INSERT INTO stars_orders(payload,uid,price,days) SELECT payload,uid,price,days FROM used RETURNING payload,price,days) SELECT payload,price,days FROM ordered",
+                  (digest,now,uid,uid,uid,payload))
+    if not rows:
+        await m.reply_text("Coupon is invalid, expired, exhausted or already reserved. If you already created an invoice, use that invoice or contact Support.");return
+    payload,price,days=rows[0]
+    try:
+        await c.bot.send_invoice(chat_id=uid,title=f"Discount VIP • {days} days",description=f"One-time coupon purchase: {days} days VIP for {price} Stars. No automatic renewal.",payload=payload,provider_token="",currency="XTR",prices=[LabeledPrice("Discount VIP",amount=price)])
+    except Exception:
+        await m.reply_text("Invoice could not be displayed. Your reservation was recorded; contact Support before trying to pay again.")
 
 
 async def input_text(u,c,db,value,plans):
@@ -266,19 +379,23 @@ async def input_text(u,c,db,value,plans):
     if state.get("until",0)<time.time() or not private(u): return False
     uid=u.effective_user.id;m=u.effective_message;lang=await lang_for(db,uid)
     if state["kind"]=="redeem":await redeem(m,db,uid,value,lang)
+    elif state["kind"]=="coupon":await apply_coupon(u,c,db,value)
     elif state["kind"]=="gift":await gift_recipient(m,db,uid,value,lang,plans)
     elif state["kind"]=="details":await movie_details(m,value[:150],lang)
     else:return False
     return True
 
 
-async def route(u,c,db,data,plans):
+async def route(u,c,db,data,plans,owner=False):
     if not private(u):return
     uid=u.effective_user.id;m=u.effective_message;parts=data.split(":");action=parts[1];lang=await lang_for(db,uid)
-    if action in ("watchlist","history"):await show_list(m,db,uid,action,lang)
-    elif action in ("redeem","gift","details"):
+    if action=="vip":await vip_card(m,db,uid,lang)
+    elif action=="coming":await coming_page(m,db,owner)
+    elif action=="surprise":await surprise(m,db,uid,owner)
+    elif action in ("watchlist","history"):await show_list(m,db,uid,action,lang)
+    elif action in ("redeem","gift","details","coupon"):
         set_state(c,action)
-        prompts={"redeem":("🎟️ Send your redeem code.","🎟️ कूपन भेजें।"),"gift":("🎁 Send the recipient's Telegram numeric ID (they must have started the bot).","🎁 दूसरे सदस्य की Telegram ID भेजें।"),"details":("🎬 Send a movie or series title (optionally include year).","🎬 फ़िल्म या सीरीज़ का नाम भेजें।")}
+        prompts={"coupon":("🎟️ Send a discount coupon (VC-…). One use is reserved when an invoice is created; pay with Stars only if you want VIP.","🎟️ डिस्काउंट कूपन भेजें (VC-…). भुगतान Stars से होगा।"),"redeem":("🎟️ Send your redeem code.","🎟️ कूपन भेजें।"),"gift":("🎁 Send the recipient's Telegram numeric ID (they must have started the bot).","🎁 दूसरे सदस्य की Telegram ID भेजें।"),"details":("🎬 Send a movie or series title (optionally include year).","🎬 फ़िल्म या सीरीज़ का नाम भेजें।")}
         await m.reply_text(tr(lang,*prompts[action]),reply_markup=M([[B("Cancel",callback_data="vf:cancel")]]))
     elif action=="cancel":clear_state(c);await m.reply_text(tr(lang,"Cancelled.","रद्द किया गया।"))
     elif action=="search":clear_state(c);await m.reply_text(tr(lang,"🔎 Send a title. Smart Search automatically corrects likely spelling errors and suggests close matches.","🔎 नाम भेजें। स्मार्ट सर्च वर्तनी सुधार और सुझाव देता है।"))

@@ -21,6 +21,11 @@ SCHEMA = (
     "CREATE TABLE IF NOT EXISTS ops_announcements (uid BIGINT PRIMARY KEY, enabled BOOLEAN NOT NULL DEFAULT TRUE, changed BIGINT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS ops_schedules (id BIGSERIAL PRIMARY KEY, body TEXT NOT NULL, due BIGINT NOT NULL, created BIGINT NOT NULL, status TEXT NOT NULL DEFAULT 'draft' CHECK(status IN ('draft','scheduled','running','done','cancelled')), cursor_uid BIGINT NOT NULL DEFAULT 0, attempted BIGINT NOT NULL DEFAULT 0, sent BIGINT NOT NULL DEFAULT 0)",
     "CREATE INDEX IF NOT EXISTS ops_schedules_due ON ops_schedules(status,due)",
+    "ALTER TABLE ops_schedules ADD COLUMN IF NOT EXISTS media_kind TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE ops_schedules ADD COLUMN IF NOT EXISTS media_file_id TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE ops_schedules ADD COLUMN IF NOT EXISTS button_label TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE ops_schedules ADD COLUMN IF NOT EXISTS button_url TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE ops_schedules ADD COLUMN IF NOT EXISTS immediate BOOLEAN NOT NULL DEFAULT FALSE",
 )
 
 def setup(sql):
@@ -48,7 +53,7 @@ def menu(lang="en"):
     from locale_ui import translated as tr
     return [
         [B(tr(lang,"⏯ Last File","⏯ पिछली फ़ाइल"),callback_data="ops:last"), B(tr(lang,"⭐ Recommended","⭐ सुझाव"),callback_data="ops:recommend")],
-        [B(tr(lang,"🏆 Referral Rank","🏆 रेफ़रल रैंक"),callback_data="ops:leaderboard"), B(tr(lang,"⭐ Rate Bot","⭐ रेटिंग दें"),callback_data="ops:feedback")],
+        [B(tr(lang,"🏆 Referral Rank","🏆 रेफ़रल रैंक"),callback_data="ops:leaderboard"), B(tr(lang,"⭐ Feedback","⭐ फ़ीडबैक"),callback_data="ops:feedback")],
         [B(tr(lang,"🎫 My Tickets","🎫 मेरे टिकट"),callback_data="ops:tickets"), B(tr(lang,"📢 Announcements","📢 घोषणाएँ"),callback_data="ops:announcements")],
     ]
 
@@ -117,7 +122,7 @@ async def feedback_page(m,db,uid):
     previous=f"Your current rating: {rows[0][0]}/5. You can update it." if rows else "Choose a rating from 1 to 5."
     await m.reply_text("⭐ RATE THE BOT\n"+previous+"\nFor a written issue, use private Support.",
         reply_markup=M([[B(f"{i} ⭐",callback_data=f"ops:rate:{i}") for i in range(1,6)],
-                       [B("💬 Support",callback_data="support")]]))
+                       [B("📝 Written feedback / Support",callback_data="support")]]))
 
 
 async def rate(m,db,uid,value):
@@ -264,6 +269,7 @@ async def admin_page(m,db,c):
             [B("👋 Welcome notice: "+("ON" if settings["welcome_notice"] else "OFF"),callback_data="adm:ops_welcome_notice")],
             [B("🩺 Health alerts: "+("ON" if settings["health_alerts"] else "OFF"),callback_data="adm:ops_health_alerts")],
             [B("✍ Set welcome text",callback_data="adm:ops_welcome_text"),B("📅 Scheduled posts",callback_data="adm:ops_schedules")],
+            [B("📣 Custom Broadcast",callback_data="adm:ops_custom_help")],
             [B("Back",callback_data="adm:refresh")]
         ]))
 
@@ -303,9 +309,66 @@ async def schedule_draft(m,db,args):
                                         B("Cancel",callback_data=f"adm:ops_schedulecancel:{job}")]]))
 
 
+def custom_payload(reply,args):
+    """Only owner-supplied unprotected text, photos or videos and optional HTTPS button."""
+    from urllib.parse import urlparse
+    if reply is None or getattr(reply,"has_protected_content",False) or getattr(reply,"forward_origin",None):
+        raise ValueError("Reply to your own unprotected text, photo or video.")
+    photo=getattr(reply,"photo",None)
+    video=getattr(reply,"video",None)
+    if photo:
+        kind,fid="photo",photo[-1].file_id
+    elif video:
+        kind,fid="video",video.file_id
+    else:
+        kind,fid="",""
+    body=(getattr(reply,"caption",None) or "") if kind else (getattr(reply,"text",None) or "")
+    if not kind and not body.strip():
+        raise ValueError("Reply to a text, photo or video message.")
+    maxlen=950 if kind else 1200
+    if utf16_limit(body,maxlen)!=body:
+        raise ValueError(f"Message or caption is too long (maximum {maxlen} UTF-16 units).")
+    label=url=""
+    if args:
+        parts=" ".join(args).split("|")
+        if len(parts)!=2:
+            raise ValueError("Optional button format: LABEL | https://example.com")
+        label,url=map(str.strip,parts)
+        try:
+            parsed=urlparse(url)
+            good=parsed.scheme=="https" and bool(parsed.hostname) and not parsed.username and not parsed.password and not any(x.isspace() or ord(x)<32 for x in url)
+        except ValueError:
+            good=False
+        if not good or not 1<=len(label)<=40 or len(url)>500 or any(ord(x)<32 for x in label):
+            raise ValueError("Use a short button label and valid HTTPS URL.")
+    return body,kind,fid,label,url
+
+
+def custom_keys(label,url):
+    rows=[]
+    if label and url: rows.append([B(label,url=url)])
+    rows.append([B("Announcement settings",callback_data="ops:announcements")])
+    return M(rows)
+
+
+async def custom_draft(m,db,args,now=None):
+    now=int(time.time()) if now is None else now
+    try:
+        body,kind,fid,label,url=custom_payload(getattr(m,"reply_to_message",None),args)
+    except ValueError as exc:
+        await m.reply_text("Reply to your own message with /custombroadcast [BUTTON LABEL | HTTPS_URL]. Only opted-in members receive it.\n"+str(exc))
+        return
+    rows=await db("INSERT INTO ops_schedules(body,due,created,media_kind,media_file_id,button_label,button_url,immediate) VALUES (%s,%s,%s,%s,%s,%s,%s,TRUE) RETURNING id",(body,now+600,now,kind,fid,label,url))
+    jid=rows[0][0]
+    preview="📣 CUSTOM BROADCAST DRAFT #"+str(jid)+"\n"+(kind.title() if kind else "Text")+" • Only opted-in members. Confirmation expires in 10 minutes.\n\n"+body
+    if label: preview+="\n\nButton: "+label+" → "+url
+    await m.reply_text(preview,reply_markup=M([[B("✅ Confirm broadcast",callback_data=f"adm:ops_scheduleconfirm:{jid}"),B("Cancel",callback_data=f"adm:ops_schedulecancel:{jid}")]]))
+
+
 async def schedule_action(m,db,job,confirm):
     if confirm:
-        rows=await db("UPDATE ops_schedules SET status='scheduled' WHERE id=%s AND status='draft' AND due>%s RETURNING id",(job,int(time.time())))
+        now=int(time.time())
+        rows=await db("UPDATE ops_schedules SET status='scheduled',due=CASE WHEN immediate THEN %s ELSE due END WHERE id=%s AND status='draft' AND due>%s RETURNING id",(now,job,now))
     else:
         rows=await db("UPDATE ops_schedules SET status='cancelled' WHERE id=%s AND status IN ('draft','scheduled','running') RETURNING id",(job,))
     await m.reply_text(("✅ Scheduled." if confirm else "Cancelled. An already claimed in-flight batch may still finish.") if rows else "Schedule unavailable or already processed.")
@@ -321,10 +384,10 @@ async def schedules(m,db):
 
 async def schedule_once(bot,db,now=None):
     now=int(time.time()) if now is None else now
-    jobs=await db("SELECT id,body,cursor_uid,created FROM ops_schedules WHERE status IN ('scheduled','running') AND due<=%s AND NOT EXISTS(SELECT 1 FROM bot_preferences WHERE id=1 AND maintenance) ORDER BY due,id LIMIT 1",(now,))
+    jobs=await db("SELECT id,body,cursor_uid,created,media_kind,media_file_id,button_label,button_url FROM ops_schedules WHERE status IN ('scheduled','running') AND due<=%s AND NOT EXISTS(SELECT 1 FROM bot_preferences WHERE id=1 AND maintenance) ORDER BY due,id LIMIT 1",(now,))
     if not jobs:
         return
-    jid,body,cursor,_created=jobs[0]
+    jid,body,cursor,_created,kind,fid,label,url=jobs[0]
     targets=await db("SELECT a.uid FROM ops_announcements a JOIN users u ON u.id=a.uid "
                      "WHERE a.enabled AND a.uid>%s AND a.changed<=%s AND NOT EXISTS(SELECT 1 FROM banned_users b WHERE b.uid=a.uid) "
                      "ORDER BY a.uid LIMIT 20",(cursor,now))
@@ -344,8 +407,16 @@ async def schedule_once(bot,db,now=None):
                               "AND s.status='running' AND NOT EXISTS(SELECT 1 FROM banned_users WHERE uid=%s) AND NOT EXISTS(SELECT 1 FROM bot_preferences WHERE id=1 AND maintenance)",(jid,uid,uid))
             if not eligible:
                 continue
-            await bot.send_message(uid,"📢 ANNOUNCEMENT\n\n"+body,
-                reply_markup=M([[B("Announcement settings",callback_data="ops:announcements")]]))
+            keys=custom_keys(label,url)
+            caption="📢 ANNOUNCEMENT\n\n"+body
+            if kind=="photo" and fid:
+                await bot.send_photo(uid,photo=fid,caption=caption,reply_markup=keys)
+            elif kind=="video" and fid:
+                await bot.send_video(uid,video=fid,caption=caption,reply_markup=keys)
+            elif not kind:
+                await bot.send_message(uid,caption,reply_markup=keys)
+            else:
+                continue
             sent+=1
         except Exception:
             logging.warning("Scheduled announcement delivery unavailable")

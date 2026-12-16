@@ -146,7 +146,7 @@ user records, payment information or file IDs are copied or collected by the Clo
 
 The Features button (also /help or /features) now shows the complete member and admin feature catalogue, distinguishing conditional services and Premium tools. The page includes an All Commands button. /commands or /allcommands displays member commands to everyone in private chat and the complete additional admin command list to the configured owner only; group requests direct users to the private bot. Button-only settings are explained under the admin command list.
 
-At startup the bot attempts to publish scope-specific Telegram command menus: basic group commands, full private member commands, and all 100 registered commands in the configured owner's private chat. These menus do not grant privileges; the existing handler authorization checks still apply. If menu registration fails, /commands remains usable and the error is logged. No additional deployment variables are needed.
+At startup the bot attempts to publish scope-specific Telegram command menus: basic group commands, full private member commands, and the 100 highest-priority commands in the configured owner's private chat (Telegram's limit). All 108 registered commands remain listed in /commands, including aliases and less-used commands. These menus do not grant privileges; the existing handler authorization checks still apply. If menu registration fails, /commands remains usable and the error is logged. No additional deployment variables are needed.
 
 ## VIP Club features
 
@@ -191,7 +191,7 @@ The home menu exposes **Free Trial**, **Refer & Earn** and **Bot Status**; the f
 - **Free Trial:** one 5-minute VIP grant per registered Telegram account, only if membership is not already active. No payment or renewal; channel membership requirements remain. The claim and VIP grant share one database transaction and the claim survives redeploys.
 - **Refer & Earn:** private invite deep link; only a new registered account can be attributed, and only once. The invitee must successfully receive an authorized file through the normal subscription/access flow at least 10 minutes after joining. Three qualifying invites grant one day VIP automatically, extending an existing membership. Self-referrals and duplicate claims are rejected. Reward time is not money; account uniqueness beyond Telegram account IDs cannot be guaranteed.
 - **Custom Caption:** owner-only text (up to 240 characters) appended to new file delivery messages, preserving required notices and Telegram's caption length. Reset restores default captions. The caption applies to future deliveries, not old messages.
-- **Bot Status:** process uptime, catalogue count and measured catalogue database response; database status is cached for up to 20 seconds. Existing admin /speed still tests Telegram API response.
+- **Live Bot Status:** process uptime, current index state, IST check time, catalogue count and measured catalogue database response; database status is cached for up to 20 seconds. Existing admin /speed still tests Telegram API response.
 - **Trailer:** new video deliveries have a public YouTube search button for the cleaned title and year plus “official trailer”. This is a search, not a verified direct video link; no IMDb/OMDb API key is needed. No media-protection or access checks are bypassed.
 
 The optional commands /trial, /refer and /status open the same member pages. Database setup automatically adds the new tables at startup; backups include the settings, trial claims and referral progress.
@@ -218,7 +218,49 @@ No new deployment variables are needed. The Features button and /commands list i
 - **Support Inbox** (/ticketsadmin): view open/replied ticket metadata, reply privately or close. The original support message remains in the owner's Telegram chat; it is not stored in the database.
 - **Scheduled Announcements** (/schedule YYYY-MM-DD HH:MM MESSAGE): uses India time, accepts a future time between 1 minute and 30 days, and creates an admin-confirmed draft. /schedules lists status and /schedulecancel ID cancels. Sends only to opted-in, non-banned registered members, after checking subscription again immediately before delivery. Bounded batches while the service is awake; Koyeb sleep or outages can delay delivery. Batches are claimed before sending to prevent repeated sends after restart, so interruptions can skip a claimed batch. A cancelled in-flight delivery may finish. No announcement is scheduled by deploying this code.
 
-New settings, counters, ratings, ticket metadata, subscriptions and schedule data are added automatically by database setup and included in backups. Telegram's owner menu currently has 100 commands; the text command list remains the complete reference.
+New settings, counters, ratings, ticket metadata, subscriptions and schedule data are added automatically by database setup and included in backups. Telegram's owner menu is capped at 100 commands; the complete text command list is paginated when necessary.
+
+## VIP upgrade — member buttons and owner controls
+
+No additional deployment variables, tokens or payment credentials are required.
+Use the existing service and database; new tables/columns are additive.
+
+| Member feature | Command / behavior |
+| --- | --- |
+| 👑 My VIP / VIP Badge | `/vip` — active/free/expired card, actual expiry in IST and remaining time, renewal and gift buttons. |
+| 🔔 New Movie / Series Alerts | `/alerts` — opt-in daily digest of newly added authorized catalogue entries (not bulk index imports). |
+| 📅 Coming Soon | `/coming` — owner-entered upcoming title and date, not a guaranteed release or availability. |
+| 🎲 Surprise Me | `/surprise` — a random-ish catalogue suggestion using a bounded ID lookup; file delivery still uses normal access checks. |
+| 🎟 Discount Coupon | `/coupon CODE` — creates a discounted Telegram Stars invoice; VIP activates only on successful payment. Free VIP codes still use `/redeem`. |
+| 🎁 Gift VIP | `/gift USER_ID` — one-time Stars gift to another registered eligible user. |
+| ⏳ VIP Expiry | 24-hour renewal reminder (while service is running), plus exact expiry on the My VIP card. |
+| ⭐ Feedback | `/feedback` — change your rating or send written feedback via private Support. |
+| 📡 Live Bot Status | `/status` — uptime, index state, catalogue response and IST time. Database probe is cached for up to 20 seconds. |
+
+**Owner commands (private bot chat):**
+
+- `/comingadd YYYY-MM-DD TITLE` — add a date (India time) from today to 365 days ahead.
+  Review/remove in Admin → Coming Soon, or use `/comingremove ID`. Listed dates are
+  owner announcements, not scraped or automatically confirmed release information.
+- `/makecoupon PLAN PERCENT USES HOURS` — example `/makecoupon month 20 5 24` creates a
+  coupon for the 30-day plan at 24 Stars instead of 30 Stars, with up to five distinct
+  member invoice reservations in 24 hours. Plans: week/month/quarter/year; 5–90% discount
+  rounded up to whole Stars (minimum one; must actually reduce the price), 1–100 reservations,
+  1–720 hours. Only the hash is stored; share the code privately. A reservation counts
+  when its invoice is created, including an abandoned or failed-to-display invoice;
+  each user can reserve a code once. Issued invoices retain the saved price even after
+  reservation expiry. If an invoice fails to display, contact Support rather than paying
+  twice. No VIP is granted by reservation alone. Existing Stars validation and gift logic remain.
+- `/custombroadcast` — reply to your own unprotected text, photo or video. Optionally
+  add a button using `/custombroadcast More info | https://example.com`. The owner reviews
+  and confirms within ten minutes; only opted-in, registered, non-banned members receive it.
+  Users can opt in via Announcements. It uses the existing bounded schedule worker,
+  status/cancellation and anti-duplicate behavior. Sending can be delayed if the host sleeps;
+  no broadcast is sent merely by deploying. Use only content and links you have rights to share.
+- Admin → Extra Features: Anti Spam ON/OFF and Custom Caption remain configurable.
+- The Features button includes the new features, and /commands contains all 108 commands.
+  Because Telegram limits its in-app owner command menu to 100, some aliases and less-used
+  commands are accessible through /commands rather than the picker.
 
 ## Manual movie poster posts (admin only)
 

@@ -226,7 +226,11 @@ async def status_page(m, c, db):
     days, rest = divmod(duration,86400)
     hours, rest = divmod(rest,3600)
     minutes, _ = divmod(rest,60)
-    await m.reply_text(f"📡 BOT STATUS\n\n🟢 Bot: responding\nUptime: {days}d {hours}h {minutes}m\n{details}",
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    checked=datetime.now(ZoneInfo("Asia/Kolkata")).strftime("%d %b • %H:%M:%S IST")
+    index="Running" if data.get("index_running") else "Idle"
+    await m.reply_text(f"📡 LIVE BOT STATUS\n\n🟢 Bot: responding\nUptime: {days}d {hours}h {minutes}m\n{details}\nIndex: {index}\nChecked: {checked}\nDatabase probe cached up to 20 seconds.",
                        reply_markup=M([[B("🔄 Refresh",callback_data="extra:status")]]))
 
 
