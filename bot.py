@@ -8,8 +8,10 @@ import logging
 import psycopg
 import asyncio
 from search_filters import FILTERS, PAGE_SIZE, build_where, filter_label
+from font_styles import generate_styles, MAX_FONT_TEXT, FONT_TTL
+from voice_generator import synthesize_voice, detect_language, validate_voice, VoiceError, VoiceBusy, MAX_VOICE_TEXT, VOICE_TTL, VOICE_LANGUAGES
 from index_wizard import WIZARD_TTL, message_id, parse_reference, first_after_skip, classify_message
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update, LabeledPrice
+from telegram import CopyTextButton, InlineKeyboardButton, InlineKeyboardMarkup, Update, LabeledPrice
 from telegram.ext import BaseUpdateProcessor, PreCheckoutQueryHandler, ApplicationHandlerStop, ChatJoinRequestHandler, ChatMemberHandler, Application, CommandHandler, CallbackQueryHandler, MessageHandler, filters
 
 logging.basicConfig(level=logging.INFO)
@@ -166,6 +168,7 @@ def home(username):
         [InlineKeyboardButton("👤 ʏᴏᴜʀ ᴘʀᴏꜰɪʟᴇ",callback_data="profile"),InlineKeyboardButton("ℹ️ ᴀʙᴏᴜᴛ",callback_data="about")],
         [InlineKeyboardButton("🔎 sᴇᴀʀᴄʜ",callback_data="search"),InlineKeyboardButton("📮 ʀᴇǫᴜᴇsᴛ",callback_data="requestmovie")],
         [InlineKeyboardButton("🆕 ʀᴇᴄᴇɴᴛ",callback_data="all"),InlineKeyboardButton("🔥 ᴛʀᴇɴᴅɪɴɢ",callback_data="trending")],
+        [InlineKeyboardButton("✍️ sᴛʏʟɪsʜ ꜰᴏɴᴛs",callback_data="font"),InlineKeyboardButton("🔊 ᴠᴏɪᴄᴇ",callback_data="voice")],
     ])
 
 
@@ -178,7 +181,9 @@ async def features_page(u,c):
         "🎭 Filter by language, quality, year, season or episode.\n"
         "📂 Tap a file or Send All to receive the current page.\n"
         "♻️ Verify for free access, or use Premium to skip verification.\n"
-        "👥 Add the bot to your group; the bot owner must enable group filtering.",
+        "👥 Add the bot to your group; the bot owner must enable group filtering.\n"
+        "✍️ Make stylish names and bios with /font.\n"
+        "🔊 Generate Hindi or English voice notes with /voice.",
         reply_markup=InlineKeyboardMarkup([
             [InlineKeyboardButton("🔎 Search",callback_data="search"),InlineKeyboardButton("♻️ Verify",callback_data="verify")],
             [InlineKeyboardButton("💎 Premium",callback_data="plans"),InlineKeyboardButton("🏠 Back",callback_data="home")],
@@ -367,6 +372,10 @@ async def start(u,c):
     if u.effective_chat.type!="private":
         await u.effective_message.reply_text("Open the bot to search and receive files.",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Open Bot",url=f"https://t.me/{c.bot.username}")]]))
         return
+    if getattr(c,"user_data",None) is not None:
+        c.user_data.pop("font_until",None)
+        c.user_data.pop("voice_until",None)
+        c.user_data.pop("voice_lang",None)
     new=(await db_query("INSERT INTO users(id,joined_at) VALUES (%s,%s) ON CONFLICT DO NOTHING RETURNING id",(u.effective_user.id,int(time.time()))))
     if new:
         await send_log(c,f"#NewUser\nBot: @{c.bot.username}\nNew registration")
@@ -735,7 +744,20 @@ async def buttons(u,c):
     elif d=="about":
         await about_page(u,c)
     elif d=="search":
+        c.user_data.pop("font_until",None)
+        c.user_data.pop("voice_until",None)
+        c.user_data.pop("voice_lang",None)
         await q.message.reply_text("Send movie name or /search Name")
+    elif d=="font":
+        await font_begin(u,c)
+    elif d=="fontcancel":
+        await font_cancel(u,c)
+    elif d=="voice":
+        await voice_begin(u,c)
+    elif d.startswith("voicelang:"):
+        await voice_choose(u,c,d.split(":",1)[1])
+    elif d=="voicecancel":
+        await voice_cancel(u,c)
     elif d.startswith("payreview:"):
         if uid!=ADMIN or str(q.message.chat_id)!=LOG_CHANNEL:
             return
@@ -867,6 +889,10 @@ async def previous_payment_help(u,c):
 
 
 async def search(u,c):
+    if getattr(c,"user_data",None) is not None:
+        c.user_data.pop("font_until",None)
+        c.user_data.pop("voice_until",None)
+        c.user_data.pop("voice_lang",None)
     if u.effective_chat.type=="private" and u.effective_user.id!=ADMIN and not (await db_query("SELECT private_enabled FROM search_preferences WHERE id=1"))[0][0]:
         await u.effective_message.reply_text("Private searching is disabled.")
         return
@@ -923,9 +949,163 @@ async def text_search(u,c):
         finally:
             c.args=old_args
         return
+    if getattr(c,"user_data",None) is not None:
+        if c.user_data.get("voice_until",0)>time.time():
+            await voice_result(u,c,value,c.user_data.get("voice_lang") or detect_language(value))
+            return
+        c.user_data.pop("voice_until",None)
+        c.user_data.pop("voice_lang",None)
+        until=c.user_data.get("font_until",0)
+        if until>time.time():
+            await font_result(u,c,value)
+            return
+        c.user_data.pop("font_until",None)
     if u.effective_user.id!=ADMIN and not (await db_query("SELECT private_enabled FROM search_preferences WHERE id=1"))[0][0]:
         return
     await listing(u.effective_message,c,name=value)
+
+
+async def font_begin(u,c):
+    if u.effective_chat.type!="private":
+        await u.effective_message.reply_text("Open the private bot and use /font.")
+        return
+    if c.user_data.get("index_wizard"):
+        await u.effective_message.reply_text("Finish the index request or use /indexcancel first.")
+        return
+    c.user_data.pop("voice_until",None)
+    c.user_data.pop("voice_lang",None)
+    c.user_data["font_until"]=time.time()+FONT_TTL
+    await u.effective_message.reply_text(
+        f"✍️ STYLISH FONT GENERATOR\n\nSend your name or text (up to {MAX_FONT_TEXT} characters).\nFor example: Jaynath VIP\nUse /fontcancel to go back.",
+        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Cancel",callback_data="fontcancel")]]))
+
+
+async def font_cancel(u,c):
+    if u.effective_chat.type!="private":
+        return
+    c.user_data.pop("font_until",None)
+    await u.effective_message.reply_text("Font mode closed. Send a title to search or /font to style text.")
+
+
+async def font_result(u,c,value):
+    from html import escape
+    try:
+        styles=generate_styles(value)
+    except ValueError as exc:
+        await u.effective_message.reply_text(str(exc))
+        return
+    c.user_data.pop("font_until",None)
+    c.user_data.pop("voice_until",None)
+    c.user_data.pop("voice_lang",None)
+    lines=["<b>✍️ STYLISH FONTS</b>","Tap a copy button to use the text in your name or bio.",""]
+    keys=[]
+    for label,styled in styles:
+        lines.append(f"<b>{label}</b>\n<code>{escape(styled)}</code>")
+        keys.append(InlineKeyboardButton("📋 "+label,copy_text=CopyTextButton(text=styled)))
+    rows=[keys[i:i+2] for i in range(0,len(keys),2)]
+    rows.append([InlineKeyboardButton("✍️ Style another text",callback_data="font")])
+    await u.effective_message.reply_text("\n\n".join(lines),parse_mode="HTML",reply_markup=InlineKeyboardMarkup(rows))
+
+
+async def font_command(u,c):
+    if u.effective_chat.type!="private":
+        await u.effective_message.reply_text("Open the private bot and use /font.")
+        return
+    if c.user_data.get("index_wizard"):
+        await u.effective_message.reply_text("Finish the index request or use /indexcancel first.")
+        return
+    value=" ".join(c.args or []).strip()
+    if value:
+        await font_result(u,c,value)
+    else:
+        await font_begin(u,c)
+
+
+async def voice_begin(u,c):
+    if u.effective_chat.type!="private":
+        await u.effective_message.reply_text("Open the private bot and use /voice.")
+        return
+    if c.user_data.get("index_wizard"):
+        await u.effective_message.reply_text("Finish the index request or use /indexcancel first.")
+        return
+    c.user_data.pop("font_until",None)
+    c.user_data.pop("voice_until",None)
+    c.user_data.pop("voice_lang",None)
+    await u.effective_message.reply_text(
+        "🔊 TEXT TO VOICE\n\nChoose your voice language.",
+        reply_markup=InlineKeyboardMarkup([
+            [InlineKeyboardButton("🇮🇳 Hindi",callback_data="voicelang:hi"),InlineKeyboardButton("🇬🇧 English",callback_data="voicelang:en")],
+            [InlineKeyboardButton("Cancel",callback_data="voicecancel")]]))
+
+
+async def voice_choose(u,c,language):
+    if u.effective_chat.type!="private" or language not in VOICE_LANGUAGES:
+        return
+    if c.user_data.get("index_wizard"):
+        await u.effective_message.reply_text("Finish the index request or use /indexcancel first.")
+        return
+    c.user_data.pop("font_until",None)
+    c.user_data["voice_until"]=time.time()+VOICE_TTL
+    c.user_data["voice_lang"]=language
+    await u.effective_message.reply_text(
+        f"🔊 {VOICE_LANGUAGES[language]} voice\n\nSend your text (up to {MAX_VOICE_TEXT} characters). Use /voicecancel to close.",
+        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Cancel",callback_data="voicecancel")]]))
+
+
+async def voice_cancel(u,c):
+    if u.effective_chat.type!="private":
+        return
+    c.user_data.pop("voice_until",None)
+    c.user_data.pop("voice_lang",None)
+    await u.effective_message.reply_text("Voice mode closed.")
+
+
+async def voice_result(u,c,value,language):
+    import io
+    try:
+        value=validate_voice(value,language)
+    except ValueError as exc:
+        await u.effective_message.reply_text(str(exc))
+        return
+    if time.monotonic()-c.user_data.get("voice_last",-1000)<8:
+        await u.effective_message.reply_text("Please wait a few seconds before creating another voice note.")
+        return
+    c.user_data["voice_last"]=time.monotonic()
+    try:
+        output=await asyncio.to_thread(synthesize_voice,value,language)
+    except (VoiceError,VoiceBusy):
+        await u.effective_message.reply_text("Voice generator is busy or unavailable. Try again shortly.")
+        return
+    c.user_data.pop("voice_until",None)
+    c.user_data.pop("voice_lang",None)
+    c.user_data.pop("font_until",None)
+    voice=io.BytesIO(output)
+    voice.name="voice.ogg"
+    await u.effective_message.reply_voice(
+        voice=voice,caption=f"🔊 {VOICE_LANGUAGES[language]} • Generated voice",
+        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔊 Create another voice",callback_data="voice")]]))
+
+
+async def voice_command(u,c):
+    if u.effective_chat.type!="private":
+        await u.effective_message.reply_text("Open the private bot and use /voice.")
+        return
+    if c.user_data.get("index_wizard"):
+        await u.effective_message.reply_text("Finish the index request or use /indexcancel first.")
+        return
+    args=list(c.args or [])
+    language=args.pop(0).lower() if args and args[0].lower() in VOICE_LANGUAGES else None
+    value=" ".join(args).strip()
+    if value:
+        c.user_data.pop("font_until",None)
+        c.user_data.pop("voice_until",None)
+        c.user_data.pop("voice_lang",None)
+        await voice_result(u,c,value,language or detect_language(value))
+    elif language:
+        await voice_choose(u,c,language)
+    else:
+        await voice_begin(u,c)
+
 
 async def myid(u,c):
     await u.effective_message.reply_text(str(u.effective_user.id))
@@ -997,6 +1177,9 @@ async def index_command(u,c):
         await m.reply_text("Wait until the current indexing process completes, or use /indexstop.")
         return
     index_wizard_clear(c)
+    c.user_data.pop("font_until",None)
+    c.user_data.pop("voice_until",None)
+    c.user_data.pop("voice_lang",None)
     if c.args:
         # Keep the old optional numeric syntax for the configured channel.
         try:
@@ -1707,6 +1890,10 @@ def run_bot():
     app.add_handler(CommandHandler("about",about_page))
     app.add_handler(CommandHandler("verify",verification_link))
     app.add_handler(CommandHandler("myid",myid))
+    app.add_handler(CommandHandler("font",font_command))
+    app.add_handler(CommandHandler("fontcancel",font_cancel))
+    app.add_handler(CommandHandler("voice",voice_command))
+    app.add_handler(CommandHandler("voicecancel",voice_cancel))
     app.add_handler(CommandHandler("search",search))
     app.add_handler(CommandHandler("movies",search))
     app.add_handler(CommandHandler(["ban","unban","maintenanceon","maintenanceoff","setwelcome","requests","admin","commands","addmovie","deletemovie","addvip","removevip","setprice","members","users","broadcast","verifyon","verifyoff","setverify","indexstatus","logtest","index","indexstop","indexpause","indexresume","indexcancel","channel","setskip","fsubadd","fsubremove","fsubon","fsuboff","fsublist","deleteon","deleteoff","setdelete","verifystages","verifystatus","verifyresetme","groupfilteron","groupfilteroff","pmsearchon","pmsearchoff","protecton","protectoff"],admin))

@@ -36,6 +36,18 @@ from requirements.txt automatically; no new environment variables are needed.
 
 ## Users
 
+- /font NAME — free stylish Unicode names and bios. Use /font or Stylish Fonts
+  on the start menu to style the next text; /fontcancel closes the one-shot mode.
+  Copy buttons copy the displayed text. English letters/digits receive alternate
+  Unicode styles; other scripts are preserved with decorative options. No API key
+  or database changes needed.
+- /voice TEXT (or /voice hi TEXT, /voice en TEXT) — offline text-to-speech voice
+  generation in Hindi/English. /voice opens language selection; /voicecancel
+  exits. The bot creates short Ogg/Opus notes using eSpeak NG and FFmpeg installed
+  by Docker. Voices are synthetic and may sound robotic; Hindi Devanagari text is
+  recommended. No external paid API or new environment variables. Text limited
+  to 300 characters; two concurrent conversions and a brief per-user cooldown.
+
 - /start — Biisal-style welcome with your existing welcome photo, greeting, Add to
   Group, Features, Premium, Free Access/Verify, Profile, About, Search, Request,
   Recently Added and Trending. /help and /about open functional submenus. The

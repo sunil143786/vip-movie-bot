@@ -62,6 +62,7 @@ def load_bot():
         telegram=types.ModuleType("telegram")
         telegram.InlineKeyboardButton=Button
         telegram.InlineKeyboardMarkup=Markup
+        telegram.CopyTextButton=Button
         telegram.Update=object
         telegram.LabeledPrice=Button
         ext=types.ModuleType("telegram.ext")
