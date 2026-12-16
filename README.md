@@ -157,7 +157,7 @@ user records, payment information or file IDs are copied or collected by the Clo
 
 ## Complete Features and commands menu
 
-The Features button (also /help or /features) now shows the complete member and admin feature catalogue, distinguishing conditional services and Premium tools. The page includes an All Commands button. /commands or /allcommands displays member commands to everyone in private chat and the complete additional admin command list to the configured owner only; group requests direct users to the private bot. Button-only settings are explained under the admin command list.
+The Features button (also /help or /features) lists each member and admin feature on a separate ✅ line, distinguishing conditional services and Premium tools. Keep this list current when adding functionality. The page includes an All Commands button. /commands or /allcommands displays member commands to everyone in private chat and the complete additional admin command list to the configured owner only; group requests direct users to the private bot. Button-only settings are explained under the admin command list.
 
 At startup the bot attempts to publish scope-specific Telegram command menus: basic group commands, full private member commands, and the 100 highest-priority commands in the configured owner's private chat (Telegram's limit). All 108 registered commands remain listed in /commands, including aliases and less-used commands. These menus do not grant privileges; the existing handler authorization checks still apply. If menu registration fails, /commands remains usable and the error is logged. No additional deployment variables are needed.
 

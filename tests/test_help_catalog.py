@@ -48,6 +48,15 @@ class TestHelpCatalogue(unittest.IsolatedAsyncioTestCase):
         self.assertIn("commands",buttons)
         self.assertNotIn("adm:refresh",buttons)
 
+    def test_features_list_separate_checkmarks_and_latest_features(self):
+        content=hc.features_text()
+        checked=[line for line in content.splitlines() if line.startswith("✅ ")]
+        self.assertGreater(len(checked),60)
+        for feature in ("Direct Page Jump","Number keypad","Automatic group search","clickable requester mention","dual-admin assignment","Clone handoff"):
+            self.assertTrue(any(feature in line for line in checked),feature)
+        self.assertLess(len(content.encode("utf-16-le"))//2,4096)
+        self.assertFalse(any(line.startswith("•") for line in content.splitlines()))
+
     async def test_ordinary_member_only_gets_member_commands(self):
         u,c,m=self.update(bot.ADMIN+1)
         await bot.commands_page(u,c)
