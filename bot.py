@@ -105,6 +105,7 @@ class UserUpdateProcessor(BaseUpdateProcessor):
 STARS_PLANS = {'week': (10,7), 'month': (30,30), 'quarter': (80,90), 'year': (300,365)}
 
 def setup():
+    sql("CREATE TABLE IF NOT EXISTS support_rate (uid BIGINT PRIMARY KEY,last_sent BIGINT NOT NULL,day BIGINT NOT NULL,daily_count INTEGER NOT NULL)")
     sql("CREATE TABLE IF NOT EXISTS stream_settings (id INTEGER PRIMARY KEY, enabled BOOLEAN NOT NULL DEFAULT TRUE)")
     sql("INSERT INTO stream_settings VALUES (1,TRUE) ON CONFLICT DO NOTHING")
     sql("CREATE TABLE IF NOT EXISTS stream_grants (digest TEXT PRIMARY KEY, uid BIGINT NOT NULL, movie_id BIGINT NOT NULL, expiry BIGINT NOT NULL, file_digest TEXT NOT NULL)")
@@ -178,6 +179,7 @@ def home(username):
         [InlineKeyboardButton("🤖 ᴀɪ ᴘʜᴏᴛᴏ",callback_data="aiphoto")],
         [InlineKeyboardButton("ℹ️ ᴀʙᴏᴜᴛ",callback_data="about"),InlineKeyboardButton("📮 ʀᴇǫᴜᴇsᴛ",callback_data="requestmovie")],
         [InlineKeyboardButton("🆕 ʀᴇᴄᴇɴᴛ",callback_data="all"),InlineKeyboardButton("🔥 ᴛʀᴇɴᴅɪɴɢ",callback_data="trending")],
+        [InlineKeyboardButton("💬 sᴜᴘᴘᴏʀᴛ",callback_data="support")],
     ])
 
 
@@ -378,6 +380,7 @@ async def show_verification_status(u,c):
 
 
 async def start(u,c):
+    reset_support(c)
     if u.effective_chat.type!="private":
         await u.effective_message.reply_text("Open the bot to search and receive files.",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Open Bot",url=f"https://t.me/{c.bot.username}")]]))
         return
@@ -696,6 +699,17 @@ async def buttons(u,c):
     await q.answer()
     uid=u.effective_user.id
     d=q.data
+    if not (d in ("support","supportcancel") or d.startswith("supportreply:")):
+        reset_support(c)
+    if d=="support":
+        await support_begin(u,c)
+        return
+    if d=="supportcancel":
+        await support_cancel(u,c)
+        return
+    if d.startswith("supportreply:"):
+        await support_reply_begin(u,c,d.split(":",1)[1])
+        return
     if d.startswith("adm:"):
         if uid!=ADMIN or q.message.chat.type!="private":
             return
@@ -1000,6 +1014,7 @@ async def group_search(u,c):
 
 
 async def plans_command(u,c):
+    reset_support(c)
     if u.effective_chat.type!="private":
         await u.effective_message.reply_text("Open the private bot to view Premium.")
         return
@@ -1020,6 +1035,7 @@ async def previous_payment_help(u,c):
 
 
 async def search(u,c):
+    reset_support(c)
     if getattr(c,"user_data",None) is not None:
         c.user_data.pop("font_until",None)
         c.user_data.pop("voice_until",None)
@@ -1032,6 +1048,7 @@ async def search(u,c):
     await listing(u.effective_message,c,name=" ".join(c.args) if c.args else "")
 
 async def submit_utr(u,c):
+    reset_support(c)
     m=u.effective_message
     if m.chat.type!="private":
         return
@@ -1070,8 +1087,138 @@ async def submit_utr(u,c):
     sql("DELETE FROM selected_payment_plan WHERE uid=%s",(uid,))
     await m.reply_text("UTR submitted. Awaiting admin verification.")
 
+SUPPORT_TTL=600
+SUPPORT_COOLDOWN=30
+SUPPORT_DAILY_LIMIT=20
+SUPPORT_MAX_TEXT=1500
+
+
+def reset_support(c):
+    data=getattr(c,"user_data",None)
+    if data is not None:
+        data.pop("support_mode",None)
+
+
+async def support_reset_on_command(u,c):
+    reset_support(c)
+
+
+def support_mode(c,target=None):
+    for key in ("font_until","voice_until","voice_lang","ai_photo"):
+        c.user_data.pop(key,None)
+    c.user_data["support_mode"]={"target":target,"until":time.time()+SUPPORT_TTL}
+
+
+def support_private(u):
+    return bool(u.effective_user and u.effective_chat and u.effective_chat.type=="private"
+                and u.effective_chat.id==u.effective_user.id)
+
+
+async def support_begin(u,c):
+    if not support_private(u):
+        return
+    if c.user_data.get("index_wizard"):
+        await u.effective_message.reply_text("Finish the index request or use /indexcancel first.")
+        return
+    support_mode(c)
+    await u.effective_message.reply_text(
+        "💬 SUPPORT\n\nType your question below. It will be sent privately to the bot administrator. "
+        "The admin can reply here through this bot.\n\nDo not send passwords, OTPs or card details.",
+        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("✖ Cancel",callback_data="supportcancel")]]))
+
+
+async def support_cancel(u,c):
+    if not support_private(u):
+        return
+    reset_support(c)
+    await u.effective_message.reply_text("Support closed. Send a movie title to search or use /support again.")
+
+
+async def support_reply_begin(u,c,value):
+    if not support_private(u) or u.effective_user.id!=ADMIN:
+        return
+    if not value.isascii() or not value.isdecimal() or len(value)>18 or not int(value):
+        return
+    if c.user_data.get("index_wizard"):
+        await u.effective_message.reply_text("Finish the index request or use /indexcancel first.")
+        return
+    target=int(value)
+    try:
+        available=await db_query("SELECT uid FROM support_rate WHERE uid=%s",(target,))
+    except Exception:
+        await u.effective_message.reply_text("Support is temporarily unavailable. Try again shortly.")
+        return
+    if not available:
+        await u.effective_message.reply_text("This support request is unavailable.")
+        return
+    support_mode(c,target)
+    await u.effective_message.reply_text(
+        f"Replying privately to member {target}. Type your reply below.",
+        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("✖ Cancel",callback_data="supportcancel")]]))
+
+
+async def support_text(u,c,value):
+    data=getattr(c,"user_data",None)
+    mode=data.get("support_mode") if data is not None else None
+    if not mode or not support_private(u):
+        return False
+    m=u.effective_message
+    if mode["until"]<=time.time():
+        reset_support(c)
+        await m.reply_text("Support session expired. Use /support or tap Reply again. Your message was not sent.")
+        return True
+    if not value or len(value)>SUPPORT_MAX_TEXT:
+        await m.reply_text(f"Please send a text message of up to {SUPPORT_MAX_TEXT} characters.")
+        return True
+    uid=u.effective_user.id
+    target=mode["target"]
+    if target is not None:
+        if uid!=ADMIN:
+            reset_support(c)
+            return True
+        try:
+            await c.bot.send_message(target,"💬 SUPPORT • ADMIN REPLY\n\n"+value,
+                protect_content=True,reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("💬 Reply",callback_data="support")]]))
+        except Exception:
+            await m.reply_text("Reply could not be delivered. The member may have blocked the bot. Try again later.")
+            return True
+        reset_support(c)
+        await m.reply_text("✅ Reply sent to the member.")
+        return True
+    now=int(time.time())
+    # Do not store support message text in the database or send it to a log
+    # channel. Reserve a durable per-user anti-spam allowance before relaying.
+    try:
+        reserved=await db_query(
+            "INSERT INTO support_rate(uid,last_sent,day,daily_count) VALUES (%s,%s,%s,1) "
+            "ON CONFLICT(uid) DO UPDATE SET last_sent=EXCLUDED.last_sent,day=EXCLUDED.day,"
+            "daily_count=CASE WHEN support_rate.day=EXCLUDED.day THEN support_rate.daily_count+1 ELSE 1 END "
+            "WHERE support_rate.last_sent<=%s AND (support_rate.day<>EXCLUDED.day OR support_rate.daily_count<%s) RETURNING uid",
+            (uid,now,now//86400,now-SUPPORT_COOLDOWN,SUPPORT_DAILY_LIMIT))
+    except Exception:
+        logging.warning("Support rate check failed")
+        await m.reply_text("Support is temporarily unavailable. Your message was not sent; try again shortly.")
+        return True
+    if not reserved:
+        await m.reply_text("Please wait 30 seconds before another support message. Daily limit: 20 messages.")
+        return True
+    try:
+        await c.bot.send_message(ADMIN,f"📩 SUPPORT MESSAGE\nMember ID: {uid}\n\n{value}",
+            protect_content=True,reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("💬 Reply",callback_data=f"supportreply:{uid}")]]))
+    except Exception:
+        logging.warning("Support message delivery unavailable")
+        await m.reply_text("Could not reach support right now. Please try again in 30 seconds.")
+        return True
+    reset_support(c)
+    await m.reply_text("✅ Message sent to support. The administrator can reply here.",
+        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("💬 Send another",callback_data="support")],[InlineKeyboardButton("🏠 Home",callback_data="home")]]))
+    return True
+
+
 async def text_search(u,c):
     value=u.effective_message.text.strip()
+    if await support_text(u,c,value):
+        return
     if len(value)==12 and value.isascii() and value.isdigit() and (await db_query("SELECT plan FROM selected_payment_plan WHERE uid=%s",(u.effective_user.id,))):
         old_args=c.args
         try:
@@ -1113,6 +1260,7 @@ async def premium_tool_access(u,c,tool):
 
 
 async def font_begin(u,c):
+    reset_support(c)
     if not await premium_tool_access(u,c,"Stylish Fonts"):
         return
     if c.user_data.get("index_wizard"):
@@ -1171,6 +1319,7 @@ async def font_command(u,c):
 
 
 async def voice_begin(u,c):
+    reset_support(c)
     if not await premium_tool_access(u,c,"Voice Generator"):
         return
     if c.user_data.get("index_wizard"):
@@ -1322,6 +1471,7 @@ async def index_confirm(m,c,chat,first,last):
 
 
 async def index_command(u,c):
+    reset_support(c)
     m=u.effective_message
     if u.effective_user.id!=ADMIN or m.chat.type!="private":
         return
@@ -1889,6 +2039,7 @@ async def reserve_photo_edit(uid):
 
 
 async def ai_photo_begin(u,c):
+    reset_support(c)
     if not await ai_photo_access(u,c):
         return
     c.user_data.pop("font_until",None)
@@ -2204,6 +2355,7 @@ def run_bot():
     use_stream=media_stream.configured()
     builder=Application.builder().token(os.environ["BOT_TOKEN"]).concurrent_updates(UserUpdateProcessor()).post_init(startup).post_stop(shutdown_delete)
     app=(builder.updater(None) if use_stream else builder).build()
+    app.add_handler(MessageHandler(filters.ChatType.PRIVATE & filters.COMMAND,support_reset_on_command),group=-4)
     app.add_handler(MessageHandler(filters.ChatType.PRIVATE & filters.User(ADMIN) & ~filters.COMMAND & ~filters.SUCCESSFUL_PAYMENT,index_wizard_input),group=-3)
     app.add_handler(PreCheckoutQueryHandler(stars_checkout),group=-2)
     app.add_handler(MessageHandler(filters.SUCCESSFUL_PAYMENT,stars_paid),group=-2)
@@ -2211,6 +2363,8 @@ def run_bot():
     app.add_handler(MessageHandler(filters.ChatType.PRIVATE | filters.ChatType.GROUPS,access_guard),group=-1)
     app.add_handler(CallbackQueryHandler(access_guard),group=-1)
     app.add_handler(CommandHandler("request",request_movie))
+    app.add_handler(CommandHandler("support",support_begin))
+    app.add_handler(CommandHandler("supportcancel",support_cancel))
     app.add_handler(CommandHandler("utr",submit_utr))
     app.add_handler(CommandHandler("plans",plans_command))
     app.add_error_handler(capture_error)

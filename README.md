@@ -89,6 +89,14 @@ Force Subscribe variables below simplify setup.
   bot's own VJ branding and configured welcome text are retained. Free Access is
   not a separate start-menu button: file delivery still offers free verification
   or Premium when required, and /verify remains available.
+- /support — Support button on the start menu for free and Premium members.
+  Type one private text message; the bot relays it directly to ADMIN_ID (not
+  the log channel). The admin taps Reply and types a response; the member can
+  reply again in the bot. No new variables or public support username are
+  required. Messages are protected against forwarding, not stored by the bot
+  in its database, and limited to 1,500 characters. One message per 30 seconds,
+  up to 20 daily; use /supportcancel or /start to leave support mode. The admin
+  must have started the bot; normal ban and maintenance rules apply.
 - /search TITLE — search by filename or caption; ordinary text also searches.
 - Results have a full-width Choose Language row, Quality/Year, Season/Episode,
   and Send All, with page navigation. Private search results omit New Search and
