@@ -81,6 +81,7 @@ class VIPTests(unittest.IsolatedAsyncioTestCase):
 
     def test_direct_code_must_be_exact_free_vip_code(self):
         self.assertTrue(vf.is_redeem_code(" VJ-0011223344556677 "))
+        self.assertTrue(vf.is_redeem_code(" JK-0011223344556677 "))
         self.assertFalse(vf.is_redeem_code("Movie VJ-0011223344556677"))
         self.assertFalse(vf.is_redeem_code("VC-0011223344556677"))
         self.assertFalse(vf.is_redeem_code("VJ-123"))

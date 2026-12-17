@@ -1,4 +1,4 @@
-# VJ Smart Filter Bot
+# JK Smart Filter Bot
 
 A PostgreSQL-compatible Telegram media catalogue with Biisal-inspired search and single-step verification
 features. This is a compatibility implementation, not an unmodified clone of
@@ -186,7 +186,7 @@ are retained. File delivery has Save and Details alongside the existing buttons.
 - **Redeem code:** admin Dashboard has buttons to issue a one-use 7- or 30-day code,
   valid for 24 hours. `/makecode DAYS [USES] [HOURS]` supports 1–365 days, 1–100 users,
   1–720 hours. For example /makecode 2 defaults to one user and 24 hours to redeem. Only the configured ADMIN_ID may create codes; a private non-owner request receives an explicit permission message rather than being silently ignored. Only a hash is stored; one redemption per user, remaining uses and
-  expiry are checked atomically. Codes add time to existing valid Premium. Send the full VJ-… code alone in the normal private bot chat (no command or button needed). Existing /redeem and Redeem Code button still work; active support or other input modes take priority.
+  expiry are checked atomically. Codes add time to existing valid Premium. Send the full JK-… code alone in the normal private bot chat (no command or button needed). Existing /redeem and Redeem Code button still work; active support or other input modes take priority.
 - **Gift VIP:** enter the recipient's numeric Telegram ID (must already have started
   this bot), choose a duration, review the Stars invoice and pay once. The recipient,
   not the payer, receives the membership. Gifts use Stars only; no recurring
@@ -328,7 +328,7 @@ The compact /start menu has one **⚡ Advanced Features** button for Smart Searc
 - /start — Biisal-style welcome with your existing welcome photo, greeting, Add to
   Group, Features, Premium, Stylish Fonts, Voice, AI Photo, About, Request,
   Recently Added and Trending. /help and /about open functional submenus. The
-  bot's own VJ branding and configured welcome text are retained. Free Access is
+  bot's own JK branding and configured welcome text are retained. Free Access is
   not a separate start-menu button: file delivery still offers free verification
   or Premium when required, and /verify remains available.
 - /support — Support button on the start menu and file delivery for free and Premium members.
@@ -439,10 +439,13 @@ The compact /start menu has one **⚡ Advanced Features** button for Smart Searc
   instead of silently hiding the buttons. No new variables are required. Protected
   file mode disables browser links: locked callbacks explain the setting without
   issuing any URL. Admins can enable browser access for authorized content by
-  turning protection OFF and requesting a new file. Home is removed from delivery keyboards. Links are private, bearer-style URLs valid for at most three hours
-  (or the file auto-delete duration, whichever is shorter); do not share them.
-  Every new request checks current verification, membership, bans, force-subscribe,
-  protection and grant expiry. Existing in-flight transfers can finish.
+  turning protection OFF and requesting a new file. Home is removed from delivery keyboards. New links are permanent, revocable bearer URLs by default.
+  Anyone holding a shared link can stream/download without recipient VIP, verification or force-subscribe checks.
+  The original issuance still requires normal bot access; file protection, replacement/deletion, issuer ban,
+  maintenance and disabled streaming block access. Admin → Permanent Sharing can turn public sharing OFF
+  and revoke existing permanent links; new links then expire within three hours or the chat auto-delete duration.
+  Existing previously issued temporary links keep their original expiry and authorization checks.
+  Existing in-flight transfers can finish. Share only media you are authorized to distribute.
   Playback depends on browser codec/container support, so MKV and HEVC may need
   Download and a compatible player. No transcoding or copying to public storage.
   Only media with known file sizes and supported video types is eligible. The
@@ -483,7 +486,7 @@ external channel IDs, or promotional branding have been copied.
 
 ### Command examples in the bot
 
-Open /commands (or /allcommands) for scoped member/admin command examples. Invalid argument prompts display the expected syntax and a concrete example. For redeem code generation, use /makecode 30 (30 days, one member, 24-hour claim window), /makecode 30 1 (same), or /makecode 30 5 24 (up to five members). Only the configured admin can generate codes. Members send their actual issued VJ code directly, without a command. Example IDs/codes are illustrative, never actual user credentials. Date examples for scheduling and Coming Soon are calculated in IST. The input prompts for redeem, discounts, gift VIP, support, search/details, post, index, voice, custom captions and welcome messages include examples too. No new environment variables or schema changes.
+Open /commands (or /allcommands) for scoped member/admin command examples. Invalid argument prompts display the expected syntax and a concrete example. For redeem code generation, use /makecode 30 (30 days, one member, 24-hour claim window), /makecode 30 1 (same), or /makecode 30 5 24 (up to five members). Only the configured admin can generate codes. Members send their actual issued JK code directly, without a command. Example IDs/codes are illustrative, never actual user credentials. Date examples for scheduling and Coming Soon are calculated in IST. The input prompts for redeem, discounts, gift VIP, support, search/details, post, index, voice, custom captions and welcome messages include examples too. No new environment variables or schema changes.
 
 
 ### Bulk plan price settings (admin, private chat)
@@ -566,3 +569,7 @@ Existing BharatPe receipts remain reviewable via the UTR flow. To verify a saved
 The Payment Help page links to existing support and receipt review. It never
 requests OTPs, UPI PINs or card details. No new provider credentials are needed.
 If enabled, the QR option shows saved rupee prices, snapshots the chosen price and duration in PostgreSQL, and sends the actual UTR to the configured private review channel. No VIP is granted until an authorized admin approves after verifying actual receipt. Approval is atomic and a UTR cannot be reused. Existing payments are preserved.
+
+## JK branding and entry menu
+
+The compact entry menu includes direct Support and moves Stylish Fonts, Voice, AI Photo, Request and Trending to Advanced Features. New VIP redemption codes start with JK-; existing VJ- codes remain accepted and unchanged in the database.

@@ -58,7 +58,7 @@ class RangeTests(unittest.IsolatedAsyncioTestCase):
 
 
 class DeliveryTests(unittest.IsolatedAsyncioTestCase):
-    async def test_private_expiring_grant(self):
+    async def test_permalink_or_private_grant_uses_database_mode(self):
         with patch.dict(os.environ,ENV),patch.object(bot,"db_query",AsyncMock(return_value=[("created",)])) as query:
             keys=await bot.browser_buttons(NS(bot_data={"stream_server":True}),202,42,"test.mp4",FILE,"video",100,False,True,10)
             self.assertEqual(len(keys[0]),2)
@@ -68,9 +68,26 @@ class DeliveryTests(unittest.IsolatedAsyncioTestCase):
             args=query.await_args.args[1]
             self.assertEqual(args[:3],(stream.digest(token),202,42))
             self.assertEqual(args[3],int(time.time())+600)
+            self.assertIn("CASE WHEN ss.share_links THEN NULL ELSE %s END",query.await_args.args[0])
+            self.assertIn("ss.share_epoch",query.await_args.args[0])
             self.assertEqual(args[4],stream.digest(FILE))
             self.assertNotIn(ENV["BOT_TOKEN"],str(urls))
             self.assertNotIn(token,str(args))
+
+    async def test_admin_share_toggle_is_private_and_revokes_permalinks(self):
+        for uid,chat in ((202,"private"),(bot.ADMIN,"group"),(bot.ADMIN,"private")):
+            m=NS(chat=NS(type=chat),reply_text=AsyncMock())
+            u=NS(effective_user=NS(id=uid),effective_message=m,effective_chat=m.chat,
+                 callback_query=NS(data="adm:sharelinks",message=m,answer=AsyncMock()))
+            c=NS(user_data={})
+            with patch.object(bot,"db_query",AsyncMock(return_value=[(False,)])) as query:
+                await bot.buttons(u,c)
+            if uid!=bot.ADMIN or chat!="private":
+                query.assert_not_awaited()
+            else:
+                self.assertIn("share_epoch=share_epoch+1",query.await_args.args[0])
+                self.assertIn("DELETE FROM stream_grants WHERE expiry IS NULL",query.await_args.args[0])
+                self.assertIn("revoked",m.reply_text.await_args.args[0])
 
     async def test_protection_and_unconfigured_server(self):
         with patch.dict(os.environ,ENV),patch.object(bot,"db_query",AsyncMock()) as query:
@@ -91,7 +108,7 @@ class DeliveryTests(unittest.IsolatedAsyncioTestCase):
 
 class AccessTests(unittest.IsolatedAsyncioTestCase):
     def row(self,**settings):
-        values=dict(name="Authorized <video>.mp4",fid=FILE,kind="video",size=20,uid=202,file_hash=stream.digest(FILE),protected=False,maintenance=False,banned=False,verify=True,premium=True,verified=False,fsub=False)
+        values=dict(name="Authorized <video>.mp4",fid=FILE,kind="video",size=20,uid=202,file_hash=stream.digest(FILE),protected=False,maintenance=False,banned=False,verify=True,premium=True,verified=False,fsub=False,shared=False)
         values.update(settings)
         return tuple(values.values())
 
@@ -114,6 +131,23 @@ class AccessTests(unittest.IsolatedAsyncioTestCase):
             await svc.authorize(TOKEN)
         sql.side_effect=[[self.row(premium=False,verified=True,fsub=True)],[(1,True)]]
         self.assertEqual((await svc.authorize(TOKEN))[1],FILE)
+
+    async def test_permanent_bearer_grant_no_recipient_verification_or_expiry(self):
+        db=AsyncMock(return_value=[self.row(shared=True,premium=False,verified=False,fsub=True)])
+        api=NS(get_chat_member=AsyncMock())
+        svc=stream.StreamService(api,db,101)
+        self.assertEqual((await svc.authorize(TOKEN))[1],FILE)
+        api.get_chat_member.assert_not_awaited()
+        self.assertIn("g.expiry IS NULL AND ss.share_links AND g.share_epoch=ss.share_epoch",db.await_args.args[0])
+
+    async def test_shared_link_still_revocable(self):
+        for change in (dict(protected=True),dict(maintenance=True),dict(banned=True),dict(file_hash="replaced")):
+            svc=stream.StreamService(NS(),AsyncMock(return_value=[self.row(shared=True,**change)]),101)
+            with self.assertRaises(web.HTTPForbidden):
+                await svc.authorize(TOKEN)
+        svc=stream.StreamService(NS(),AsyncMock(return_value=[]),101)
+        with self.assertRaises(web.HTTPNotFound):
+            await svc.authorize(TOKEN)
 
     async def test_real_http_endpoints(self):
         data=b"0123456789abcdefghij"

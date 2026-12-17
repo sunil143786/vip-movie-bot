@@ -143,8 +143,12 @@ def setup():
     media_spoilers.setup(sql)
     sql("CREATE TABLE IF NOT EXISTS support_rate (uid BIGINT PRIMARY KEY,last_sent BIGINT NOT NULL,day BIGINT NOT NULL,daily_count INTEGER NOT NULL)")
     sql("CREATE TABLE IF NOT EXISTS stream_settings (id INTEGER PRIMARY KEY, enabled BOOLEAN NOT NULL DEFAULT TRUE)")
-    sql("INSERT INTO stream_settings VALUES (1,TRUE) ON CONFLICT(id) DO NOTHING")
+    sql("INSERT INTO stream_settings(id,enabled) VALUES (1,TRUE) ON CONFLICT(id) DO NOTHING")
+    sql("ALTER TABLE stream_settings ADD COLUMN IF NOT EXISTS share_links BOOLEAN NOT NULL DEFAULT TRUE")
+    sql("ALTER TABLE stream_settings ADD COLUMN IF NOT EXISTS share_epoch BIGINT NOT NULL DEFAULT 0")
     sql("CREATE TABLE IF NOT EXISTS stream_grants (digest TEXT PRIMARY KEY, uid BIGINT NOT NULL, movie_id BIGINT NOT NULL, expiry BIGINT NOT NULL, file_digest TEXT NOT NULL)")
+    sql("ALTER TABLE stream_grants ALTER COLUMN expiry DROP NOT NULL")
+    sql("ALTER TABLE stream_grants ADD COLUMN IF NOT EXISTS share_epoch BIGINT")
     sql("CREATE INDEX IF NOT EXISTS stream_grants_expiry ON stream_grants(expiry)")
     sql("CREATE TABLE IF NOT EXISTS ai_photo_usage (day DATE PRIMARY KEY, total INTEGER NOT NULL, user_counts JSONB NOT NULL)")
     sql("CREATE TABLE IF NOT EXISTS stars_orders (payload TEXT PRIMARY KEY, uid BIGINT NOT NULL, price INTEGER NOT NULL, days INTEGER NOT NULL, charge TEXT UNIQUE)")
@@ -152,7 +156,7 @@ def setup():
     sql("ALTER TABLE selected_payment_plan ADD COLUMN IF NOT EXISTS quoted_price INTEGER")
     sql("ALTER TABLE selected_payment_plan ADD COLUMN IF NOT EXISTS quoted_days INTEGER")
     sql("CREATE TABLE IF NOT EXISTS bot_preferences (id INTEGER PRIMARY KEY, maintenance BOOLEAN NOT NULL DEFAULT FALSE, welcome TEXT NOT NULL)")
-    sql("INSERT INTO bot_preferences VALUES (1,FALSE,%s) ON CONFLICT DO NOTHING",("✦ VJ • SMART FILTER\n\nSend a movie name to search the catalogue.",))
+    sql("INSERT INTO bot_preferences VALUES (1,FALSE,%s) ON CONFLICT DO NOTHING",("✦ JK • SMART FILTER\n\nSend a movie name to search the catalogue.",))
     sql("CREATE TABLE IF NOT EXISTS banned_users (uid BIGINT PRIMARY KEY)")
     sql("CREATE TABLE IF NOT EXISTS movie_requests (id BIGSERIAL PRIMARY KEY, uid BIGINT NOT NULL, title TEXT NOT NULL, created BIGINT NOT NULL)")
     sql("CREATE TABLE IF NOT EXISTS movie_popularity (movie_id BIGINT, uid BIGINT, day BIGINT, PRIMARY KEY(movie_id,uid,day))")
@@ -238,23 +242,25 @@ def home(username,lang="en"):
     """Main Telegram keyboard; colours depend on the user's Telegram client."""
     t=lambda en,hi:vip_features.tr(lang,en,hi)
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton(t("👥 ADD ME TO YOUR GROUP","👥 ग्रुप में जोड़ें"),url=f"https://t.me/{username}?startgroup=start",style="success")],
-        [InlineKeyboardButton(t("⚙️ FEATURES","⚙️ सुविधाएँ"),callback_data="features",style="primary"),
-         InlineKeyboardButton(t("💎 BUY PREMIUM","💎 प्रीमियम लें"),callback_data="plans",style="success")],
-        [InlineKeyboardButton(t("✍️ STYLISH FONTS","✍️ फ़ॉन्ट"),callback_data="font",style="primary"),
-         InlineKeyboardButton(t("🎙️ VOICE","🎙️ आवाज़"),callback_data="voice",style="primary")],
-        [InlineKeyboardButton(t("🤖 AI PHOTO","🤖 AI फोटो"),callback_data="aiphoto",style="primary")],
-        [InlineKeyboardButton(t("ℹ️ ABOUT","ℹ️ जानकारी"),callback_data="about"),
-         InlineKeyboardButton(t("📮 REQUEST","📮 अनुरोध"),callback_data="requestmovie",style="success")],
-        [InlineKeyboardButton(t("🆕 RECENT","🆕 नई फ़ाइलें"),callback_data="all"),
-         InlineKeyboardButton(t("🔥 TRENDING","🔥 लोकप्रिय"),callback_data="trending",style="primary")],
-        [InlineKeyboardButton(t("⚡ ADVANCED FEATURES","⚡ एडवांस सुविधाएँ"),callback_data="advanced",style="primary")],
+        [InlineKeyboardButton(t("👥 ᴀᴅᴅ ᴛᴏ ɢʀᴏᴜᴘ","👥 ग्रुप में जोड़ें"),url=f"https://t.me/{username}?startgroup=start",style="success")],
+        [InlineKeyboardButton(t("⚙️ ꜰᴇᴀᴛᴜʀᴇs","⚙️ सुविधाएँ"),callback_data="features",style="primary"),
+         InlineKeyboardButton(t("💎 ɢᴇᴛ ᴠɪᴘ","💎 प्रीमियम लें"),callback_data="plans",style="success")],
+        [InlineKeyboardButton(t("🆕 ʀᴇᴄᴇɴᴛ ꜰɪʟᴇs","🆕 नई फ़ाइलें"),callback_data="all",style="primary"),
+         InlineKeyboardButton(t("ℹ️ ᴀʙᴏᴜᴛ ʙᴏᴛ","ℹ️ जानकारी"),callback_data="about")],
+        [InlineKeyboardButton(t("⚡ ᴀᴅᴠᴀɴᴄᴇᴅ ꜰᴇᴀᴛᴜʀᴇs","⚡ एडवांस सुविधाएँ"),callback_data="advanced",style="primary")],
+        [InlineKeyboardButton(t("💬 sᴜᴘᴘᴏʀᴛ","💬 सहायता"),callback_data="support",style="success")],
     ])
+
 
 def advanced_menu(lang="en"):
     """Keep all secondary member actions in a single accessible submenu."""
     t=lambda en,hi:vip_features.tr(lang,en,hi)
     return InlineKeyboardMarkup([
+        [InlineKeyboardButton(t("✍️ STYLISH FONTS","✍️ फ़ॉन्ट"),callback_data="font",style="primary"),
+         InlineKeyboardButton(t("🎙️ VOICE","🎙️ आवाज़"),callback_data="voice",style="primary")],
+        [InlineKeyboardButton(t("🤖 AI PHOTO","🤖 AI फोटो"),callback_data="aiphoto",style="primary")],
+        [InlineKeyboardButton(t("📮 REQUEST","📮 अनुरोध"),callback_data="requestmovie",style="success"),
+         InlineKeyboardButton(t("🔥 TRENDING","🔥 लोकप्रिय"),callback_data="trending",style="primary")],
         *vip_features.menu_labels(lang),
         *extras.menu(lang),
         *operations.menu(lang),
@@ -307,7 +313,7 @@ async def about_page(u,c):
     if u.effective_chat.type!="private":
         return
     await u.effective_message.reply_text(
-        f"ℹ️ VJ • ABOUT\n\nBot: @{c.bot.username}\n"
+        f"ℹ️ JK • ABOUT\n\nBot: @{c.bot.username}\n"
         "Auto-filter and authorized media catalogue.\n"
         "Secure verification, membership and channel indexing.",
         reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("⚙️ Features",callback_data="features"),InlineKeyboardButton("🏠 Back",callback_data="home")]]))
@@ -553,7 +559,9 @@ async def start(u,c):
     cleanup_enabled,cleanup_minutes=(await db_query("SELECT enabled,minutes FROM delete_settings WHERE id=1"))[0]
     if cleanup_enabled:
         caption+="\n\n"+vip_features.tr(lang,f"🕒 Chat messages auto-delete after {cleanup_minutes} minutes.",f"🕒 चैट संदेश {cleanup_minutes} मिनट बाद हट जाएंगे।")
-    if welcome.strip() and welcome.strip()!="✦ VJ • SMART FILTER\n\nSend a movie name to search the catalogue.":
+    import re
+    welcome=re.sub(r"\bVJ\b","JK",welcome,flags=re.IGNORECASE)
+    if welcome.strip() and welcome.strip()!="✦ JK • SMART FILTER\n\nSend a movie name to search the catalogue.":
         caption+="\n\n"+escape(welcome[:220])
     photo=os.getenv("WELCOME_PHOTO_ID","").strip()
     if photo:
@@ -1030,9 +1038,16 @@ async def buttons(u,c):
                 await clone_setup_page(q.message,optional=action=="cloneopts")
             return
         if action=="stream":
-            rows=await db_query("UPDATE stream_settings SET enabled=NOT enabled WHERE id=1 RETURNING enabled")
+            rows=await db_query("UPDATE stream_settings SET enabled=NOT enabled,share_epoch=share_epoch+1 WHERE id=1 RETURNING enabled")
             if rows and not rows[0][0]:
                 await db_query("DELETE FROM stream_grants")
+        if action=="sharelinks":
+            rows=await db_query("WITH changed AS (UPDATE stream_settings SET share_links=NOT share_links,share_epoch=share_epoch+1 WHERE id=1 RETURNING share_links), "
+                                "revoked AS (DELETE FROM stream_grants WHERE expiry IS NULL AND EXISTS(SELECT 1 FROM changed WHERE NOT share_links)) "
+                                "SELECT share_links FROM changed")
+            if rows:
+                await q.message.reply_text("Permanent public sharing: "+("ON — new links can be opened by anyone." if rows[0][0] else "OFF — existing permanent links revoked; new links expire."),reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Back to Admin",callback_data="adm:refresh")]]))
+            return
         if action=="mediastatus":
             enabled,protected=(await db_query("SELECT ss.enabled,sp.protect FROM stream_settings ss JOIN search_preferences sp ON sp.id=1 WHERE ss.id=1"))[0]
             missing=media_stream.configuration_issue()
@@ -1214,8 +1229,9 @@ async def browser_buttons(c,uid,movie_id,name,fid,kind,size,protected,delete_ena
     expiry=int(time.time())+min(media_stream.LINK_TTL,minutes*60 if delete_enabled else media_stream.LINK_TTL)
     try:
         rows=await db_query(
-            "INSERT INTO stream_grants(digest,uid,movie_id,expiry,file_digest) "
-            "SELECT %s,%s,%s,%s,%s WHERE EXISTS(SELECT 1 FROM stream_settings WHERE id=1 AND enabled) "
+             "INSERT INTO stream_grants(digest,uid,movie_id,expiry,file_digest,share_epoch) "
+            "SELECT %s,%s,%s,CASE WHEN ss.share_links THEN NULL ELSE %s END,%s,ss.share_epoch "
+            "FROM stream_settings ss WHERE ss.id=1 AND ss.enabled "
             "AND EXISTS(SELECT 1 FROM search_preferences WHERE id=1 AND NOT protect) RETURNING digest",
             (media_stream.digest(token),uid,movie_id,expiry,media_stream.digest(fid)))
     except Exception:
@@ -1349,7 +1365,7 @@ async def browser_request(u,c,movie_id,action):
             await m.reply_text(unavailable_media_message(uid,"Browser streaming/download"))
         return
     button=keys[0][0 if action=="watch" else 1]
-    await m.reply_text("Open your private, expiring browser link. Do not share it.",reply_markup=InlineKeyboardMarkup([[button]]))
+    await m.reply_text("Open or copy your browser link. If permanent sharing is ON, anyone with the link can use it until the admin revokes access.",reply_markup=InlineKeyboardMarkup([[button]]))
 
 
 async def quality_request(u,c,movie_id):
@@ -1504,13 +1520,13 @@ async def deliver_file(u,c,movie_id,batch_key=None):
         send={"video":u.effective_message.reply_video,"document":u.effective_message.reply_document,"photo":u.effective_message.reply_photo}.get(kind)
         if send:
             enabled,minutes=(await db_query("SELECT enabled,minutes FROM delete_settings WHERE id=1"))[0]
-            caption="📂 VJ • FILE DELIVERY\n\n"+extras.utf16_limit(n or "Untitled",650)+"\n\n"+("💎 Premium Access" if is_premium else "📁 Catalogue File")
+            caption="📂 JK • FILE DELIVERY\n\n"+extras.utf16_limit(n or "Untitled",650)+"\n\n"+("💎 Premium Access" if is_premium else "📁 Catalogue File")
             if enabled:
                 caption+=f"\n⚠️ This message will be deleted after {minutes} minutes."
             protected=(await db_query("SELECT protect FROM search_preferences WHERE id=1"))[0][0]
             keys=await file_action_keys(c,uid,movie_id,n,fid,kind,file_size,protected,enabled,minutes,is_premium)
             if media_stream.video_candidate(n,kind):
-                caption+=("\n🔒 Browser access disabled by file protection." if protected else "\n🔗 Private browser links expire; do not share them.")
+                caption+=("\n🔒 Browser access disabled by file protection." if protected else "\n🔗 Copy browser links before chat auto-delete. Permanent sharing is controlled by the admin.")
             caption=extras.add_caption(caption,c)
             sent=await send(fid,caption=caption,protect_content=protected,reply_markup=InlineKeyboardMarkup(keys),**media_spoilers.send_kwargs(c,kind))
             if not batch_key:
@@ -2688,10 +2704,10 @@ async def admin_panel(m,edit=False):
         "(SELECT private_enabled FROM search_preferences WHERE id=1),"
         "(SELECT protect FROM search_preferences WHERE id=1),"
         "(SELECT result_links FROM search_preferences WHERE id=1),"
-        "(SELECT enabled FROM stream_settings WHERE id=1) FROM users",
+        "(SELECT enabled FROM stream_settings WHERE id=1),(SELECT share_links FROM stream_settings WHERE id=1) FROM users",
         (now-86400,now)))[0]
     users=stats[:2]
-    members,files,fsub,verify,delete,private_enabled,protect,result_links,stream_enabled=stats[2:]
+    members,files,fsub,verify,delete,private_enabled,protect,result_links,stream_enabled,share_links=stats[2:]
     keys=[]
     for label,action,enabled in (("Force Subscribe","fsub",fsub),("Verification","verify",verify),("Auto Delete","delete",delete)):
         keys.append([InlineKeyboardButton(label+": "+("ON" if enabled else "OFF"),callback_data="adm:"+action)])
@@ -2704,6 +2720,7 @@ async def admin_panel(m,edit=False):
     if getattr(getattr(m,"chat",None),"id",ADMIN)==ADMIN:
         clone_row.insert(0,InlineKeyboardButton("🤖 Clone Bot",callback_data="adm:clone"))
     keys.append(clone_row)
+    keys.append([InlineKeyboardButton("🔗 Permanent Sharing: "+("ON" if share_links else "OFF"),callback_data="adm:sharelinks",style="success" if share_links else "primary")])
     keys.append([InlineKeyboardButton("🧾 Legacy QR Check",callback_data="adm:paymentqr")])
     keys.append([InlineKeyboardButton("🛡 Extra Features",callback_data="adm:extras"),InlineKeyboardButton("📋 All Commands",callback_data="commands")])
     keys.append([InlineKeyboardButton("🛠 Bot Management",callback_data="adm:ops_menu"),InlineKeyboardButton("📅 Coming Soon",callback_data="adm:comingmanage")])
@@ -2849,7 +2866,7 @@ async def admin(u,c):
             if m.chat.type!="private":
                 return
             if cmd!="/streamstatus":
-                await db_query("UPDATE stream_settings SET enabled=%s WHERE id=1",(cmd=="/streamon",))
+                await db_query("UPDATE stream_settings SET share_epoch=share_epoch+CASE WHEN enabled AND NOT %s THEN 1 ELSE 0 END,enabled=%s WHERE id=1",(cmd=="/streamon",cmd=="/streamon"))
                 if cmd=="/streamoff":
                     await db_query("DELETE FROM stream_grants")
             enabled,protected=(await db_query("SELECT ss.enabled,sp.protect FROM stream_settings ss JOIN search_preferences sp ON sp.id=1 WHERE ss.id=1"))[0]
@@ -3323,7 +3340,7 @@ async def maintenance_worker(app):
         except Exception:
             logging.warning("Automatic backup failed")
         try:
-            await db_query("DELETE FROM stream_grants WHERE expiry<=%s",(now,))
+            await db_query("DELETE FROM stream_grants g WHERE expiry<=%s OR NOT EXISTS(SELECT 1 FROM catalogue c WHERE c.id=g.movie_id)",(now,))
         except Exception:
             logging.warning("Expired browser link cleanup failed")
         try:

@@ -154,7 +154,7 @@ async def alert_worker_once(bot,db,now=None):
 
 def is_redeem_code(value):
     """Exact issued free VIP code; do not interpret arbitrary movie titles as codes."""
-    return isinstance(value,str) and re.fullmatch(r"VJ-[A-Fa-f0-9]{16}",value.strip(),re.IGNORECASE|re.ASCII) is not None
+    return isinstance(value,str) and re.fullmatch(r"(?:JK|VJ)-[A-Fa-f0-9]{16}",value.strip(),re.IGNORECASE|re.ASCII) is not None
 
 
 def code_hash(code):
@@ -165,7 +165,7 @@ async def make_code(m,db,days,uses,hours):
     if not (1<=days<=365 and 1<=uses<=100 and 1<=hours<=720):
         await m.reply_text(usage_examples.MAKECODE_HELP)
         return
-    code="VJ-"+secrets.token_hex(8).upper()
+    code="JK-"+secrets.token_hex(8).upper()
     now=int(time.time())
     await db("INSERT INTO vip_codes(digest,days,remaining,expires,created) VALUES (%s,%s,%s,%s,%s)",(code_hash(code),days,uses,now+hours*3600,now))
     await m.reply_text(f"🎟️ New redeem code\n\n{code}\nVIP: {days} days • {uses} use(s) • expires in {hours} hours.\nShare only with intended recipients. They can send the code alone in the private bot chat (no command needed). The plaintext code is shown once.")
@@ -173,7 +173,7 @@ async def make_code(m,db,days,uses,hours):
 
 async def redeem(m,db,uid,value,lang):
     if not is_redeem_code(value):
-        await m.reply_text(tr(lang,"Invalid code format. Example format: VJ-0123456789ABCDEF (sample only; send the actual issued code).","रिडीम कोड सही नहीं है। उदाहरण: VJ-0123456789ABCDEF (सिर्फ उदाहरण; अपना असली कोड भेजें)।"))
+        await m.reply_text(tr(lang,"Invalid code format. Example format: JK-0123456789ABCDEF (sample only; send the actual issued code).","रिडीम कोड सही नहीं है। उदाहरण: JK-0123456789ABCDEF (सिर्फ उदाहरण; अपना असली कोड भेजें)।"))
         return
     now=int(time.time())
     # Atomic row lock, per-user unique claim, decrement and membership extension.
@@ -365,7 +365,7 @@ async def apply_coupon(u,c,db,value,now=None):
     m=u.effective_message
     uid=u.effective_user.id
     if not re.fullmatch(r"VC-[A-Fa-f0-9]{16}",value.strip(),re.IGNORECASE):
-        await m.reply_text("Invalid discount coupon. Example format: VC-0123456789ABCDEF (sample only). Use /redeem for free VIP codes beginning VJ-.");vip_reactions.for_update(u,c,"invalid",db);return
+        await m.reply_text("Invalid discount coupon. Example format: VC-0123456789ABCDEF (sample only). Use /redeem for free VIP redemption codes.");vip_reactions.for_update(u,c,"invalid",db);return
     digest=code_hash(value);payload=secrets.token_urlsafe(24)
     # Claim and decrement atomically; the existing Stars checkout checks exact payer and price.
     rows=await db("WITH eligible AS (SELECT digest,price,days FROM vip_discount_codes WHERE digest=%s AND remaining>0 AND expires>%s "
@@ -410,7 +410,7 @@ async def route(u,c,db,data,plans,owner=False):
     elif action in ("watchlist","history"):await show_list(m,db,uid,action,lang)
     elif action in ("redeem","gift","details","coupon"):
         set_state(c,action)
-        prompts={"coupon":("🎟️ Send a discount coupon (VC-…). Example: VC-0123456789ABCDEF (sample only). One use is reserved when an invoice is created; pay with Stars only if you want VIP.","🎟️ डिस्काउंट कूपन भेजें (VC-…). उदाहरण: VC-0123456789ABCDEF (सिर्फ उदाहरण)। भुगतान Stars से होगा।"),"redeem":("🎟️ Send your redeem code here or directly in the private bot chat. Example: VJ-0123456789ABCDEF (sample only). Send your actual issued code; no command needed.","🎟️ अपना रिडीम कोड सीधे निजी चैट में भेजें। उदाहरण: VJ-0123456789ABCDEF (सिर्फ उदाहरण)। कोई कमांड ज़रूरी नहीं है।"),"gift":("🎁 Send the recipient's Telegram numeric ID (they must have started the bot). Example: 123456789 (replace with their /myid).","🎁 दूसरे सदस्य की Telegram ID भेजें। उदाहरण: 123456789 (उनकी /myid वाली असली ID भेजें)।"),"details":("🎬 Send a movie or series title (optionally include year). Example: Example Film 2026.","🎬 फ़िल्म या सीरीज़ का नाम भेजें। उदाहरण: Example Film 2026.")}
+        prompts={"coupon":("🎟️ Send a discount coupon (VC-…). Example: VC-0123456789ABCDEF (sample only). One use is reserved when an invoice is created; pay with Stars only if you want VIP.","🎟️ डिस्काउंट कूपन भेजें (VC-…). उदाहरण: VC-0123456789ABCDEF (सिर्फ उदाहरण)। भुगतान Stars से होगा।"),"redeem":("🎟️ Send your redeem code here or directly in the private bot chat. Example: JK-0123456789ABCDEF (sample only). Send your actual issued code; no command needed.","🎟️ अपना रिडीम कोड सीधे निजी चैट में भेजें। उदाहरण: JK-0123456789ABCDEF (सिर्फ उदाहरण)। कोई कमांड ज़रूरी नहीं है।"),"gift":("🎁 Send the recipient's Telegram numeric ID (they must have started the bot). Example: 123456789 (replace with their /myid).","🎁 दूसरे सदस्य की Telegram ID भेजें। उदाहरण: 123456789 (उनकी /myid वाली असली ID भेजें)।"),"details":("🎬 Send a movie or series title (optionally include year). Example: Example Film 2026.","🎬 फ़िल्म या सीरीज़ का नाम भेजें। उदाहरण: Example Film 2026.")}
         await m.reply_text(tr(lang,*prompts[action]),reply_markup=M([[B("Cancel",callback_data="vf:cancel")]]))
     elif action=="cancel":clear_state(c);await m.reply_text(tr(lang,"Cancelled.","रद्द किया गया।"))
     elif action=="search":clear_state(c);await m.reply_text(tr(lang,"🔎 Send a title, e.g. Example Film 2026. Smart Search automatically corrects likely spelling errors and suggests close matches.","🔎 नाम भेजें, उदाहरण: Example Film 2026। स्मार्ट सर्च वर्तनी सुधार और सुझाव देता है।"))

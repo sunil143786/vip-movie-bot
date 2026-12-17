@@ -35,7 +35,7 @@ class MakeCodeCommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("INSERT INTO vip_codes",query)
         self.assertEqual(args[1:3],(2,1))
         self.assertEqual(len(args[0]),64)
-        self.assertRegex(m.reply_text.await_args.args[0],r"VJ-[A-F0-9]{16}")
+        self.assertRegex(m.reply_text.await_args.args[0],r"JK-[A-F0-9]{16}")
 
     async def test_invalid_or_group_input_no_code(self):
         for args,chat in (([],"private"),(["no"],"private"),(["2","1","1","2"],"private"),(["2"],"group")):

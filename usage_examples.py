@@ -14,7 +14,7 @@ EXAMPLES = {
     "requestdone": ("REQUEST_ID FILE_ID", "/requestdone 12 42", "Replace both sample IDs; queue a private request notification."),
     "setcast": ("FILE_ID ACTOR, ACTOR", "/setcast 42 Example Actor, Another Actor", "Replace the sample file ID and add comma-separated actual cast names."),
     "gift": ("[USER_ID]", "/gift 123456789", "Replace the sample ID with the recipient's /myid. They must start the bot first."),
-    "redeem": ("[CODE]", "VJ-0123456789ABCDEF", "Sample only. Send your actual issued VJ code directly; no command needed."),
+    "redeem": ("[CODE]", "JK-0123456789ABCDEF", "Sample only. Send your actual issued JK code directly; no command needed."),
     "coupon": ("[CODE]", "/coupon VC-0123456789ABCDEF", "Sample only. Use your issued VC coupon; Stars payment is required."),
     "utr": ("PLAN UTR", "/utr month YOUR_12_DIGIT_UTR", "Use your actual previous receipt. Plans: week, month, 2month, quarter, 6month, year. Do not submit sample numbers."),
     "font": ("[TEXT]", "/font Jaynath VIP", ""),
@@ -46,7 +46,7 @@ EXAMPLES = {
     "setdelete": ("MINUTES", "/setdelete 10", "Delete new chat messages and files after 10 minutes (1–1440)."),
 }
 
-REDEEM_SAMPLE = "VJ-0123456789ABCDEF"
+REDEEM_SAMPLE = "JK-0123456789ABCDEF"
 COUPON_SAMPLE = "VC-0123456789ABCDEF"
 
 def example(command, now=None):
@@ -89,5 +89,5 @@ MAKECODE_HELP = (
     "/makecode 30 — 30 days VIP, 1 member, valid 24h\n"
     "/makecode 30 1 — 30 days VIP, 1 member, valid 24h\n"
     "/makecode 30 5 24 — 30 days VIP, 5 members, valid 24h\n\n"
-    "Member ko generated VJ- code भेजें. Code सीधे bot की private chat में भेजना है; /redeem जरूरी नहीं।"
+    "Member ko generated JK- code भेजें. Code सीधे bot की private chat में भेजना है; /redeem जरूरी नहीं।"
 )

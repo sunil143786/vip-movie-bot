@@ -207,7 +207,7 @@ def features_text():
     # Add new user-visible functionality here, one checked feature per line.
     # Keep the complete list below Telegram's 4096 UTF-16 character limit.
     return (
-        "⚙️ VJ • ALL FEATURES\nOpen ⚡ Advanced Features for member tools.\n\n"
+        "⚙️ JK • ALL FEATURES\nOpen ⚡ Advanced Features for member tools.\n\n"
         "🔎 SEARCH & CATALOGUE\n"
         "✅ Movie / Series Search\n"
         "✅ Smart Search & spelling suggestions\n"

@@ -1,4 +1,4 @@
-"""Private, expiring browser links for authorized catalogue media.
+"""Revocable browser links for authorized catalogue media.
 
 The bot uses its existing bot-token MTProto session and fetches small chunks only.
 No Telegram bot token, personal session, or public file directory is exposed.
@@ -169,7 +169,7 @@ class StreamService:
             if self.mt is not None:
                 return self.mt
             from pyrogram import Client
-            client=Client("vj-browser-stream",api_id=int(os.environ["API_ID"]),api_hash=os.environ["API_HASH"].strip(),
+            client=Client("jk-browser-stream",api_id=int(os.environ["API_ID"]),api_hash=os.environ["API_HASH"].strip(),
                           bot_token=os.environ["BOT_TOKEN"],in_memory=True,no_updates=True)
             try:
                 await asyncio.wait_for(client.start(),timeout=30)
@@ -199,17 +199,23 @@ class StreamService:
             "SELECT c.name,c.file_id,c.kind,c.file_size,g.uid,g.file_digest,"
             "sp.protect,bp.maintenance,EXISTS(SELECT 1 FROM banned_users WHERE uid=g.uid),"
             "vs.enabled,EXISTS(SELECT 1 FROM members WHERE id=g.uid AND expiry>%s),"
-            "EXISTS(SELECT 1 FROM verified_users WHERE uid=g.uid AND expiry>%s),fs.enabled "
+             "EXISTS(SELECT 1 FROM verified_users WHERE uid=g.uid AND expiry>%s),fs.enabled,g.expiry IS NULL "
             "FROM stream_grants g JOIN catalogue c ON c.id=g.movie_id "
             "JOIN search_preferences sp ON sp.id=1 JOIN bot_preferences bp ON bp.id=1 "
             "JOIN verification_settings vs ON vs.id=1 JOIN fsub_settings fs ON fs.id=1 "
             "JOIN stream_settings ss ON ss.id=1 "
-            "WHERE g.digest=%s AND g.expiry>%s AND ss.enabled",(now,now,digest(token),now))
+            "WHERE g.digest=%s AND (g.expiry>%s OR (g.expiry IS NULL AND ss.share_links AND g.share_epoch=ss.share_epoch)) AND ss.enabled",(now,now,digest(token),now))
         if not rows:
             raise web.HTTPNotFound(text="Link unavailable or expired. Request the file again in the bot.")
-        name,fid,kind,size,uid,file_hash,protected,maintenance,banned,verify,premium,verified,fsub=rows[0]
+        name,fid,kind,size,uid,file_hash,protected,maintenance,banned,verify,premium,verified,fsub,shared=rows[0]
         if protected or not fid or digest(fid)!=file_hash or not eligible(name,kind,size):
             raise web.HTTPForbidden(text="This file is not available for browser access.")
+        if shared:
+            # This is an explicitly shareable bearer link, authorized at issuance.
+            # Even an administrator-issued share remains blocked in maintenance.
+            if maintenance or banned:
+                raise web.HTTPForbidden(text="Browser access has been disabled.")
+            return name,fid,kind,size
         if (uid not in self.admin_ids and (maintenance or banned)) or (verify and not premium and not verified):
             raise web.HTTPForbidden(text="Access expired. Return to the bot.")
         if fsub and uid not in self.admin_ids:
@@ -235,7 +241,7 @@ class StreamService:
         # Only server-generated opaque tokens appear in URLs. No scripts or external resources.
         page=f"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{title}</title><style>
         :root{{color-scheme:dark;font-family:system-ui,sans-serif}}body{{margin:0;background:#10131b;color:#eef0f5}}main{{max-width:860px;margin:auto;padding:24px 16px}}h1{{font-size:clamp(1.15rem,4vw,1.6rem);overflow-wrap:anywhere}}video{{display:block;width:100%;max-height:70vh;background:#000;border-radius:10px}}a{{display:inline-block;background:#2785da;color:white;padding:12px 18px;border-radius:8px;text-decoration:none;font-weight:600;margin:16px 0}}p{{color:#b6bac5;line-height:1.5}}
-        </style></head><body><main><h1>{title}</h1><video controls playsinline preload="metadata" src="/media/{token}"></video><a href="/download/{token}">Download file</a><p>If your browser cannot play the format or codec, use Download. This private link expires; request a new link in the bot if necessary.</p></main></body></html>"""
+        </style></head><body><main><h1>{title}</h1><video controls playsinline preload="metadata" src="/media/{token}"></video><a href="/download/{token}">Download file</a><p>If your browser cannot play the format or codec, use Download. Shared links have no scheduled expiry, but access can be revoked by the bot administrator. Private links expire.</p></main></body></html>"""
         return web.Response(text=page,content_type="text/html",headers={
             "Cache-Control":"private, no-store","Referrer-Policy":"no-referrer","X-Content-Type-Options":"nosniff",
             "X-Robots-Tag":"noindex, nofollow","Content-Security-Policy":"default-src 'none'; style-src 'unsafe-inline'; media-src 'self'; frame-ancestors 'none'"})

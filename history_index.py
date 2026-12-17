@@ -264,7 +264,7 @@ async def history_worker(c, first, last, sql, channel, log_channel, access, admi
             return
         from pyrogram import Client
         from pyrogram.errors import FloodWait
-        mt=Client("vj-bot-history",api_id=int(api_id),api_hash=api_hash,
+        mt=Client("jk-bot-history",api_id=int(api_id),api_hash=api_hash,
                   bot_token=os.environ["BOT_TOKEN"],in_memory=True,no_updates=True)
         await mt.start()
         connected=True

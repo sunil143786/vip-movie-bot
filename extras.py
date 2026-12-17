@@ -192,6 +192,9 @@ def utf16_limit(value, limit):
 
 def add_caption(base, c):
     custom = getattr(c, "bot_data", {}).get("extra_settings", {}).get("caption", "")
+    # Rebrand only the configured caption, never actual catalogue filenames.
+    import re
+    custom = re.sub(r"\bVJ\b","JK",custom,flags=re.IGNORECASE)
     # Existing access and deletion/protection notices are never displaced.
     if not custom:
         return base

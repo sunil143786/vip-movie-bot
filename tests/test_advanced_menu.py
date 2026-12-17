@@ -13,7 +13,7 @@ MOVED = {"vf:search","vf:details","vf:watchlist","vf:history","vf:redeem","vf:gi
          "vf:alerts","vf:language","vf:vip","vf:coupon","vf:coming","vf:surprise",
          "extra:trial","extra:refer","extra:status","ops:last","ops:recommend",
          "ops:leaderboard","ops:feedback","ops:tickets","ops:announcements","support",
-         "mp:requests","mp:episodes","mp:actors","mp:reports"}
+         "mp:requests","mp:episodes","mp:actors","mp:reports","font","voice","aiphoto","requestmovie","trending"}
 
 
 class AdvancedMenuTests(unittest.IsolatedAsyncioTestCase):
@@ -22,10 +22,11 @@ class AdvancedMenuTests(unittest.IsolatedAsyncioTestCase):
             home=actions(bot.home("ExampleBot",lang))
             adv=actions(bot.advanced_menu(lang))
             self.assertIn("advanced",home)
-            self.assertFalse(MOVED.intersection(home))
+            self.assertFalse((MOVED-{"support"}).intersection(home))
+            self.assertIn("support",home)
             self.assertEqual(set(adv),MOVED|{"home"})
             self.assertEqual(len(adv),len(set(adv)))
-            self.assertTrue({"font","voice","aiphoto","plans","features","all","trending","about","requestmovie"}.issubset(home))
+            self.assertTrue({"plans","features","all","about","support"}.issubset(home))
             self.assertEqual(adv[-1],"home")
 
     async def test_callback_opens_localized_submenu(self):
