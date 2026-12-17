@@ -221,17 +221,21 @@ def active(uid):
     return bool(sql("SELECT id FROM members WHERE id=%s AND expiry>%s",(uid,int(time.time()))))
 
 def home(username,lang="en"):
+    """Main Telegram keyboard; colours depend on the user's Telegram client."""
     t=lambda en,hi:vip_features.tr(lang,en,hi)
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton(t("⇆ ᴀᴅᴅ ᴍᴇ ᴛᴏ ʏᴏᴜʀ ɢʀᴏᴜᴘ ⇆","⇆ ग्रुप में जोड़ें ⇆"),url=f"https://t.me/{username}?startgroup=start")],
-        [InlineKeyboardButton(t("⚙️ ꜰᴇᴀᴛᴜʀᴇs","⚙️ सुविधाएँ"),callback_data="features"),InlineKeyboardButton(t("💎 ʙᴜʏ ᴘʀᴇᴍɪᴜᴍ","💎 प्रीमियम लें"),callback_data="plans")],
-        [InlineKeyboardButton(t("✍️ sᴛʏʟɪsʜ ꜰᴏɴᴛs","✍️ फ़ॉन्ट"),callback_data="font"),InlineKeyboardButton(t("🔊 ᴠᴏɪᴄᴇ","🔊 आवाज़"),callback_data="voice")],
-        [InlineKeyboardButton(t("🤖 ᴀɪ ᴘʜᴏᴛᴏ","🤖 AI फोटो"),callback_data="aiphoto")],
-        [InlineKeyboardButton(t("ℹ️ ᴀʙᴏᴜᴛ","ℹ️ जानकारी"),callback_data="about"),InlineKeyboardButton(t("📮 ʀᴇǫᴜᴇsᴛ","📮 अनुरोध"),callback_data="requestmovie")],
-        [InlineKeyboardButton(t("🆕 ʀᴇᴄᴇɴᴛ","🆕 नई फ़ाइलें"),callback_data="all"),InlineKeyboardButton(t("🔥 ᴛʀᴇɴᴅɪɴɢ","🔥 लोकप्रिय"),callback_data="trending")],
-        [InlineKeyboardButton(t("⚡ Advanced Features","⚡ एडवांस सुविधाएँ"),callback_data="advanced")],
+        [InlineKeyboardButton(t("👥 ADD ME TO YOUR GROUP","👥 ग्रुप में जोड़ें"),url=f"https://t.me/{username}?startgroup=start",style="success")],
+        [InlineKeyboardButton(t("⚙️ FEATURES","⚙️ सुविधाएँ"),callback_data="features",style="primary"),
+         InlineKeyboardButton(t("💎 BUY PREMIUM","💎 प्रीमियम लें"),callback_data="plans",style="success")],
+        [InlineKeyboardButton(t("✍️ STYLISH FONTS","✍️ फ़ॉन्ट"),callback_data="font",style="primary"),
+         InlineKeyboardButton(t("🎙️ VOICE","🎙️ आवाज़"),callback_data="voice",style="primary")],
+        [InlineKeyboardButton(t("🤖 AI PHOTO","🤖 AI फोटो"),callback_data="aiphoto",style="primary")],
+        [InlineKeyboardButton(t("ℹ️ ABOUT","ℹ️ जानकारी"),callback_data="about"),
+         InlineKeyboardButton(t("📮 REQUEST","📮 अनुरोध"),callback_data="requestmovie",style="success")],
+        [InlineKeyboardButton(t("🆕 RECENT","🆕 नई फ़ाइलें"),callback_data="all"),
+         InlineKeyboardButton(t("🔥 TRENDING","🔥 लोकप्रिय"),callback_data="trending",style="primary")],
+        [InlineKeyboardButton(t("⚡ ADVANCED FEATURES","⚡ एडवांस सुविधाएँ"),callback_data="advanced",style="primary")],
     ])
-
 
 def advanced_menu(lang="en"):
     """Keep all secondary member actions in a single accessible submenu."""
@@ -521,18 +525,19 @@ async def start(u,c):
     lang,is_premium=await vip_features.welcome_status(db_query,u.effective_user.id)
     welcome=(await db_query("SELECT welcome FROM bot_preferences WHERE id=1"))[0][0]
     caption=(
-        f"<b>👑 Jai Shree Krishna, {name}{' • VIP' if is_premium else ''} — {greeting}!</b>\n\n"
-        "<blockquote><b>𓆩 VIP MOVIE CLUB 𓆪</b>\n"
-        +vip_features.tr(lang,"Send a movie or series name to search the catalogue.","फ़िल्म या सीरीज़ का नाम भेजकर खोजें।")+"</blockquote>\n"
-        +"<blockquote>"+vip_features.tr(lang,"Premium members get verification-free access, Fonts, Voice and AI Photo. Verification appears when a file requires it.","प्रीमियम में बिना वेरिफिकेशन फ़ाइल, फ़ॉन्ट, आवाज़ और AI फोटो।")+"</blockquote>"
+        f'<b>👑 Jai Shree Krishna, <a href="tg://user?id={uid}">{name}</a>{" 💎" if is_premium else ""}!</b>\\n'
+        f'<b>✨ {greeting}</b>\\n\\n'
+        '<b>🎬 𝐖𝐄𝐋𝐂𝐎𝐌𝐄 𝐓𝐎 𝐕𝐈𝐏 𝐂𝐋𝐔𝐁</b>\\n\\n'
+        +vip_features.tr(lang,"🔎 Send any Movie or Series name.","🔎 कोई भी फ़िल्म या सीरीज़ का नाम भेजें।")+"\\n"
+        +vip_features.tr(lang,"💎 Premium members skip verification.","💎 प्रीमियम में वेरिफिकेशन नहीं।")+"\\n"
+        +vip_features.tr(lang,"⚡ Search • Stream • Download.","⚡ खोजें • देखें • डाउनलोड करें।")+"\\n"
+        +vip_features.tr(lang,"Verification appears when a file requires it.","ज़रूरत पड़ने पर ही वेरिफिकेशन होगा।")
     )
     cleanup_enabled,cleanup_minutes=(await db_query("SELECT enabled,minutes FROM delete_settings WHERE id=1"))[0]
     if cleanup_enabled:
-        caption+="\n\n"+vip_features.tr(lang,f"🕒 Chat messages auto-delete after {cleanup_minutes} minutes.",f"🕒 चैट संदेश {cleanup_minutes} मिनट बाद हट जाएंगे।")
-    if new:
-        caption+="\n\n"+vip_features.tr(lang,"👋 Welcome! Open Advanced Features for member tools and Support.","👋 स्वागत है! एडवांस सुविधाओं में सभी विकल्प और सहायता मिलेंगे।")
-    if welcome.strip() and welcome.strip()!="✦ VJ • SMART FILTER\n\nSend a movie name to search the catalogue.":
-        caption+="\n\n"+escape(welcome[:220])
+        caption+="\\n\\n"+vip_features.tr(lang,f"🕒 Chat messages auto-delete after {cleanup_minutes} minutes.",f"🕒 चैट संदेश {cleanup_minutes} मिनट बाद हट जाएंगे।")
+    if welcome.strip() and welcome.strip()!="✦ VJ • SMART FILTER\\n\\nSend a movie name to search the catalogue.":
+        caption+="\\n\\n"+escape(welcome[:220])
     photo=os.getenv("WELCOME_PHOTO_ID","").strip()
     if photo:
         try:
