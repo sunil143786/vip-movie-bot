@@ -12,6 +12,7 @@ from functools import partial
 from types import SimpleNamespace
 import media_stream
 import audio_info
+import group_guard
 import force_subscribe
 import clone_setup
 import vip_features
@@ -149,6 +150,7 @@ STARS_PLANS = price_settings.DEFAULT_STARS
 
 def setup():
     vip_reactions.setup(sql)
+    group_guard.setup(sql)
     media_spoilers.setup(sql)
     sql("CREATE TABLE IF NOT EXISTS support_rate (uid BIGINT PRIMARY KEY,last_sent BIGINT NOT NULL,day BIGINT NOT NULL,daily_count INTEGER NOT NULL)")
     sql("CREATE TABLE IF NOT EXISTS stream_settings (id INTEGER PRIMARY KEY, enabled BOOLEAN NOT NULL DEFAULT TRUE)")
@@ -668,7 +670,7 @@ def _uncached_search_result(mode,name,page,selections,strict=False,suggest=True)
                         scores[phrase]=max(score,scores.get(phrase,0))
         ranked=sorted(scores,key=lambda p:(-scores[p],p))
         suggestions=ranked[:3]
-        if ranked and scores[ranked[0]]>=0.75 and (len(ranked)==1 or scores[ranked[0]]-scores[ranked[1]]>=0.06):
+        if ranked and scores[ranked[0]]>=(0.86 if suggest=="group" else 0.75) and (len(ranked)==1 or scores[ranked[0]]-scores[ranked[1]]>=(0.10 if suggest=="group" else 0.06)):
             fixed_where,fixed_args=build_where(mode,ranked[0],selections)
             fixed_total=sql("SELECT COUNT(*) FROM catalogue WHERE "+fixed_where,fixed_args)[0][0]
             if fixed_total:
@@ -701,11 +703,11 @@ def requester_line(requester):
     return f'👤 <b>Requested by:</b> <a href="tg://user?id={uid}">{escape(name)}</a>'
 
 
-async def listing(m,c,mode="all",name="",page=0,edit=False,quality="all",language="all",season="all",episode="all",year="all",strict=False,quiet=False,requester=None):
+async def listing(m,c,mode="all",name="",page=0,edit=False,quality="all",language="all",season="all",episode="all",year="all",strict=False,quiet=False,requester=None,smart=False):
     from html import escape
     selections=dict(quality=quality,language=language,season=season,episode=episode,year=year)
     name=name.strip()[:150]
-    total,pages,page,rows,corrected,suggestions,links_mode=await asyncio.to_thread(search_result_data,mode,name,page,selections,strict,not quiet)
+    total,pages,page,rows,corrected,suggestions,links_mode=await asyncio.to_thread(search_result_data,mode,name,page,selections,strict,"group" if quiet and smart else not quiet)
     if quiet and not rows:
         return False
     if name and not edit:
@@ -1762,6 +1764,20 @@ async def group_settings(u,c):
     raise ApplicationHandlerStop
 
 
+async def group_guard_message(u,c):
+    if await group_guard.inspect(u,c,db_query,CLEANUP_EXCLUDED):
+        raise ApplicationHandlerStop
+
+
+async def group_guard_command(u,c):
+    try:
+        await group_guard.command(u,c,db_query,CLEANUP_EXCLUDED)
+    except Exception:
+        logging.warning("Group guard command unavailable")
+        await u.effective_message.reply_text("Group guard is temporarily unavailable.")
+    raise ApplicationHandlerStop
+
+
 async def group_search(u,c):
     if not u.effective_user or u.effective_user.is_bot:
         return
@@ -1782,7 +1798,13 @@ async def group_search(u,c):
         if banned or maintenance:
             return
     # Ordinary conversation should not cause 'no results' spam or be deleted.
-    if await listing(m,c,name=name,quiet=True,requester=result_requester(u.effective_user)):
+    # Fuzzy lookup is opt-in per group; require a short title-like query and
+    # high-confidence unambiguous matches, then keep unmatched chatter silent.
+    smart=group_guard.smart_enabled(c,u.effective_chat.id) and 4<=len(name)<=50 and len(name.split())<=4
+    if smart and name.casefold() in {"hello","thanks","thank you","good morning","good night","kaise ho","kya hua","good evening"}:
+        smart=False
+    opts={"smart":True} if smart else {}
+    if await listing(m,c,name=name,quiet=True,requester=result_requester(u.effective_user),**opts):
         await chat_cleanup.queue_message(db_query,m,CLEANUP_EXCLUDED)
 
 
@@ -3326,7 +3348,7 @@ async def delete_worker(app):
 
 def backup_payload():
     import json,gzip
-    tables=("support_rate","users","members","plans","catalogue","stars_orders","payment_requests","fsub_channels","fsub_settings","fsub_env_state","delete_settings","pending_deletes","verification_settings","verified_users","filter_groups","search_preferences","selected_payment_plan","index_checkpoint","index_channels","database_channel_settings","catalogue_channel_files","vip_reminders","bot_preferences","banned_users","movie_requests","movie_popularity","ai_photo_usage","stream_settings","clone_assignments")+vip_features.BACKUP_TABLES+movie_posts.BACKUP_TABLES+extras.BACKUP_TABLES+operations.BACKUP_TABLES+member_plus.BACKUP_TABLES
+    tables=("support_rate","users","members","plans","catalogue","stars_orders","payment_requests","fsub_channels","fsub_settings","fsub_env_state","delete_settings","pending_deletes","verification_settings","verified_users","filter_groups","search_preferences","selected_payment_plan","index_checkpoint","index_channels","database_channel_settings","catalogue_channel_files","vip_reminders","bot_preferences","banned_users","movie_requests","movie_popularity","ai_photo_usage","stream_settings","clone_assignments")+vip_features.BACKUP_TABLES+movie_posts.BACKUP_TABLES+extras.BACKUP_TABLES+operations.BACKUP_TABLES+member_plus.BACKUP_TABLES+group_guard.BACKUP_TABLES
     with psycopg.connect(os.environ["DATABASE_URL"],sslmode="require") as db:
         with db.cursor() as cur:
             cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
@@ -3360,6 +3382,8 @@ async def maintenance_worker(app):
         try:
             await db_query("DELETE FROM stream_grants g WHERE expiry<=%s OR NOT EXISTS(SELECT 1 FROM catalogue c WHERE c.id=g.movie_id)",(now,))
             await db_query("DELETE FROM group_welcome_claims WHERE joined<%s",(now-86400,))
+            await db_query("DELETE FROM group_guard_activity WHERE day<%s",(now//86400-90,))
+            await db_query("DELETE FROM group_guard_warnings WHERE updated<%s",(now-90*86400,))
         except Exception:
             logging.warning("Expired browser link cleanup failed")
         try:
@@ -3716,8 +3740,10 @@ def run_bot():
     app=(builder.updater(None) if use_stream else builder).build()
     app.add_handler(MessageHandler(filters.UpdateType.MESSAGE & (filters.ChatType.PRIVATE | filters.ChatType.GROUPS),chat_cleanup.incoming_handler(db_query,CLEANUP_EXCLUDED)),group=-5)
     app.add_handler(MessageHandler(filters.ChatType.PRIVATE & filters.COMMAND,support_reset_on_command),group=-4)
+    app.add_handler(MessageHandler(filters.ChatType.GROUPS & (filters.UpdateType.MESSAGE | filters.UpdateType.EDITED_MESSAGE) & ~filters.StatusUpdate.ALL,group_guard_message),group=-4)
     app.add_handler(MessageHandler(filters.ChatType.PRIVATE & filters.User(admin_ids()) & ~filters.COMMAND & ~filters.SUCCESSFUL_PAYMENT,index_wizard_input),group=-3)
     app.add_handler(CommandHandler(["groupfilteron","groupfilteroff"],group_settings),group=-2)
+    app.add_handler(CommandHandler(["groupguard","groupbad","grouptop","groupinactive","groupmod"],group_guard_command),group=-2)
     app.add_handler(PreCheckoutQueryHandler(stars_checkout),group=-2)
     app.add_handler(MessageHandler(filters.SUCCESSFUL_PAYMENT,stars_paid),group=-2)
     app.add_handler(CommandHandler("paysupport",paysupport),group=-2)
@@ -3759,11 +3785,11 @@ def run_bot():
     app.add_handler(MessageHandler(filters.UpdateType.CHANNEL_POST & (filters.VIDEO | filters.Document.ALL),channel_index))
     app.add_handler(MessageHandler(filters.ChatType.PRIVATE & (filters.VIDEO | filters.Document.ALL | filters.PHOTO),upload))
     app.add_handler(MessageHandler(filters.ChatType.PRIVATE & filters.TEXT & ~filters.COMMAND,text_search))
-    app.add_handler(MessageHandler(filters.ChatType.GROUPS & filters.TEXT & ~filters.COMMAND,group_search))
+    app.add_handler(MessageHandler(filters.ChatType.GROUPS & filters.UpdateType.MESSAGE & filters.TEXT & ~filters.COMMAND,group_search))
     if use_stream:
         asyncio.run(media_stream.run_webhook_and_media(app,db_query,admin_ids(),startup,shutdown_delete))
         return
-    app.run_webhook(listen="0.0.0.0",port=int(os.getenv("PORT","8000")),url_path="telegram",webhook_url=(media_stream.browser_base() or os.environ["WEBHOOK_URL"].strip().rstrip("/"))+"/telegram",secret_token=os.environ["WEBHOOK_SECRET"],bootstrap_retries=5,allowed_updates=["message","callback_query","channel_post","chat_join_request","chat_member","my_chat_member","pre_checkout_query"])
+    app.run_webhook(listen="0.0.0.0",port=int(os.getenv("PORT","8000")),url_path="telegram",webhook_url=(media_stream.browser_base() or os.environ["WEBHOOK_URL"].strip().rstrip("/"))+"/telegram",secret_token=os.environ["WEBHOOK_SECRET"],bootstrap_retries=5,allowed_updates=["message","edited_message","callback_query","channel_post","chat_join_request","chat_member","my_chat_member","pre_checkout_query"])
 
 if __name__=="__main__":
     main()

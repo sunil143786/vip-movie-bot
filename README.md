@@ -546,3 +546,11 @@ If enabled, the QR option shows saved rupee prices, snapshots the chosen price a
 ## JK branding and entry menu
 
 The compact entry menu includes direct Support and moves Stylish Fonts, Voice, Request and Trending to Advanced Features. New VIP redemption codes start with JK-; existing VJ- codes remain accepted and unchanged in the database.
+
+
+### Optional group guard (group administrators)
+- Add the bot as a group admin with Delete Messages and Restrict Members privileges.
+- Run `/groupguard on` inside the group. Defaults after opt-in: anti-spam (six messages in eight seconds or three repeated messages), anti-link, configurable bad-word filter, high-confidence smart auto-filter and activity tracking. `/groupguard off` disables these extra features without disabling existing auto-filter.
+- `/groupguard spam|links|badwords|smart|activity on|off` controls individual features. `/groupbad list/add/remove WORD` controls the exact whole-word/phrase list.
+- `/grouptop` reports the last seven UTC days; `/groupinactive 7` lists previously observed current members, not a complete roster. Counts, display names and last-seen times only; no message bodies stored in PostgreSQL. Activity and warnings expire after 90 days.
+- `/groupmod warn|mute|unmute|ban|unban` while replying to a member. Mute lasts 10 minutes; unban also accepts the user ID. Actions are scoped to the current group; administrator and bot targets are protected. No automatic bans. Existing movie search, welcome, auto-delete, VIP and payment behavior remain.

@@ -362,7 +362,7 @@ async def run_webhook_and_media(ptb,sql,admin_id,startup,shutdown):
                 await ptb.bot.set_webhook(
                     url=browser_base()+"/telegram",
                     secret_token=secret,drop_pending_updates=False,
-                    allowed_updates=["message","callback_query","channel_post","chat_join_request","chat_member","my_chat_member","pre_checkout_query"])
+                    allowed_updates=["message","edited_message","callback_query","channel_post","chat_join_request","chat_member","my_chat_member","pre_checkout_query"])
                 break
             except Exception:
                 if attempt==4:

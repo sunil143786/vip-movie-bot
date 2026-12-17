@@ -5,6 +5,11 @@ from zoneinfo import ZoneInfo
 # Examples use generic sample IDs, placeholders or a fictional catalogue title.
 # Dates for time-sensitive commands are calculated when help is displayed.
 EXAMPLES = {
+    "groupguard": ("[on/off | FEATURE on/off]", "/groupguard on", "Run as a group administrator in that group."),
+    "groupbad": ("[list/add/remove WORD]", "/groupbad add unwantedword", "Manage this group's blocked words."),
+    "groupinactive": ("[DAYS]", "/groupinactive 7", "Report previously observed members; 1–90 days."),
+    "groupmod": ("warn/mute/unmute/ban/unban", "/groupmod warn", "Reply to the intended member as a group administrator."),
+
     "clone": ("/clone [MEMBER_ID]", "/clone 123456789", "Prepare a separate bot for a member; primary owner only."),
     "giveclone": ("/giveclone MEMBER_ID @BOT_USERNAME", "/giveclone 123456789 @MyNewCloneBot", "Send the assigned clone link after separate deployment."),
     "search": ("TITLE", "/search Example Film 2026", ""),

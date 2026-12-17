@@ -146,7 +146,7 @@ class TestHelpCatalogue(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(calls),3)
         group,member,owner=calls
         self.assertIsInstance(group.kwargs["scope"],Default)
-        self.assertEqual(set(k for k,_ in group.args[0]),{"start","search","movies","commands","allcommands"})
+        self.assertEqual(set(k for k,_ in group.args[0]),{"start","search","movies","commands","allcommands","groupguard","groupbad","grouptop","groupinactive","groupmod"})
         self.assertIsInstance(member.kwargs["scope"],Private)
         self.assertNotIn("ban",dict(member.args[0]))
         self.assertEqual(owner.kwargs["scope"].chat_id,bot.ADMIN)

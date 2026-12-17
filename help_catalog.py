@@ -132,6 +132,11 @@ ADMIN_SECTIONS = (
         ("fsublist", "", "List required channels and setup status"),
         ("groupfilteron", "", "Re-enable auto-filter in the current group (group administrator)"),
         ("groupfilteroff", "", "Disable auto-filter in the current group (group administrator)"),
+        ("groupguard", "[on/off | FEATURE on/off]", "Manage group spam, links, bad words, smart search and activity (group admins)"),
+        ("groupbad", "[list/add/remove WORD]", "Manage exact blocked words in the current group"),
+        ("grouptop", "", "Show weekly active members (group admin)"),
+        ("groupinactive", "[DAYS]", "Show observed inactive members (group admin)"),
+        ("groupmod", "warn/mute/unmute/ban/unban", "Reply to a member to moderate; protects administrators"),
         ("pmsearchon", "", "Enable private search"),
         ("pmsearchoff", "", "Disable private search"),
     )),
@@ -217,6 +222,9 @@ def features_text():
         "✅ Send All (current page)\n"
         "✅ Automatic group search (no enable command)\n"
         "✅ Group welcome and join-notice cleanup\n"
+        "✅ Opt-in group anti-spam, anti-link & bad-word filter\n"
+        "✅ Group smart auto-filter & activity reports\n"
+        "✅ Group administrator protection, warn, mute & ban\n"
         "✅ Group movie title & clickable requester mention\n"
         "✅ Movie Details / optional poster & IMDb metadata\n"
         "✅ Official trailer search\n\n"
@@ -295,6 +303,7 @@ async def sync_menus(bot, admin_id, delegate_ids=()):
     owner = owner_command_menu()
     # Only group-capable commands in default scope; private scope has the full member list.
     group = [(name, desc) for name, desc in member if name in {"start", "search", "movies", "commands", "allcommands"}]
+    group += [(name,desc) for name,desc in command_menu(ADMIN_SECTIONS) if name in {"groupguard","groupbad","grouptop","groupinactive","groupmod"}]
     scoped = [
         (group, BotCommandScopeDefault()),
         (member, BotCommandScopeAllPrivateChats()),
