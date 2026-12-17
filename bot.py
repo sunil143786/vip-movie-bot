@@ -149,6 +149,8 @@ def setup():
     sql("CREATE TABLE IF NOT EXISTS ai_photo_usage (day DATE PRIMARY KEY, total INTEGER NOT NULL, user_counts JSONB NOT NULL)")
     sql("CREATE TABLE IF NOT EXISTS stars_orders (payload TEXT PRIMARY KEY, uid BIGINT NOT NULL, price INTEGER NOT NULL, days INTEGER NOT NULL, charge TEXT UNIQUE)")
     sql("CREATE TABLE IF NOT EXISTS selected_payment_plan (uid BIGINT PRIMARY KEY, plan TEXT NOT NULL)")
+    sql("ALTER TABLE selected_payment_plan ADD COLUMN IF NOT EXISTS quoted_price INTEGER")
+    sql("ALTER TABLE selected_payment_plan ADD COLUMN IF NOT EXISTS quoted_days INTEGER")
     sql("CREATE TABLE IF NOT EXISTS bot_preferences (id INTEGER PRIMARY KEY, maintenance BOOLEAN NOT NULL DEFAULT FALSE, welcome TEXT NOT NULL)")
     sql("INSERT INTO bot_preferences VALUES (1,FALSE,%s) ON CONFLICT DO NOTHING",("✦ VJ • SMART FILTER\n\nSend a movie name to search the catalogue.",))
     sql("CREATE TABLE IF NOT EXISTS banned_users (uid BIGINT PRIMARY KEY)")
@@ -993,6 +995,9 @@ async def buttons(u,c):
         if action=="verifystatus":
             await show_verification_status(u,c)
             return
+        if action=="paymentqr":
+            await payment_qr_check(u,c)
+            return
         if action=="dashboard":
             await vip_features.admin_dashboard(q.message,db_query)
             return
@@ -1122,8 +1127,11 @@ async def buttons(u,c):
     elif d.startswith("payreview:"):
         if not is_admin(uid) or str(q.message.chat_id)!=LOG_CHANNEL:
             return
-        _,action,rid=d.split(":")
-        if action not in ("yes","no") or not rid.isascii() or not rid.isdigit():
+        parts=d.split(":")
+        if len(parts)!=3:
+            return
+        _,action,rid=parts
+        if action not in ("yes","no") or not rid.isascii() or not rid.isdigit() or len(rid)>18:
             return
         if action=="yes":
             now=int(time.time())
@@ -1153,7 +1161,7 @@ async def buttons(u,c):
         price,days=plans[plan]
         payload=secrets.token_urlsafe(24)
         sql("INSERT INTO stars_orders(payload,uid,price,days) VALUES (%s,%s,%s,%s)",(payload,uid,price,days))
-        await c.bot.send_invoice(chat_id=uid,title=f"VIP membership • {days} days",description=f"One-time VIP membership for {days} days. No automatic renewal.",payload=payload,provider_token="",currency="XTR",prices=[LabeledPrice("VIP membership",amount=price)])
+        await c.bot.send_invoice(chat_id=uid,title=f"💎 VIP CLUB • {days} days",description=f"{price} Stars • {days} days of VIP. Automatic activation after confirmed payment. One-time purchase; no automatic renewal.",payload=payload,provider_token="",currency="XTR",prices=[LabeledPrice("VIP membership",amount=price)])
     elif d=="verifyhelp" or d.startswith("verifyhelp:"):
         if q.message.chat.type!="private":
             return
@@ -1163,13 +1171,19 @@ async def buttons(u,c):
         await plans_command(u,c)
     elif d=="oldpayment":
         await previous_payment_help(u,c)
+    elif d=="payhelp":
+        await payment_help(u,c)
+    elif d=="bharatpe":
+        await bharatpe_plans(u,c)
+    elif d.startswith("bharatplan:"):
+        await bharatpe_checkout(u,c,d.split(":",1)[1])
     elif d.startswith("utrplan:"):
         if q.message.chat.type!="private" or not LOG_CHANNEL:
             return
         plan=d.split(":")[1]
         if plan not in price_settings.BY_NAME or not sql("SELECT name FROM plans WHERE name=%s",(plan,)):
             return
-        sql("INSERT INTO selected_payment_plan(uid,plan) VALUES (%s,%s) ON CONFLICT(uid) DO UPDATE SET plan=EXCLUDED.plan",(uid,plan))
+        sql("INSERT INTO selected_payment_plan(uid,plan) VALUES (%s,%s) ON CONFLICT(uid) DO UPDATE SET plan=EXCLUDED.plan,quoted_price=NULL,quoted_days=NULL",(uid,plan))
         await q.message.reply_text("Send the actual 12-digit UTR for your previous payment. Find it under the UTR/RRN field on your receipt. Send only those 12 digits (not a sample number). Admin will verify the received transaction before approval.")
     elif d=="profile":
         await q.message.reply_text(f"ID: {uid}\nVIP: {'Active' if active(uid) else 'Inactive'}")
@@ -1634,13 +1648,133 @@ async def plans_command(u,c):
         await u.effective_message.reply_text("Open the private bot to view Premium.")
         return
     plans=await price_settings.stars_plans(db_query)
-    keys=[[InlineKeyboardButton(f"{days} days • ⭐ {price}",callback_data="payplan:"+n)] for n,(price,days) in plans.items()]
-    keys.append([InlineKeyboardButton("🎁 Gift VIP",callback_data="vf:gift"),InlineKeyboardButton("🎟️ Redeem Code",callback_data="vf:redeem")])
-    keys.append([InlineKeyboardButton("🎟️ Discount Coupon",callback_data="vf:coupon"),InlineKeyboardButton("👑 My VIP",callback_data="vf:vip")])
+    buttons=[InlineKeyboardButton(f"💎 {days}D · ⭐ {price}",callback_data="payplan:"+n,
+                                  style="success" if n=="month" else "primary")
+             for n,(price,days) in plans.items()]
+    keys=[buttons[i:i+2] for i in range(0,len(buttons),2)]
+    keys.append([InlineKeyboardButton("🎁 Gift VIP",callback_data="vf:gift",style="primary"),InlineKeyboardButton("🎟️ Redeem Code",callback_data="vf:redeem")])
+    keys.append([InlineKeyboardButton("🏷️ Discount Coupon",callback_data="vf:coupon"),InlineKeyboardButton("👑 My VIP",callback_data="vf:vip",style="success")])
     keys.extend(extras.menu()[:1])
+    if bharatpe_enabled():
+        keys.insert(0,[InlineKeyboardButton("📲 BHARATPE QR • MANUAL APPROVAL",callback_data="bharatpe",style="success")])
     if LOG_CHANNEL:
-        keys.append([InlineKeyboardButton("Previous BharatPe receipt / UTR",callback_data="oldpayment")])
-    await u.effective_message.reply_text("💎 VJ • PREMIUM CLUB\n\n⚡ Skip all verification\n⭐ Automatic activation after Telegram Stars payment\n\nChoose a Stars plan for a new purchase. Previous BharatPe is only for existing receipts:",reply_markup=InlineKeyboardMarkup(keys))
+        keys.append([InlineKeyboardButton("🧾 Previous BharatPe receipt / UTR",callback_data="oldpayment")])
+    keys.append([InlineKeyboardButton("💬 Payment Help",callback_data="payhelp"),InlineKeyboardButton("‹ Back",callback_data="home")])
+    await u.effective_message.reply_text(
+        "👑 𝐕𝐈𝐏 • 𝐏𝐀𝐘𝐌𝐄𝐍𝐓 𝐂𝐋𝐔𝐁\n"
+        "━━━━━━━━━━━━━━━━\n"
+        "💎 Verification-free access\n"
+        "⚡ Premium tools & instant activation after payment\n\n"
+        "⭐ 𝐂𝐇𝐎𝐎𝐒𝐄 𝐘𝐎𝐔𝐑 𝐕𝐈𝐏 𝐏𝐋𝐀𝐍\n"
+        "Pay with Telegram Stars (⭐). D = days.\n"
+        "One-time payment • No automatic renewal."
+        + ("\n\n📲 BharatPe QR: manual admin approval after payment." if bharatpe_enabled() else "")
+        + ("\n\nPlans are currently unavailable. Use Payment Help." if not plans else ""),
+        reply_markup=InlineKeyboardMarkup(keys))
+
+
+async def payment_help(u,c):
+    if u.effective_chat.type!="private":
+        return
+    keys=[[InlineKeyboardButton("⭐ VIP Plans",callback_data="plans",style="primary"),
+           InlineKeyboardButton("👑 My VIP",callback_data="vf:vip",style="success")]]
+    if bharatpe_enabled():
+        keys.append([InlineKeyboardButton("📲 BharatPe QR",callback_data="bharatpe",style="success")])
+    if LOG_CHANNEL:
+        keys.append([InlineKeyboardButton("🧾 Previous BharatPe receipt",callback_data="oldpayment")])
+    keys.append([InlineKeyboardButton("💬 Contact Support",callback_data="support")])
+    await u.effective_message.reply_text(
+        "💳 PAYMENT HELP\n\n"
+        "1. Select a VIP plan and complete Telegram Stars checkout.\n"
+        "2. VIP activates after Telegram confirms the payment. Check My VIP.\n"
+        "3. If payment succeeded but VIP is missing, use /paysupport or Contact Support with your actual receipt.\n\n"
+        + ("BharatPe QR: pay the displayed amount and send the actual 12-digit UTR. VIP activates only after an admin verifies receipt. " if bharatpe_enabled() else "Older BharatPe receipts can be reviewed by an admin where enabled. ")
+        + "Never share an OTP, UPI PIN or card details.",
+        reply_markup=InlineKeyboardMarkup(keys))
+
+
+def bharatpe_qr_id():
+    import re
+    value=os.getenv("BHARATPE_QR_FILE_ID","").strip()
+    return value if re.fullmatch(r"[A-Za-z0-9_-]{1,1024}",value) else ""
+
+
+def bharatpe_enabled():
+    # Separate explicit deployment opt-in; the compliant Stars-only checkout
+    # remains the default. A QR alone must not silently enable new purchases.
+    return (os.getenv("BHARATPE_CHECKOUT","off").strip().lower()=="on"
+            and bool(bharatpe_qr_id()) and LOG_CHANNEL.startswith("-100")
+            and LOG_CHANNEL[1:].isascii() and LOG_CHANNEL[1:].isdigit())
+
+
+async def bharatpe_plans(u,c):
+    if u.effective_chat.type!="private":
+        return
+    if not bharatpe_enabled():
+        await u.effective_message.reply_text("BharatPe QR is unavailable. Use VIP Plans or Payment Help.")
+        return
+    rows=await db_query("SELECT name,price,days FROM plans WHERE price>0 AND days>0 ORDER BY days")
+    buttons=[InlineKeyboardButton(f"💎 {days}D · ₹{price}",callback_data=f"bharatplan:{plan}",style="success" if plan=="month" else "primary")
+             for plan,price,days in rows if plan in price_settings.BY_NAME]
+    keys=[buttons[i:i+2] for i in range(0,len(buttons),2)]
+    keys.append([InlineKeyboardButton("⭐ Telegram Stars",callback_data="plans"),InlineKeyboardButton("💬 Payment Help",callback_data="payhelp")])
+    await u.effective_message.reply_text(
+        "👑 𝐁𝐇𝐀𝐑𝐀𝐓𝐏𝐄 • 𝐕𝐈𝐏\n━━━━━━━━━━━━━━━━\n"
+        "Choose a duration to view its QR and exact rupee amount.\n"
+        "🕒 VIP activates after manual admin approval, not on UTR submission.",
+        reply_markup=InlineKeyboardMarkup(keys))
+
+
+async def bharatpe_checkout(u,c,plan):
+    if u.effective_chat.type!="private":
+        return
+    m=u.effective_message
+    if not bharatpe_enabled() or plan not in price_settings.BY_NAME:
+        await m.reply_text("BharatPe QR is unavailable. Open /plans again.")
+        return
+    rows=await db_query("SELECT price,days FROM plans WHERE name=%s AND price>0 AND days>0",(plan,))
+    if not rows:
+        await m.reply_text("Plan unavailable. Open /plans again.")
+        return
+    price,days=rows[0]
+    # Persist the quote before displaying payment instructions, including across deploys.
+    await db_query("INSERT INTO selected_payment_plan(uid,plan,quoted_price,quoted_days) VALUES (%s,%s,%s,%s) "
+                   "ON CONFLICT(uid) DO UPDATE SET plan=EXCLUDED.plan,quoted_price=EXCLUDED.quoted_price,quoted_days=EXCLUDED.quoted_days",
+                   (u.effective_user.id,plan,price,days))
+    try:
+        await m.reply_photo(photo=bharatpe_qr_id(),caption=(
+            "👑 𝐕𝐈𝐏 • 𝐐𝐑 𝐏𝐀𝐘𝐌𝐄𝐍𝐓\n━━━━━━━━━━━━━━━━\n"
+            f"💎 Plan: {days} days\n💰 Amount: ₹{price}\n\n"
+            "1. Scan the QR and pay the exact amount. Check the recipient before paying.\n"
+            "2. Send the actual 12-digit UTR/RRN here (no command needed).\n"
+            "3. Wait for the admin to check the received payment. VIP is not automatic.\n"
+            "Never send your UPI PIN or OTP."),
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("💬 Payment Help",callback_data="payhelp")],
+                                                [InlineKeyboardButton("‹ Change Plan",callback_data="bharatpe")]]))
+    except Exception:
+        logging.warning("BharatPe QR delivery unavailable")
+        await m.reply_text("QR could not be displayed. Do not pay until the QR and amount are visible. Contact admin or use Stars.")
+
+
+async def payment_qr_check(u,c):
+    # Legacy QR diagnostics are restricted to administrators in private chats.
+    # This is not a checkout or a method for purchasing VIP.
+    if not u.effective_user or not is_admin(u.effective_user.id) or u.effective_chat.type!="private":
+        return
+    m=u.effective_message
+    qr=os.getenv("BHARATPE_QR_FILE_ID","").strip()
+    if not qr:
+        await m.reply_text("🧾 Legacy QR: NOT CONFIGURED.\nSend a photo to this bot privately with caption /paymentqr, then set BHARATPE_QR_FILE_ID to the returned file ID and redeploy. Stars checkout remains available.")
+        return
+    import re
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,1024}",qr):
+        await m.reply_text("⚠️ Legacy QR: invalid file ID format. Send the QR photo to this bot with caption /paymentqr and use the returned file ID, not a link or a channel ID.")
+        return
+    try:
+        await m.reply_photo(photo=qr,caption="✅ Legacy QR loaded from deployment variables. Admin diagnostic only — not for new VIP purchases.\n"+("QR checkout: ON" if bharatpe_enabled() else "QR checkout: OFF"),protect_content=True)
+    except Exception:
+        logging.warning("Legacy QR diagnostic photo unavailable")
+        await m.reply_text("⚠️ Legacy QR could not be displayed. Ensure the file ID belongs to this bot, set BHARATPE_QR_FILE_ID again and redeploy. A temporary Telegram error is also possible. Stars checkout remains available.")
 
 
 async def previous_payment_help(u,c):
@@ -1680,8 +1814,9 @@ async def submit_utr(u,c):
         await m.reply_text("Payment setup pending.")
         return
     args=list(c.args or [])
+    selected=None
     if len(args)==1:
-        selected=sql("SELECT plan FROM selected_payment_plan WHERE uid=%s",(u.effective_user.id,))
+        selected=sql("SELECT plan,quoted_price,quoted_days FROM selected_payment_plan WHERE uid=%s",(u.effective_user.id,))
         if not selected:
             await m.reply_text(usage_examples.usage("utr"))
             return
@@ -1691,21 +1826,24 @@ async def submit_utr(u,c):
         return
     plan,utr=args
     plan=price_settings.normalize(plan)
-    rows=sql("SELECT price,days FROM plans WHERE name=%s",(plan,))
+    uid=u.effective_user.id
+    if selected is None:
+        selected=sql("SELECT plan,quoted_price,quoted_days FROM selected_payment_plan WHERE uid=%s",(uid,))
+    quote=selected[0] if selected and selected[0][0]==plan else None
+    rows=[(quote[1],quote[2])] if quote and quote[1] is not None and quote[2] is not None else sql("SELECT price,days FROM plans WHERE name=%s",(plan,))
     if not rows:
         await m.reply_text("Invalid plan.\n"+usage_examples.usage("utr"))
         return
     price,days=rows[0]
-    uid=u.effective_user.id
-    saved=sql("INSERT INTO payment_requests(uid,plan,price,days,utr) VALUES (%s,%s,%s,%s,%s) ON CONFLICT(utr) DO NOTHING RETURNING id",(uid,plan,price,days,utr))
+    saved=sql("INSERT INTO payment_requests(uid,plan,price,days,utr) VALUES (%s,%s,%s,%s,%s) ON CONFLICT(utr) DO NOTHING RETURNING id,price,days",(uid,plan,price,days,utr))
     if not saved:
-        saved=sql("SELECT id FROM payment_requests WHERE utr=%s AND uid=%s AND plan=%s AND status='pending'",(utr,uid,plan))
+        saved=sql("SELECT id,price,days FROM payment_requests WHERE utr=%s AND uid=%s AND plan=%s AND status='pending'",(utr,uid,plan))
         if not saved:
             await m.reply_text("UTR already submitted. Contact admin.")
             return
-    rid=saved[0][0]
+    rid,price,days=saved[0]
     try:
-        await c.bot.send_message(int(LOG_CHANNEL),f"#PaymentRequest\nUser: {uid}\nPlan: {plan}\nAmount: ₹{price}\nUTR: {utr}\nVerify actual received payment in BharatPe before approving.",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Accept",callback_data=f"payreview:yes:{rid}"),InlineKeyboardButton("Reject",callback_data=f"payreview:no:{rid}")]]))
+        await c.bot.send_message(int(LOG_CHANNEL),f"#PaymentRequest\nUser: {uid}\nPlan: {plan} ({days} days)\nAmount: ₹{price}\nUTR: {utr}\nVerify actual received amount and that this UTR belongs to this payment before approving.",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("✅ Accept",callback_data=f"payreview:yes:{rid}",style="success"),InlineKeyboardButton("❌ Reject",callback_data=f"payreview:no:{rid}",style="danger")]]))
     except Exception:
         await m.reply_text("Request saved but log delivery failed. Retry the same command.")
         return
@@ -2566,6 +2704,7 @@ async def admin_panel(m,edit=False):
     if getattr(getattr(m,"chat",None),"id",ADMIN)==ADMIN:
         clone_row.insert(0,InlineKeyboardButton("🤖 Clone Bot",callback_data="adm:clone"))
     keys.append(clone_row)
+    keys.append([InlineKeyboardButton("🧾 Legacy QR Check",callback_data="adm:paymentqr")])
     keys.append([InlineKeyboardButton("🛡 Extra Features",callback_data="adm:extras"),InlineKeyboardButton("📋 All Commands",callback_data="commands")])
     keys.append([InlineKeyboardButton("🛠 Bot Management",callback_data="adm:ops_menu"),InlineKeyboardButton("📅 Coming Soon",callback_data="adm:comingmanage")])
     keys.append([InlineKeyboardButton("🚩 File Reports",callback_data="mp:adminreports"),InlineKeyboardButton("🗄️ Database",callback_data="adm:db_page:0")])
@@ -3112,7 +3251,7 @@ async def upload(u,c):
         await m.reply_text("Set WELCOME_PHOTO_ID in Koyeb to:\n"+m.photo[-1].file_id)
         return
     if m.photo and (m.caption or "").strip()=="/paymentqr":
-        await m.reply_text("Legacy BHARATPE_QR_FILE_ID (not used for new digital Premium purchases):\n"+m.photo[-1].file_id+"\nExisting BharatPe receipts can be reviewed through UTR; new purchases use Stars.")
+        await m.reply_text("BHARATPE_QR_FILE_ID:\n"+m.photo[-1].file_id+"\nSet this in your deployment; /paymentqr checks the photo. Telegram requires Stars for digital purchases; QR checkout is disabled by default.")
         return
     origin=m.forward_origin
     if origin and getattr(getattr(origin,"chat",None),"type",None)=="channel":
@@ -3554,6 +3693,7 @@ def run_bot():
     app.add_handler(CommandHandler("supportcancel",support_cancel))
     app.add_handler(CommandHandler("utr",submit_utr))
     app.add_handler(CommandHandler("plans",plans_command))
+    app.add_handler(CommandHandler("paymentqr",payment_qr_check))
     app.add_handler(CommandHandler(["watchlist","history","redeem","gift","details","alerts","language","smartsearch","vip","coupon","coming","surprise"],vip_user_command))
     app.add_error_handler(capture_error)
     app.add_handler(CommandHandler("logs",logs_command))

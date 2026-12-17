@@ -71,9 +71,9 @@ async def update_prices(db, changes, stars=False):
 
 def help_text(stars=False):
     cmd="/setstars" if stars else "/setplans"
-    unit="Stars ⭐" if stars else "पुरानी BharatPe receipt ₹"
+    unit="Stars ⭐" if stars else "BharatPe receipt ₹"
     note=("New purchases use Telegram Stars; issued invoices retain their original price." if stars else
-          "₹ prices are only for historical BharatPe receipt review. New VIP purchases use /setstars prices.")
+          "₹ prices apply to BharatPe receipts and optional manual QR checkout. Stars prices are separate.")
     return (
         f"💎 PREMIUM PLAN PRICES • {unit}\n\n"
         f"{cmd} WEEK 1MONTH 2MONTH 3MONTH 6MONTH 12MONTH\n\n"
@@ -97,5 +97,5 @@ async def admin_prices(m,db,args,stars=False):
     await update_prices(db,changes,stars)
     rows=await all_prices(db)
     await m.reply_text("✅ Premium plan prices updated.\n\n"+
-                       ("⭐ Telegram Stars (new purchases)" if stars else "₹ Previous BharatPe receipt review")+
+                       ("⭐ Telegram Stars (new purchases)" if stars else "₹ BharatPe receipt / manual QR")+
                        "\n"+format_prices(rows,stars))
