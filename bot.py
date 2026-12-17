@@ -13,6 +13,7 @@ import clone_setup
 import vip_features
 import vip_reactions
 import media_spoilers
+import database_channels
 import movie_posts
 import extras
 import help_catalog
@@ -169,6 +170,7 @@ def setup():
     sql("ALTER TABLE index_checkpoint ADD COLUMN IF NOT EXISTS job_key TEXT")
     sql("ALTER TABLE index_checkpoint ADD COLUMN IF NOT EXISTS transport TEXT NOT NULL DEFAULT 'mtproto'")
     sql("CREATE TABLE IF NOT EXISTS index_channels (id BIGINT PRIMARY KEY, title TEXT NOT NULL)")
+    database_channels.setup(sql,INDEX_CHANNEL)
     sql("CREATE TABLE IF NOT EXISTS vip_reminders (uid BIGINT, expiry BIGINT, PRIMARY KEY(uid,expiry))")
     sql("CREATE TABLE IF NOT EXISTS maintenance_jobs (name TEXT PRIMARY KEY, last_run BIGINT NOT NULL)")
     sql("CREATE TABLE IF NOT EXISTS members (id BIGINT PRIMARY KEY, expiry BIGINT)")
@@ -945,6 +947,9 @@ async def buttons(u,c):
         action=d[4:]
         if action.startswith("ops_"):
             await ops_admin_action(u,c,action[4:])
+            return
+        if action.startswith("db_"):
+            await database_action(u,c,action[3:])
             return
         if action=="extras":
             await extras.admin_page(q.message,db_query,c)
@@ -2208,6 +2213,9 @@ async def index_wizard_input(u,c):
         index_wizard_clear(c)
         await m.reply_text("Index request expired. Start again with /index.")
         raise ApplicationHandlerStop
+    if state["stage"] in ("dbadd","dbremove"):
+        await database_input(u,c,state["stage"])
+        raise ApplicationHandlerStop
     if c.bot_data.get("index_running"):
         index_wizard_clear(c)
         await m.reply_text("An index is already running. Wait or use /indexstop.")
@@ -2250,7 +2258,7 @@ async def launch_index(c,channel,first,last,progress_message=None,register=False
     job=secrets.token_hex(8)
     # Save the checkpoint before scheduling the background job.
     if register:
-        sql("INSERT INTO index_channels(id,title) VALUES (%s,%s) ON CONFLICT(id) DO UPDATE SET title=EXCLUDED.title",(int(channel),title or channel))
+        sql(database_channels.REGISTER_SQL,(int(channel),title or channel))
     sql("INSERT INTO index_checkpoint(id,channel,next_id,last_id,resume_enabled,paused,job_key,transport) "
         "VALUES (1,%s,%s,%s,TRUE,FALSE,%s,%s) ON CONFLICT(id) DO UPDATE SET channel=EXCLUDED.channel,"
         "next_id=EXCLUDED.next_id,last_id=EXCLUDED.last_id,resume_enabled=TRUE,paused=FALSE,job_key=EXCLUDED.job_key,transport=EXCLUDED.transport",
@@ -2345,17 +2353,74 @@ async def range_worker(c,first,last,channel,job,progress_message=None,transport=
     await history_worker(c,first,last,sql,channel,LOG_CHANNEL,INDEX_ACCESS,recipient if is_admin(recipient) else ADMIN,send_log,job,progress_message,transport)
 
 
-async def indexed_channels(u,c):
+async def database_page(m,c,page=0):
+    rows,total,auto,files,page,pages=await database_channels.page(db_query,page)
+    lines=["🗄️ DATABASE MANAGEMENT",f"Active channels: {total} | Catalogue files: {files}",
+           "Auto Index: "+("ON" if auto else "OFF"),"",
+           "Channel counts include tracked files; older untracked entries remain searchable."]
+    for channel,title,count in rows:
+        lines.append(f"{str(title)[:60]} | {channel} | {count} files")
+    keys=[[InlineKeyboardButton("➕ Add Channel",callback_data="adm:db_add"),InlineKeyboardButton("➖ Remove Channel",callback_data="adm:db_remove")],
+          [InlineKeyboardButton("🔄 Auto Index: "+("ON" if auto else "OFF"),callback_data="adm:db_toggle")]]
+    nav=[]
+    if page>0: nav.append(InlineKeyboardButton("◀️",callback_data=f"adm:db_page:{page-1}"))
+    if page+1<pages: nav.append(InlineKeyboardButton("▶️",callback_data=f"adm:db_page:{page+1}"))
+    if nav: keys.append(nav)
+    keys.append([InlineKeyboardButton("🔄 Refresh",callback_data=f"adm:db_page:{page}"),InlineKeyboardButton("Back",callback_data="adm:refresh")])
+    await m.reply_text("\n".join(lines),reply_markup=InlineKeyboardMarkup(keys))
+
+
+async def database_action(u,c,action):
+    m=u.effective_message if getattr(u,"effective_message",None) else u.callback_query.message
+    if not is_admin(u.effective_user.id) or m.chat.type!="private":
+        return
+    if action in ("add","remove"):
+        if action=="remove" and c.bot_data.get("index_running"):
+            await m.reply_text("Stop or finish the current history index before removing a channel.")
+            return
+        reset_support(c)
+        vip_features.clear_state(c)
+        c.user_data["index_wizard"]={"stage":"db"+action,"at":time.time()}
+        await m.reply_text(
+            "Send a channel ID (-100...) or forward a post from a channel you have permission to distribute. Add the bot as admin first."
+            if action=="add" else "Send the channel ID to remove. Existing catalogue files will be kept.",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Cancel",callback_data="adm:db_page:0")]]))
+        return
+    index_wizard_clear(c)
+    if action=="toggle":
+        await db_query("UPDATE database_channel_settings SET auto_index=NOT auto_index WHERE id=1")
+        await database_page(m,c)
+    elif action.startswith("page:") and action[5:].isascii() and action[5:].isdigit() and len(action[5:])<=8:
+        await database_page(m,c,int(action[5:]))
+
+
+async def database_input(u,c,stage):
     m=u.effective_message
     if not is_admin(u.effective_user.id) or m.chat.type!="private":
         return
-    rows=sql("SELECT id,title FROM index_channels ORDER BY title LIMIT 100")
-    names=[f"{title or channel} ({channel})" for channel,title in rows]
-    if INDEX_CHANNEL and not any(str(i)==INDEX_CHANNEL for i,_ in rows):
-        names.append(f"Configured channel ({INDEX_CHANNEL})")
-    text="Indexed channels:\n\n"+("\n".join(names)[:3500] if names else "No channels yet. Use /index to add one.")
-    await m.reply_text(text)
+    try:
+        if stage=="dbadd":
+            chat=await authorized_index_channel(c,database_channels.reference(m))
+            await database_channels.register(db_query,chat)
+            message=f"✅ Channel added: {chat.title or chat.id}. New files are indexed when Auto Index is ON. Use /index for older files."
+        else:
+            if c.bot_data.get("index_running"):
+                await m.reply_text("Stop or finish the current history index first.")
+                return
+            cid=database_channels.numeric_id(m.text or "")
+            rows=await database_channels.remove(db_query,cid)
+            message="✅ Channel removed. Saved files kept." if rows else "Channel is not active."
+    except (ValueError,IndexChannelError) as exc:
+        await m.reply_text(str(exc) or "Invalid channel. Send its ID or forward its post.")
+        return
+    index_wizard_clear(c)
+    await m.reply_text(message,reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🗄️ Database Management",callback_data="adm:db_page:0")]]))
 
+
+async def indexed_channels(u,c):
+    m=u.effective_message
+    if is_admin(u.effective_user.id) and m.chat.type=="private":
+        await database_page(m,c)
 
 
 async def clone_setup_page(m,optional=False):
@@ -2482,7 +2547,7 @@ async def admin_panel(m,edit=False):
     keys.append(clone_row)
     keys.append([InlineKeyboardButton("🛡 Extra Features",callback_data="adm:extras"),InlineKeyboardButton("📋 All Commands",callback_data="commands")])
     keys.append([InlineKeyboardButton("🛠 Bot Management",callback_data="adm:ops_menu"),InlineKeyboardButton("📅 Coming Soon",callback_data="adm:comingmanage")])
-    keys.append([InlineKeyboardButton("🚩 File Reports",callback_data="mp:adminreports")])
+    keys.append([InlineKeyboardButton("🚩 File Reports",callback_data="mp:adminreports"),InlineKeyboardButton("🗄️ Database",callback_data="adm:db_page:0")])
     await m.reply_text(f"⚙️ ADMIN CONTROL PANEL\nUsers: {users[0]}\nNew users (24h): {users[1]}\nActive VIP: {members}\nCatalogue: {files}\nUse /commands for advanced controls. /logs for errors. /speed for response checks.",reply_markup=InlineKeyboardMarkup(keys))
 
 async def access_guard(u,c):
@@ -2733,9 +2798,10 @@ async def admin(u,c):
                 await resume_index(c,m)
             elif cmd in ("/indexstop","/indexcancel"):
                 if index_wizard_state(c):
+                    was_database=index_wizard_state(c)["stage"] in ("dbadd","dbremove")
                     index_wizard_clear(c)
                     await m.reply_text("Index request closed.")
-                    if cmd=="/indexcancel":
+                    if cmd=="/indexcancel" or was_database:
                         return
                 if c.bot_data.get("index_running"):
                     c.bot_data["index_stop"]=True
@@ -2797,6 +2863,7 @@ async def admin(u,c):
             return
         if cmd=="/admin":
             if m.chat.type=="private":
+                index_wizard_clear(c)
                 await admin_panel(m)
             return
         if cmd=="/addmovie":
@@ -2844,23 +2911,38 @@ def index_media(m):
     filename=media.file_name or ""
     caption=(m.caption or "").strip()
     name=filename or (caption.splitlines()[0] if caption else "")
-    if not name:
+    if not name or not media.file_unique_id or not media.file_id:
         return []
-    sql("UPDATE catalogue SET file_size=%s WHERE unique_file_id=%s AND file_size IS NULL",(media.file_size,media.file_unique_id))
-    return sql("INSERT INTO catalogue(name,description,file_id,kind,access,unique_file_id,file_size) VALUES (%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(unique_file_id) DO NOTHING RETURNING id",(name,caption,media.file_id,kind,INDEX_ACCESS,media.file_unique_id,media.file_size))
+    return sql(
+        "WITH allowed AS ("+database_channels.ACTIVE_SQL+"), "
+        "inserted AS (INSERT INTO catalogue(name,description,file_id,kind,access,unique_file_id,file_size) "
+        "SELECT %s,%s,%s,%s,%s,%s,%s FROM allowed ON CONFLICT(unique_file_id) DO NOTHING RETURNING id), "
+        "tracked AS (INSERT INTO catalogue_channel_files(channel_id,unique_file_id) SELECT %s,%s FROM allowed "
+        "ON CONFLICT DO NOTHING), repaired AS (UPDATE catalogue SET file_size=%s WHERE unique_file_id=%s "
+        "AND file_size IS NULL AND EXISTS(SELECT 1 FROM allowed)) SELECT id FROM inserted",
+        (m.chat_id,name,caption,media.file_id,kind,INDEX_ACCESS,media.file_unique_id,media.file_size,
+         m.chat_id,media.file_unique_id,media.file_size,media.file_unique_id))
+
 
 async def channel_index(u,c):
     m=u.channel_post
-    if m and INDEX_CHANNEL and str(m.chat_id)==INDEX_CHANNEL:
-        try:
-            rows=(await asyncio.to_thread(index_media, m))
-            if rows:
-                try: await vip_features.record_release(db_query,rows[0][0])
-                except Exception: logging.warning("Release alert event unavailable")
-            await send_log(c, f"Indexed file ID: {rows[0][0]}" if rows else "Duplicate or unnamed file skipped")
-        except Exception:
-            await send_log(c,"Channel indexing error")
-            raise
+    if not m or classify_message(m)[0]!="supported":
+        return
+    if not await db_query(database_channels.ACTIVE_SQL,(m.chat_id,)):
+        return
+    try:
+        await authorized_index_channel(c,m.chat_id)
+    except IndexChannelError:
+        return
+    try:
+        rows=await asyncio.to_thread(index_media,m)
+        if rows:
+            try: await vip_features.record_release(db_query,rows[0][0])
+            except Exception: logging.warning("Release alert event unavailable")
+        await send_log(c, f"Indexed file ID: {rows[0][0]}" if rows else "Duplicate or unnamed file skipped")
+    except Exception:
+        await send_log(c,"Channel indexing error")
+        raise
 
 def ai_photo_state(c):
     data=getattr(c,"user_data",None)
@@ -3046,7 +3128,7 @@ async def delete_worker(app):
 
 def backup_payload():
     import json,gzip
-    tables=("support_rate","users","members","plans","catalogue","stars_orders","payment_requests","fsub_channels","fsub_settings","fsub_env_state","delete_settings","pending_deletes","verification_settings","verified_users","filter_groups","search_preferences","selected_payment_plan","index_checkpoint","index_channels","vip_reminders","bot_preferences","banned_users","movie_requests","movie_popularity","ai_photo_usage","stream_settings","clone_assignments")+vip_features.BACKUP_TABLES+movie_posts.BACKUP_TABLES+extras.BACKUP_TABLES+operations.BACKUP_TABLES+member_plus.BACKUP_TABLES
+    tables=("support_rate","users","members","plans","catalogue","stars_orders","payment_requests","fsub_channels","fsub_settings","fsub_env_state","delete_settings","pending_deletes","verification_settings","verified_users","filter_groups","search_preferences","selected_payment_plan","index_checkpoint","index_channels","database_channel_settings","catalogue_channel_files","vip_reminders","bot_preferences","banned_users","movie_requests","movie_popularity","ai_photo_usage","stream_settings","clone_assignments")+vip_features.BACKUP_TABLES+movie_posts.BACKUP_TABLES+extras.BACKUP_TABLES+operations.BACKUP_TABLES+member_plus.BACKUP_TABLES
     with psycopg.connect(os.environ["DATABASE_URL"],sslmode="require") as db:
         with db.cursor() as cur:
             cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
@@ -3121,7 +3203,7 @@ async def shutdown_delete(app):
     preview_mt=app.bot_data.pop("preview_mt_service",None)
     if preview_mt:
         await preview_mt.close()
-    for key in ("maintenance_task","resume_task","schedule_task"):
+    for key in ("maintenance_task","auto_resume_task","resume_task","schedule_task"):
         task=app.bot_data.get(key)
         if task:
             task.cancel()
@@ -3132,6 +3214,49 @@ async def shutdown_delete(app):
         task.cancel()
         import asyncio
         await asyncio.gather(task,return_exceptions=True)
+
+async def auto_resume_index(app):
+    """Recover from deploy/restart without resetting a durable checkpoint."""
+    from types import SimpleNamespace
+    ctx=SimpleNamespace(bot=app.bot,bot_data=app.bot_data)
+    while True:
+        try:
+            rows=await db_query("SELECT channel,transport,job_key FROM index_checkpoint WHERE id=1 AND resume_enabled AND NOT paused AND next_id<=last_id")
+            if not rows or app.bot_data.get("index_running"):
+                return
+            channel,transport,previous_job=rows[0]
+            await authorized_index_channel(ctx,int(channel))
+            if transport=="mtproto" and not index_credentials_ready():
+                raise ValueError("MTProto credentials unavailable")
+            if transport=="botapi" and index_credentials_ready():
+                transport="mtproto"
+            if app.bot_data.get("index_running"):
+                return
+            job=secrets.token_hex(8)
+            app.bot_data.update(index_running=True,index_stop=False,index_job=job)
+            try:
+                # Compare-and-swap ownership and use the latest committed cursor.
+                # Never overwrite a manual pause/cancel or a newer index job.
+                claimed=await db_query(
+                    "UPDATE index_checkpoint SET job_key=%s,transport=%s WHERE id=1 AND channel=%s "
+                    "AND job_key IS NOT DISTINCT FROM %s AND resume_enabled AND NOT paused "
+                    "AND next_id<=last_id RETURNING next_id,last_id",
+                    (job,transport,str(channel),previous_job))
+                if claimed and not app.bot_data.get("index_stop"):
+                    first,last=claimed[0]
+                    app.bot_data["resume_task"]=asyncio.create_task(range_worker(ctx,first,last,str(channel),job,transport=transport))
+                    return
+            finally:
+                if "resume_task" not in app.bot_data and app.bot_data.get("index_job")==job:
+                    app.bot_data.pop("index_job",None)
+                    app.bot_data["index_running"]=False
+            return
+        except Exception:
+            # Keep the saved checkpoint on temporary startup/network failure.
+            # Admin pause/cancel is checked again before each retry.
+            logging.warning("Automatic index resume waiting for channel/database access")
+            await asyncio.sleep(30)
+
 
 async def startup(app):
     import asyncio
@@ -3160,21 +3285,7 @@ async def startup(app):
     app.bot_data["delete_task"]=asyncio.create_task(delete_worker(app))
     app.bot_data["maintenance_task"]=asyncio.create_task(maintenance_worker(app))
     app.bot_data["schedule_task"]=asyncio.create_task(operations.schedule_worker(app,db_query))
-    rows=sql("SELECT channel,next_id,last_id,transport FROM index_checkpoint WHERE id=1 AND resume_enabled AND next_id<=last_id")
-    if rows:
-        from types import SimpleNamespace
-        channel,first,last,transport=rows[0]
-        ctx=SimpleNamespace(bot=app.bot,bot_data=app.bot_data)
-        try:
-            await authorized_index_channel(ctx,int(channel))
-            if transport=="mtproto" and not index_credentials_ready():
-                raise ValueError("MTProto credentials unavailable")
-            if transport=="botapi" and index_credentials_ready():
-                transport="mtproto"
-            await launch_index(ctx,channel,first,last,transport=transport)
-        except Exception:
-            sql("UPDATE index_checkpoint SET resume_enabled=FALSE,paused=TRUE WHERE id=1")
-            logging.warning("Automatic index resume needs admin intervention")
+    app.bot_data["auto_resume_task"]=asyncio.create_task(auto_resume_index(app))
     from datetime import datetime
     from zoneinfo import ZoneInfo
     if LOG_CHANNEL:

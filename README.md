@@ -5,6 +5,10 @@ features. This is a compatibility implementation, not an unmodified clone of
 [Biisal Filter Bot](https://github.com/biisal/biisal-filter-bot).
 Only index and distribute media you own or are authorized to distribute.
 
+## Multiple database channels
+
+Open `/admin` → **Database** (or `/channel`). Add a channel by numeric ID or forwarded post, after adding the bot as administrator and confirming you have permission to distribute its media. Registered channels receive automatic indexing of supported new posts by default; **Auto Index** toggles this globally. Use `/index` for older posts, one historical scan at a time. A running scan automatically resumes from the last committed message after redeploy or restart; manual pause/cancel is respected and a temporary startup failure is retried. Removing a channel disables future indexing and cancels its unfinished checkpoint without deleting saved files. Settings persist across restarts, including removal of a channel initially configured by environment variable. Counts show tracked unique files per channel; historical catalogue rows with no recorded source are preserved and can be attributed by re-indexing their channel. The same file can count in multiple channels but appears only once in the catalogue.
+
 ## Deploy on Koyeb
 
 Keep your existing Dockerfile-based service, branch, environment variables, and Neon database.
@@ -41,7 +45,7 @@ service's exposed HTTP port to this value.
 | --- | --- |
 | `API_ID` | Numeric Telegram API ID from my.telegram.org. Set both this and API_HASH for MTProto history indexing, browser streaming/download and video quality preview/thumbnail. |
 | `API_HASH` | Matching Telegram API hash from my.telegram.org. Secret. Without the pair, history indexing can use slower Bot API mode and media preview/browser streaming are unavailable. |
-| `INDEX_CHANNEL_ID` | Numeric authorized source channel ID, e.g. `-1001234567890`; enables automatic processing of new posts in this channel. Add the bot as an admin. Historical /index can also select another accessible authorized channel. |
+| `INDEX_CHANNEL_ID` | Optional initial authorized source channel ID, e.g. `-1001234567890`. Add the bot as admin. Manage more sources in /channel without changing Koyeb variables. |
 | `LOG_CHANNEL_ID` | Numeric private log channel ID; required for previous BharatPe receipt/UTR review and optional log notifications. Give the bot permission to post; choose a channel visible only to trusted administrators. |
 | `AUTH_CHANNEL` | Numeric required-join channel/group ID. Configure only if you want Force Subscribe. Make the bot admin in that chat. |
 | `AUTH_CHANNEL_LINK` | Correct public Telegram join URL or private invite for AUTH_CHANNEL; optional if the bot can resolve or create a join link. Do not set a link without the ID. |
