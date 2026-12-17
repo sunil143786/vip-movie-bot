@@ -1966,10 +1966,24 @@ async def previous_payment_help(u,c):
     if not LOG_CHANNEL:
         await u.effective_message.reply_text("Payment receipt review is unavailable. Contact admin.")
         return
+    if bharatpe_enabled():
+        # The QR menu already lists all rupee plans. Do not duplicate that
+        # catalogue in this legacy receipt-review screen or reset a saved quote.
+        keys=[
+            [InlineKeyboardButton("📲 Open BharatPe QR checkout",callback_data="bharatpe",style="success")],
+            [InlineKeyboardButton("💬 Payment Support",callback_data="support")],
+            [InlineKeyboardButton("‹ Back to VIP Plans",callback_data="plans")],
+        ]
+        await u.effective_message.reply_text(
+            "🧾 𝐉𝐊 • 𝐏𝐀𝐘𝐌𝐄𝐍𝐓 𝐑𝐄𝐕𝐈𝐄𝐖\n━━━━━━━━━━━━━━━━\n"
+            "✅ Already paid?\n"
+            "🔢 Send your actual 12-digit UTR if you already selected a plan.\n"
+            "💬 For an older receipt without a selected plan, contact Payment Support.\n"
+            "🕒 VIP activates after admin approval.",
+            reply_markup=InlineKeyboardMarkup(keys))
+        return
     keys=[[InlineKeyboardButton(f"{days} days • ₹{price}",callback_data=f"utrplan:{plan}")] for plan,price,days in sql("SELECT name,price,days FROM plans ORDER BY days")]
     keys.append([InlineKeyboardButton("⭐ Buy Premium with Stars",callback_data="plans")])
-    if bharatpe_enabled():
-        keys.insert(0,[InlineKeyboardButton("📲 Open BharatPe QR checkout",callback_data="bharatpe",style="success")])
     await u.effective_message.reply_text("🧾 𝐉𝐊 • 𝐏𝐑𝐄𝐕𝐈𝐎𝐔𝐒 𝐏𝐀𝐘𝐌𝐄𝐍𝐓\n━━━━━━━━━━━━━━━━\n💳 Already paid via BharatPe?\n1. Select your previously paid plan.\n2. Send the actual 12-digit UTR.\n3. Wait for admin approval.\n\nThis menu reviews existing payments, not a new purchase.",reply_markup=InlineKeyboardMarkup(keys))
 
 

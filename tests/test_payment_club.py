@@ -65,6 +65,22 @@ class PaymentClubTests(unittest.IsolatedAsyncioTestCase):
         keys=m.reply_text.await_args.kwargs["reply_markup"].inline_keyboard
         self.assertTrue({"bharatpe","payplan:month"}.issubset({b.callback_data for row in keys for b in row}))
 
+    async def test_qr_enabled_legacy_menu_has_no_duplicate_plan_rows(self):
+        u,c,m=self.update(bot.ADMIN+1)
+        with patch.dict(os.environ,{"BHARATPE_QR_FILE_ID":"example_file_id","BHARATPE_CHECKOUT":"on"}),patch.object(bot,"LOG_CHANNEL","-100123"),patch.object(bot,"sql") as sql:
+            await bot.previous_payment_help(u,c)
+        sql.assert_not_called()
+        keys=m.reply_text.await_args.kwargs["reply_markup"].inline_keyboard
+        self.assertEqual([key.callback_data for row in keys for key in row],["bharatpe","support","plans"])
+        self.assertIn("actual 12-digit UTR",m.reply_text.await_args.args[0])
+
+    async def test_qr_plan_selection_remains_available(self):
+        u,c,m=self.update(bot.ADMIN+1)
+        with patch.dict(os.environ,{"BHARATPE_QR_FILE_ID":"example_file_id","BHARATPE_CHECKOUT":"on"}),patch.object(bot,"LOG_CHANNEL","-100123"),patch.object(bot,"db_query",AsyncMock(return_value=[("month",49,30)])):
+            await bot.bharatpe_plans(u,c)
+        keys=m.reply_text.await_args.kwargs["reply_markup"].inline_keyboard
+        self.assertIn("bharatplan:month",[key.callback_data for row in keys for key in row])
+
     async def test_qr_requires_configuration_and_private_chat(self):
         for enabled,log,chat in (("off","-100123","private"),("on","","private"),("on","-100123","group")):
             u,c,m=self.update(bot.ADMIN+1,chat)
