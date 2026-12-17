@@ -89,7 +89,7 @@ class TestBotApiIndex(unittest.IsolatedAsyncioTestCase):
         queries=[]
         def sql(q,args=()):
             queries.append((q,args))
-            if q.startswith("INSERT INTO catalogue"):return [(1,)]
+            if q.startswith("WITH checkpoint AS (SELECT"):return [(1,)]
             if q.startswith("SELECT paused"):return [(False,)]
             return []
         # Mock the clock instead of real per-message delays.

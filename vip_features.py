@@ -13,6 +13,7 @@ import httpx
 import usage_examples
 import price_settings
 import locale_ui
+import vip_welcome
 from telegram import InlineKeyboardButton as B, InlineKeyboardMarkup as M, LabeledPrice
 
 SCHEMA = (
@@ -183,7 +184,8 @@ async def redeem(m,db,uid,value,lang):
                   (code_hash(value),now,uid,now,now,now))
     if not rows:
         await m.reply_text(tr(lang,"Code expired, exhausted, invalid, or already redeemed.","कूपन समाप्त, गलत या पहले इस्तेमाल हो चुका है।"));return
-    await m.reply_text(tr(lang,"👑 Premium activated!","👑 प्रीमियम सक्रिय हो गया!"),reply_markup=M([[B(tr(lang,"👑 My VIP","👑 मेरा VIP"),callback_data="vf:vip")]]))
+    await vip_welcome.reply(m,uid,rows[0][0],"redeem",getattr(getattr(m,"from_user",None),"first_name",None),lang)
+    return True
 
 
 async def gift_recipient(m,db,uid,value,lang,plans):
@@ -358,11 +360,12 @@ async def make_coupon(m,db,args,plans,now=None):
 
 
 async def apply_coupon(u,c,db,value,now=None):
+    import vip_reactions
     now=int(time.time()) if now is None else now
     m=u.effective_message
     uid=u.effective_user.id
     if not re.fullmatch(r"VC-[A-Fa-f0-9]{16}",value.strip(),re.IGNORECASE):
-        await m.reply_text("Invalid discount coupon. Example format: VC-0123456789ABCDEF (sample only). Use /redeem for free VIP codes beginning VJ-.");return
+        await m.reply_text("Invalid discount coupon. Example format: VC-0123456789ABCDEF (sample only). Use /redeem for free VIP codes beginning VJ-.");vip_reactions.for_update(u,c,"invalid",db);return
     digest=code_hash(value);payload=secrets.token_urlsafe(24)
     # Claim and decrement atomically; the existing Stars checkout checks exact payer and price.
     rows=await db("WITH eligible AS (SELECT digest,price,days FROM vip_discount_codes WHERE digest=%s AND remaining>0 AND expires>%s "
@@ -372,10 +375,11 @@ async def apply_coupon(u,c,db,value,now=None):
                   "ordered AS (INSERT INTO stars_orders(payload,uid,price,days) SELECT payload,uid,price,days FROM used RETURNING payload,price,days) SELECT payload,price,days FROM ordered",
                   (digest,now,uid,uid,uid,payload))
     if not rows:
-        await m.reply_text("Coupon is invalid, expired, exhausted or already reserved. If you already created an invoice, use that invoice or contact Support.");return
+        await m.reply_text("Coupon is invalid, expired, exhausted or already reserved. If you already created an invoice, use that invoice or contact Support.");vip_reactions.for_update(u,c,"invalid",db);return
     payload,price,days=rows[0]
     try:
         await c.bot.send_invoice(chat_id=uid,title=f"Discount VIP • {days} days",description=f"One-time coupon purchase: {days} days VIP for {price} Stars. No automatic renewal.",payload=payload,provider_token="",currency="XTR",prices=[LabeledPrice("Discount VIP",amount=price)])
+        vip_reactions.for_update(u,c,"coupon",db)
     except Exception:
         await m.reply_text("Invoice could not be displayed. Your reservation was recorded; contact Support before trying to pay again.")
 
@@ -386,7 +390,10 @@ async def input_text(u,c,db,value,plans):
     clear_state(c)
     if state.get("until",0)<time.time() or not private(u): return False
     uid=u.effective_user.id;m=u.effective_message;lang=await lang_for(db,uid)
-    if state["kind"]=="redeem":await redeem(m,db,uid,value,lang)
+    if state["kind"]=="redeem":
+        import vip_reactions
+        success=await redeem(m,db,uid,value,lang)
+        vip_reactions.for_update(u,c,"premium" if success else "invalid",db,True if success else None)
     elif state["kind"]=="coupon":await apply_coupon(u,c,db,value)
     elif state["kind"]=="gift":await gift_recipient(m,db,uid,value,lang,plans)
     elif state["kind"]=="details":await movie_details(m,value[:150],lang)

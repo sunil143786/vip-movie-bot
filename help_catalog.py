@@ -116,6 +116,7 @@ ADMIN_SECTIONS = (
         ("setprice", "[PLAN PRICE]", "Set or view legacy receipt prices; six amounts also accepted"),
         ("setplans", "[SIX PRICES]", "Set all six legacy receipt prices in rupees"),
         ("setstars", "[SIX PRICES]", "Set or view six Telegram Stars prices for new purchases"),
+        ("paymentqr", "", "Privately test the configured legacy QR photo (admin only)"),
         ("makecode", "DAYS [USES] [HOURS]", "Generate a VIP redemption code (defaults: 1 use, 24h)"),
         ("makecoupon", "PLAN PERCENT USES HOURS", "Create a Stars discount coupon"),
         ("verifyon", "", "Enable single-step verification"),

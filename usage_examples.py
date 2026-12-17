@@ -35,7 +35,7 @@ EXAMPLES = {
     "addvip": ("USER_ID PLAN", "/addvip 123456789 month", "Replace the sample ID. Plans: week, month, 2month, quarter, 6month, year."),
     "removevip": ("USER_ID", "/removevip 123456789", "Replace the sample with the intended member's ID."),
     "setprice": ("[PLAN PRICE]", "/setprice month 29", "Legacy receipt price in rupees; this does not change Telegram Stars prices."),
-    "setplans": ("[SIX PRICES]", "/setplans 21 41 81 149 349 599", "Six rupee prices in duration order: week, 1, 2, 3, 6, 12 months. Legacy receipts only."),
+    "setplans": ("[SIX PRICES]", "/setplans 21 41 81 149 349 599", "Six rupee prices in duration order: week, 1, 2, 3, 6, 12 months. BharatPe receipts and optional QR checkout."),
     "setstars": ("[SIX PRICES]", "/setstars 21 41 81 149 349 599", "Six Stars prices for new VIP purchases (not rupees)."),
     "makecode": ("DAYS [USES] [HOURS]", "/makecode 30 5 24", "30 days VIP for up to 5 members; redeem within 24 hours."),
     "makecoupon": ("PLAN PERCENT USES HOURS", "/makecoupon month 20 5 24", "20% off the month Stars plan, 5 invoice reservations, valid 24 hours. Plans: week, month, 2month, quarter, 6month, year."),

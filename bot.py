@@ -11,6 +11,11 @@ import media_stream
 import force_subscribe
 import clone_setup
 import vip_features
+import vip_reactions
+import vip_welcome
+from smart_cache import SearchCache
+import media_spoilers
+import database_channels
 import movie_posts
 import extras
 import help_catalog
@@ -76,6 +81,7 @@ async def send_log(c, message):
         logging.warning("Log channel delivery failed")
 
 DB_POOL=None
+SEARCH_CACHE=SearchCache()
 
 
 def sql(query, args=()):
@@ -89,7 +95,10 @@ def sql(query, args=()):
                 cur.execute(query, args)
             else:
                 cur.execute(query)
-            return cur.fetchall() if cur.description else []
+            rows=cur.fetchall() if cur.description else []
+    # Only invalidate after the transaction successfully commits.
+    SEARCH_CACHE.after_write(query)
+    return rows
 
 
 async def db_query(query,args=()):
@@ -130,6 +139,8 @@ class UserUpdateProcessor(BaseUpdateProcessor):
 STARS_PLANS = price_settings.DEFAULT_STARS
 
 def setup():
+    vip_reactions.setup(sql)
+    media_spoilers.setup(sql)
     sql("CREATE TABLE IF NOT EXISTS support_rate (uid BIGINT PRIMARY KEY,last_sent BIGINT NOT NULL,day BIGINT NOT NULL,daily_count INTEGER NOT NULL)")
     sql("CREATE TABLE IF NOT EXISTS stream_settings (id INTEGER PRIMARY KEY, enabled BOOLEAN NOT NULL DEFAULT TRUE)")
     sql("INSERT INTO stream_settings VALUES (1,TRUE) ON CONFLICT(id) DO NOTHING")
@@ -138,6 +149,8 @@ def setup():
     sql("CREATE TABLE IF NOT EXISTS ai_photo_usage (day DATE PRIMARY KEY, total INTEGER NOT NULL, user_counts JSONB NOT NULL)")
     sql("CREATE TABLE IF NOT EXISTS stars_orders (payload TEXT PRIMARY KEY, uid BIGINT NOT NULL, price INTEGER NOT NULL, days INTEGER NOT NULL, charge TEXT UNIQUE)")
     sql("CREATE TABLE IF NOT EXISTS selected_payment_plan (uid BIGINT PRIMARY KEY, plan TEXT NOT NULL)")
+    sql("ALTER TABLE selected_payment_plan ADD COLUMN IF NOT EXISTS quoted_price INTEGER")
+    sql("ALTER TABLE selected_payment_plan ADD COLUMN IF NOT EXISTS quoted_days INTEGER")
     sql("CREATE TABLE IF NOT EXISTS bot_preferences (id INTEGER PRIMARY KEY, maintenance BOOLEAN NOT NULL DEFAULT FALSE, welcome TEXT NOT NULL)")
     sql("INSERT INTO bot_preferences VALUES (1,FALSE,%s) ON CONFLICT DO NOTHING",("✦ VJ • SMART FILTER\n\nSend a movie name to search the catalogue.",))
     sql("CREATE TABLE IF NOT EXISTS banned_users (uid BIGINT PRIMARY KEY)")
@@ -165,6 +178,7 @@ def setup():
     sql("ALTER TABLE index_checkpoint ADD COLUMN IF NOT EXISTS job_key TEXT")
     sql("ALTER TABLE index_checkpoint ADD COLUMN IF NOT EXISTS transport TEXT NOT NULL DEFAULT 'mtproto'")
     sql("CREATE TABLE IF NOT EXISTS index_channels (id BIGINT PRIMARY KEY, title TEXT NOT NULL)")
+    database_channels.setup(sql,INDEX_CHANNEL)
     sql("CREATE TABLE IF NOT EXISTS vip_reminders (uid BIGINT, expiry BIGINT, PRIMARY KEY(uid,expiry))")
     sql("CREATE TABLE IF NOT EXISTS maintenance_jobs (name TEXT PRIMARY KEY, last_run BIGINT NOT NULL)")
     sql("CREATE TABLE IF NOT EXISTS members (id BIGINT PRIMARY KEY, expiry BIGINT)")
@@ -221,17 +235,21 @@ def active(uid):
     return bool(sql("SELECT id FROM members WHERE id=%s AND expiry>%s",(uid,int(time.time()))))
 
 def home(username,lang="en"):
+    """Main Telegram keyboard; colours depend on the user's Telegram client."""
     t=lambda en,hi:vip_features.tr(lang,en,hi)
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton(t("⇆ ᴀᴅᴅ ᴍᴇ ᴛᴏ ʏᴏᴜʀ ɢʀᴏᴜᴘ ⇆","⇆ ग्रुप में जोड़ें ⇆"),url=f"https://t.me/{username}?startgroup=start")],
-        [InlineKeyboardButton(t("⚙️ ꜰᴇᴀᴛᴜʀᴇs","⚙️ सुविधाएँ"),callback_data="features"),InlineKeyboardButton(t("💎 ʙᴜʏ ᴘʀᴇᴍɪᴜᴍ","💎 प्रीमियम लें"),callback_data="plans")],
-        [InlineKeyboardButton(t("✍️ sᴛʏʟɪsʜ ꜰᴏɴᴛs","✍️ फ़ॉन्ट"),callback_data="font"),InlineKeyboardButton(t("🔊 ᴠᴏɪᴄᴇ","🔊 आवाज़"),callback_data="voice")],
-        [InlineKeyboardButton(t("🤖 ᴀɪ ᴘʜᴏᴛᴏ","🤖 AI फोटो"),callback_data="aiphoto")],
-        [InlineKeyboardButton(t("ℹ️ ᴀʙᴏᴜᴛ","ℹ️ जानकारी"),callback_data="about"),InlineKeyboardButton(t("📮 ʀᴇǫᴜᴇsᴛ","📮 अनुरोध"),callback_data="requestmovie")],
-        [InlineKeyboardButton(t("🆕 ʀᴇᴄᴇɴᴛ","🆕 नई फ़ाइलें"),callback_data="all"),InlineKeyboardButton(t("🔥 ᴛʀᴇɴᴅɪɴɢ","🔥 लोकप्रिय"),callback_data="trending")],
-        [InlineKeyboardButton(t("⚡ Advanced Features","⚡ एडवांस सुविधाएँ"),callback_data="advanced")],
+        [InlineKeyboardButton(t("👥 ADD ME TO YOUR GROUP","👥 ग्रुप में जोड़ें"),url=f"https://t.me/{username}?startgroup=start",style="success")],
+        [InlineKeyboardButton(t("⚙️ FEATURES","⚙️ सुविधाएँ"),callback_data="features",style="primary"),
+         InlineKeyboardButton(t("💎 BUY PREMIUM","💎 प्रीमियम लें"),callback_data="plans",style="success")],
+        [InlineKeyboardButton(t("✍️ STYLISH FONTS","✍️ फ़ॉन्ट"),callback_data="font",style="primary"),
+         InlineKeyboardButton(t("🎙️ VOICE","🎙️ आवाज़"),callback_data="voice",style="primary")],
+        [InlineKeyboardButton(t("🤖 AI PHOTO","🤖 AI फोटो"),callback_data="aiphoto",style="primary")],
+        [InlineKeyboardButton(t("ℹ️ ABOUT","ℹ️ जानकारी"),callback_data="about"),
+         InlineKeyboardButton(t("📮 REQUEST","📮 अनुरोध"),callback_data="requestmovie",style="success")],
+        [InlineKeyboardButton(t("🆕 RECENT","🆕 नई फ़ाइलें"),callback_data="all"),
+         InlineKeyboardButton(t("🔥 TRENDING","🔥 लोकप्रिय"),callback_data="trending",style="primary")],
+        [InlineKeyboardButton(t("⚡ ADVANCED FEATURES","⚡ एडवांस सुविधाएँ"),callback_data="advanced",style="primary")],
     ])
-
 
 def advanced_menu(lang="en"):
     """Keep all secondary member actions in a single accessible submenu."""
@@ -470,6 +488,8 @@ async def start(u,c):
     vip_features.clear_state(c)
     if u.effective_chat.type!="private":
         enabled=await asyncio.to_thread(group_filter_enabled,u.effective_chat.id)
+        if enabled:
+            vip_reactions.for_update(u,c,"welcome",db_query)
         await u.effective_message.reply_text(
             "✅ Group auto-filter ON. Type a title directly; receive matching files in private chat." if enabled else
             "Group auto-filter is OFF. Ask a group administrator if you want to enable it.",
@@ -519,24 +539,26 @@ async def start(u,c):
     greeting="GOOD MORNING ☀️" if hour<12 else "GOOD AFTERNOON 🌤️" if hour<17 else "GOOD EVENING 🌆" if hour<21 else "GOOD NIGHT 🌙"
     name=escape((u.effective_user.first_name or "Member")[:80])
     lang,is_premium=await vip_features.welcome_status(db_query,u.effective_user.id)
+    vip_reactions.for_update(u,c,"welcome",db_query,is_premium)
     welcome=(await db_query("SELECT welcome FROM bot_preferences WHERE id=1"))[0][0]
     caption=(
-        f"<b>👑 Jai Shree Krishna, {name}{' • VIP' if is_premium else ''} — {greeting}!</b>\n\n"
-        "<blockquote><b>𓆩 VIP MOVIE CLUB 𓆪</b>\n"
-        +vip_features.tr(lang,"Send a movie or series name to search the catalogue.","फ़िल्म या सीरीज़ का नाम भेजकर खोजें।")+"</blockquote>\n"
-        +"<blockquote>"+vip_features.tr(lang,"Premium members get verification-free access, Fonts, Voice and AI Photo. Verification appears when a file requires it.","प्रीमियम में बिना वेरिफिकेशन फ़ाइल, फ़ॉन्ट, आवाज़ और AI फोटो।")+"</blockquote>"
+        f'<b>👑 Jai Shree Krishna, <a href="tg://user?id={uid}">{name}</a>{" 💎" if is_premium else ""}!</b>\n'
+        f'<b>✨ {greeting}</b>\n\n'
+        '<b>🎬 𝐖𝐄𝐋𝐂𝐎𝐌𝐄 𝐓𝐎 𝐕𝐈𝐏 𝐂𝐋𝐔𝐁</b>\n\n'
+        +vip_features.tr(lang,"🔎 Send any Movie or Series name.","🔎 कोई भी फ़िल्म या सीरीज़ का नाम भेजें।")+"\n"
+        +vip_features.tr(lang,"💎 Premium members skip verification.","💎 प्रीमियम में वेरिफिकेशन नहीं।")+"\n"
+        +vip_features.tr(lang,"⚡ Search • Stream • Download.","⚡ खोजें • देखें • डाउनलोड करें।")+"\n"
+        +vip_features.tr(lang,"Verification appears when a file requires it.","ज़रूरत पड़ने पर ही वेरिफिकेशन होगा।")
     )
     cleanup_enabled,cleanup_minutes=(await db_query("SELECT enabled,minutes FROM delete_settings WHERE id=1"))[0]
     if cleanup_enabled:
         caption+="\n\n"+vip_features.tr(lang,f"🕒 Chat messages auto-delete after {cleanup_minutes} minutes.",f"🕒 चैट संदेश {cleanup_minutes} मिनट बाद हट जाएंगे।")
-    if new:
-        caption+="\n\n"+vip_features.tr(lang,"👋 Welcome! Open Advanced Features for member tools and Support.","👋 स्वागत है! एडवांस सुविधाओं में सभी विकल्प और सहायता मिलेंगे।")
     if welcome.strip() and welcome.strip()!="✦ VJ • SMART FILTER\n\nSend a movie name to search the catalogue.":
         caption+="\n\n"+escape(welcome[:220])
     photo=os.getenv("WELCOME_PHOTO_ID","").strip()
     if photo:
         try:
-            await u.effective_message.reply_photo(photo,caption=caption,parse_mode="HTML",reply_markup=home(c.bot.username,lang))
+            await u.effective_message.reply_photo(photo,caption=caption,parse_mode="HTML",reply_markup=home(c.bot.username,lang),**media_spoilers.send_kwargs(c,"photo"))
             return
         except Exception:
             logging.warning("Welcome photo unavailable")
@@ -551,6 +573,19 @@ def size_label(size):
     return f"[{size} B] "
 
 def search_result_data(mode,name,page,selections,strict=False,suggest=True):
+    # Keep result-link preference live; cached values are only catalogue metadata.
+    # Access checks and per-user state are never cached.
+    key=(mode,name.casefold(),page,tuple(sorted(selections.items())),strict,suggest)
+    generation,cached=SEARCH_CACHE.lookup(key) if name.strip() else (None,None)
+    if cached is None:
+        cached=_uncached_search_result(mode,name,page,selections,strict,suggest)
+        if generation is not None:
+            SEARCH_CACHE.save(key,generation,cached)
+    links_mode=sql("SELECT result_links FROM search_preferences WHERE id=1")[0][0]
+    return (*cached,links_mode)
+
+
+def _uncached_search_result(mode,name,page,selections,strict=False,suggest=True):
     import re
     where,args=build_where(mode,name,selections)
     if strict:
@@ -590,8 +625,7 @@ def search_result_data(mode,name,page,selections,strict=False,suggest=True):
     pages=max(1,(total+PAGE_SIZE-1)//PAGE_SIZE)
     page=max(0,min(page,pages-1))
     rows=sql("SELECT id,name,file_size FROM catalogue WHERE "+where+" ORDER BY id DESC LIMIT %s OFFSET %s",args+[PAGE_SIZE,page*PAGE_SIZE])
-    links_mode=sql("SELECT result_links FROM search_preferences WHERE id=1")[0][0]
-    return total,pages,page,rows,corrected,suggestions,links_mode
+    return total,pages,page,rows,corrected,suggestions
 
 
 def result_requester(user):
@@ -694,6 +728,10 @@ async def listing(m,c,mode="all",name="",page=0,edit=False,quality="all",languag
         await m.edit_text(text,parse_mode="HTML",disable_web_page_preview=True,reply_markup=InlineKeyboardMarkup(keys))
     else:
         await m.reply_text(text,parse_mode="HTML",disable_web_page_preview=True,reply_markup=InlineKeyboardMarkup(keys))
+        user=getattr(m,"from_user",None)
+        if user and not getattr(user,"is_bot",False) and not getattr(m,"sender_chat",None):
+            event=("found" if rows else "missing") if name else "search"
+            vip_reactions.schedule(c,m,event,getattr(user,"id",None),db_query)
     return True
 
 
@@ -930,7 +968,18 @@ async def buttons(u,c):
         if action.startswith("ops_"):
             await ops_admin_action(u,c,action[4:])
             return
+        if action.startswith("db_"):
+            await database_action(u,c,action[3:])
+            return
         if action=="extras":
+            await extras.admin_page(q.message,db_query,c)
+            return
+        if action=="spoilertoggle":
+            await media_spoilers.toggle(db_query,c.bot_data)
+            await extras.admin_page(q.message,db_query,c)
+            return
+        if action=="reacttoggle":
+            await vip_reactions.toggle(db_query,c.bot_data)
             await extras.admin_page(q.message,db_query,c)
             return
         if action.startswith("extra_"):
@@ -945,6 +994,9 @@ async def buttons(u,c):
                 await db_query("DELETE FROM stream_grants")
         if action=="verifystatus":
             await show_verification_status(u,c)
+            return
+        if action=="paymentqr":
+            await payment_qr_check(u,c)
             return
         if action=="dashboard":
             await vip_features.admin_dashboard(q.message,db_query)
@@ -1075,12 +1127,15 @@ async def buttons(u,c):
     elif d.startswith("payreview:"):
         if not is_admin(uid) or str(q.message.chat_id)!=LOG_CHANNEL:
             return
-        _,action,rid=d.split(":")
-        if action not in ("yes","no") or not rid.isascii() or not rid.isdigit():
+        parts=d.split(":")
+        if len(parts)!=3:
+            return
+        _,action,rid=parts
+        if action not in ("yes","no") or not rid.isascii() or not rid.isdigit() or len(rid)>18:
             return
         if action=="yes":
             now=int(time.time())
-            rows=sql("WITH approved AS (UPDATE payment_requests SET status='approved' WHERE id=%s AND status='pending' RETURNING uid,days), grant_vip AS (INSERT INTO members(id,expiry) SELECT uid,%s+days*86400::bigint FROM approved ON CONFLICT(id) DO UPDATE SET expiry=GREATEST(members.expiry,%s)+(EXCLUDED.expiry-%s) RETURNING id) SELECT id FROM grant_vip",(int(rid),now,now,now))
+            rows=sql("WITH approved AS (UPDATE payment_requests SET status='approved' WHERE id=%s AND status='pending' RETURNING uid,days), grant_vip AS (INSERT INTO members(id,expiry) SELECT uid,%s+days*86400::bigint FROM approved ON CONFLICT(id) DO UPDATE SET expiry=GREATEST(members.expiry,%s)+(EXCLUDED.expiry-%s) RETURNING id,expiry) SELECT id,expiry FROM grant_vip",(int(rid),now,now,now))
         else:
             rows=sql("UPDATE payment_requests SET status='rejected' WHERE id=%s AND status='pending' RETURNING uid",(int(rid),))
         if not rows:
@@ -1089,7 +1144,10 @@ async def buttons(u,c):
         await q.edit_message_reply_markup(reply_markup=None)
         await q.message.reply_text("Payment "+("approved" if action=="yes" else "rejected"))
         try:
-            await c.bot.send_message(rows[0][0],"VIP activated!" if action=="yes" else "Payment rejected. Contact admin if paid.")
+            if action=="yes":
+                await vip_welcome.notify(c.bot,rows[0][0],rows[0][1],"payment")
+            else:
+                await c.bot.send_message(rows[0][0],"Payment rejected. Contact admin if paid.")
         except Exception:
             logging.warning("Payment notification failed")
     elif d.startswith("payplan:"):
@@ -1103,7 +1161,7 @@ async def buttons(u,c):
         price,days=plans[plan]
         payload=secrets.token_urlsafe(24)
         sql("INSERT INTO stars_orders(payload,uid,price,days) VALUES (%s,%s,%s,%s)",(payload,uid,price,days))
-        await c.bot.send_invoice(chat_id=uid,title=f"VIP membership • {days} days",description=f"One-time VIP membership for {days} days. No automatic renewal.",payload=payload,provider_token="",currency="XTR",prices=[LabeledPrice("VIP membership",amount=price)])
+        await c.bot.send_invoice(chat_id=uid,title=f"💎 VIP CLUB • {days} days",description=f"{price} Stars • {days} days of VIP. Automatic activation after confirmed payment. One-time purchase; no automatic renewal.",payload=payload,provider_token="",currency="XTR",prices=[LabeledPrice("VIP membership",amount=price)])
     elif d=="verifyhelp" or d.startswith("verifyhelp:"):
         if q.message.chat.type!="private":
             return
@@ -1113,13 +1171,19 @@ async def buttons(u,c):
         await plans_command(u,c)
     elif d=="oldpayment":
         await previous_payment_help(u,c)
+    elif d=="payhelp":
+        await payment_help(u,c)
+    elif d=="bharatpe":
+        await bharatpe_plans(u,c)
+    elif d.startswith("bharatplan:"):
+        await bharatpe_checkout(u,c,d.split(":",1)[1])
     elif d.startswith("utrplan:"):
         if q.message.chat.type!="private" or not LOG_CHANNEL:
             return
         plan=d.split(":")[1]
         if plan not in price_settings.BY_NAME or not sql("SELECT name FROM plans WHERE name=%s",(plan,)):
             return
-        sql("INSERT INTO selected_payment_plan(uid,plan) VALUES (%s,%s) ON CONFLICT(uid) DO UPDATE SET plan=EXCLUDED.plan",(uid,plan))
+        sql("INSERT INTO selected_payment_plan(uid,plan) VALUES (%s,%s) ON CONFLICT(uid) DO UPDATE SET plan=EXCLUDED.plan,quoted_price=NULL,quoted_days=NULL",(uid,plan))
         await q.message.reply_text("Send the actual 12-digit UTR for your previous payment. Find it under the UTR/RRN field on your receipt. Send only those 12 digits (not a sample number). Admin will verify the received transaction before approval.")
     elif d=="profile":
         await q.message.reply_text(f"ID: {uid}\nVIP: {'Active' if active(uid) else 'Inactive'}")
@@ -1422,6 +1486,7 @@ async def deliver_file(u,c,movie_id,batch_key=None):
     rows=(await db_query("SELECT name,description,file_id,kind,access,file_size FROM catalogue WHERE id=%s",(movie_id,)))
     if not rows:
         await u.effective_message.reply_text("Movie not found")
+        vip_reactions.for_update(u,c,"missing",db_query)
         return False
     subscribed=await subscription_ok(u,c,movie_id,batch_key=batch_key) if batch_key else await subscription_ok(u,c,movie_id)
     if not subscribed:
@@ -1447,7 +1512,9 @@ async def deliver_file(u,c,movie_id,batch_key=None):
             if media_stream.video_candidate(n,kind):
                 caption+=("\n🔒 Browser access disabled by file protection." if protected else "\n🔗 Private browser links expire; do not share them.")
             caption=extras.add_caption(caption,c)
-            sent=await send(fid,caption=caption,protect_content=protected,reply_markup=InlineKeyboardMarkup(keys))
+            sent=await send(fid,caption=caption,protect_content=protected,reply_markup=InlineKeyboardMarkup(keys),**media_spoilers.send_kwargs(c,kind))
+            if not batch_key:
+                vip_reactions.for_update(u,c,"delivery",db_query,is_premium,confirmation=sent)
             if media_stream.video_candidate(n,kind) and not media_stream.eligible(n,kind,file_size):
                 # Old catalogue entries may have been indexed without file_size.
                 # Telegram's successful delivery contains the actual size, even
@@ -1470,7 +1537,7 @@ async def deliver_file(u,c,movie_id,batch_key=None):
                 try:
                     rewards=await extras.qualify_referral(db_query,uid)
                     if rewards:
-                        await c.bot.send_message(rewards[0][0],f"🎉 Referral reward unlocked! {extras.REWARD_DAYS} day VIP added to your membership.")
+                        await vip_welcome.notify(c.bot,rewards[0][0],rewards[0][1],"referral")
                 except Exception:
                     logging.warning("Referral reward processing or notification unavailable")
             return True
@@ -1581,13 +1648,133 @@ async def plans_command(u,c):
         await u.effective_message.reply_text("Open the private bot to view Premium.")
         return
     plans=await price_settings.stars_plans(db_query)
-    keys=[[InlineKeyboardButton(f"{days} days • ⭐ {price}",callback_data="payplan:"+n)] for n,(price,days) in plans.items()]
-    keys.append([InlineKeyboardButton("🎁 Gift VIP",callback_data="vf:gift"),InlineKeyboardButton("🎟️ Redeem Code",callback_data="vf:redeem")])
-    keys.append([InlineKeyboardButton("🎟️ Discount Coupon",callback_data="vf:coupon"),InlineKeyboardButton("👑 My VIP",callback_data="vf:vip")])
+    buttons=[InlineKeyboardButton(f"💎 {days}D · ⭐ {price}",callback_data="payplan:"+n,
+                                  style="success" if n=="month" else "primary")
+             for n,(price,days) in plans.items()]
+    keys=[buttons[i:i+2] for i in range(0,len(buttons),2)]
+    keys.append([InlineKeyboardButton("🎁 Gift VIP",callback_data="vf:gift",style="primary"),InlineKeyboardButton("🎟️ Redeem Code",callback_data="vf:redeem")])
+    keys.append([InlineKeyboardButton("🏷️ Discount Coupon",callback_data="vf:coupon"),InlineKeyboardButton("👑 My VIP",callback_data="vf:vip",style="success")])
     keys.extend(extras.menu()[:1])
+    if bharatpe_enabled():
+        keys.insert(0,[InlineKeyboardButton("📲 BHARATPE QR • MANUAL APPROVAL",callback_data="bharatpe",style="success")])
     if LOG_CHANNEL:
-        keys.append([InlineKeyboardButton("Previous BharatPe receipt / UTR",callback_data="oldpayment")])
-    await u.effective_message.reply_text("💎 VJ • PREMIUM CLUB\n\n⚡ Skip all verification\n⭐ Automatic activation after Telegram Stars payment\n\nChoose a Stars plan for a new purchase. Previous BharatPe is only for existing receipts:",reply_markup=InlineKeyboardMarkup(keys))
+        keys.append([InlineKeyboardButton("🧾 Previous BharatPe receipt / UTR",callback_data="oldpayment")])
+    keys.append([InlineKeyboardButton("💬 Payment Help",callback_data="payhelp"),InlineKeyboardButton("‹ Back",callback_data="home")])
+    await u.effective_message.reply_text(
+        "👑 𝐕𝐈𝐏 • 𝐏𝐀𝐘𝐌𝐄𝐍𝐓 𝐂𝐋𝐔𝐁\n"
+        "━━━━━━━━━━━━━━━━\n"
+        "💎 Verification-free access\n"
+        "⚡ Premium tools & instant activation after payment\n\n"
+        "⭐ 𝐂𝐇𝐎𝐎𝐒𝐄 𝐘𝐎𝐔𝐑 𝐕𝐈𝐏 𝐏𝐋𝐀𝐍\n"
+        "Pay with Telegram Stars (⭐). D = days.\n"
+        "One-time payment • No automatic renewal."
+        + ("\n\n📲 BharatPe QR: manual admin approval after payment." if bharatpe_enabled() else "")
+        + ("\n\nPlans are currently unavailable. Use Payment Help." if not plans else ""),
+        reply_markup=InlineKeyboardMarkup(keys))
+
+
+async def payment_help(u,c):
+    if u.effective_chat.type!="private":
+        return
+    keys=[[InlineKeyboardButton("⭐ VIP Plans",callback_data="plans",style="primary"),
+           InlineKeyboardButton("👑 My VIP",callback_data="vf:vip",style="success")]]
+    if bharatpe_enabled():
+        keys.append([InlineKeyboardButton("📲 BharatPe QR",callback_data="bharatpe",style="success")])
+    if LOG_CHANNEL:
+        keys.append([InlineKeyboardButton("🧾 Previous BharatPe receipt",callback_data="oldpayment")])
+    keys.append([InlineKeyboardButton("💬 Contact Support",callback_data="support")])
+    await u.effective_message.reply_text(
+        "💳 PAYMENT HELP\n\n"
+        "1. Select a VIP plan and complete Telegram Stars checkout.\n"
+        "2. VIP activates after Telegram confirms the payment. Check My VIP.\n"
+        "3. If payment succeeded but VIP is missing, use /paysupport or Contact Support with your actual receipt.\n\n"
+        + ("BharatPe QR: pay the displayed amount and send the actual 12-digit UTR. VIP activates only after an admin verifies receipt. " if bharatpe_enabled() else "Older BharatPe receipts can be reviewed by an admin where enabled. ")
+        + "Never share an OTP, UPI PIN or card details.",
+        reply_markup=InlineKeyboardMarkup(keys))
+
+
+def bharatpe_qr_id():
+    import re
+    value=os.getenv("BHARATPE_QR_FILE_ID","").strip()
+    return value if re.fullmatch(r"[A-Za-z0-9_-]{1,1024}",value) else ""
+
+
+def bharatpe_enabled():
+    # Separate explicit deployment opt-in; the compliant Stars-only checkout
+    # remains the default. A QR alone must not silently enable new purchases.
+    return (os.getenv("BHARATPE_CHECKOUT","off").strip().lower()=="on"
+            and bool(bharatpe_qr_id()) and LOG_CHANNEL.startswith("-100")
+            and LOG_CHANNEL[1:].isascii() and LOG_CHANNEL[1:].isdigit())
+
+
+async def bharatpe_plans(u,c):
+    if u.effective_chat.type!="private":
+        return
+    if not bharatpe_enabled():
+        await u.effective_message.reply_text("BharatPe QR is unavailable. Use VIP Plans or Payment Help.")
+        return
+    rows=await db_query("SELECT name,price,days FROM plans WHERE price>0 AND days>0 ORDER BY days")
+    buttons=[InlineKeyboardButton(f"💎 {days}D · ₹{price}",callback_data=f"bharatplan:{plan}",style="success" if plan=="month" else "primary")
+             for plan,price,days in rows if plan in price_settings.BY_NAME]
+    keys=[buttons[i:i+2] for i in range(0,len(buttons),2)]
+    keys.append([InlineKeyboardButton("⭐ Telegram Stars",callback_data="plans"),InlineKeyboardButton("💬 Payment Help",callback_data="payhelp")])
+    await u.effective_message.reply_text(
+        "👑 𝐁𝐇𝐀𝐑𝐀𝐓𝐏𝐄 • 𝐕𝐈𝐏\n━━━━━━━━━━━━━━━━\n"
+        "Choose a duration to view its QR and exact rupee amount.\n"
+        "🕒 VIP activates after manual admin approval, not on UTR submission.",
+        reply_markup=InlineKeyboardMarkup(keys))
+
+
+async def bharatpe_checkout(u,c,plan):
+    if u.effective_chat.type!="private":
+        return
+    m=u.effective_message
+    if not bharatpe_enabled() or plan not in price_settings.BY_NAME:
+        await m.reply_text("BharatPe QR is unavailable. Open /plans again.")
+        return
+    rows=await db_query("SELECT price,days FROM plans WHERE name=%s AND price>0 AND days>0",(plan,))
+    if not rows:
+        await m.reply_text("Plan unavailable. Open /plans again.")
+        return
+    price,days=rows[0]
+    # Persist the quote before displaying payment instructions, including across deploys.
+    await db_query("INSERT INTO selected_payment_plan(uid,plan,quoted_price,quoted_days) VALUES (%s,%s,%s,%s) "
+                   "ON CONFLICT(uid) DO UPDATE SET plan=EXCLUDED.plan,quoted_price=EXCLUDED.quoted_price,quoted_days=EXCLUDED.quoted_days",
+                   (u.effective_user.id,plan,price,days))
+    try:
+        await m.reply_photo(photo=bharatpe_qr_id(),caption=(
+            "👑 𝐕𝐈𝐏 • 𝐐𝐑 𝐏𝐀𝐘𝐌𝐄𝐍𝐓\n━━━━━━━━━━━━━━━━\n"
+            f"💎 Plan: {days} days\n💰 Amount: ₹{price}\n\n"
+            "1. Scan the QR and pay the exact amount. Check the recipient before paying.\n"
+            "2. Send the actual 12-digit UTR/RRN here (no command needed).\n"
+            "3. Wait for the admin to check the received payment. VIP is not automatic.\n"
+            "Never send your UPI PIN or OTP."),
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("💬 Payment Help",callback_data="payhelp")],
+                                                [InlineKeyboardButton("‹ Change Plan",callback_data="bharatpe")]]))
+    except Exception:
+        logging.warning("BharatPe QR delivery unavailable")
+        await m.reply_text("QR could not be displayed. Do not pay until the QR and amount are visible. Contact admin or use Stars.")
+
+
+async def payment_qr_check(u,c):
+    # Legacy QR diagnostics are restricted to administrators in private chats.
+    # This is not a checkout or a method for purchasing VIP.
+    if not u.effective_user or not is_admin(u.effective_user.id) or u.effective_chat.type!="private":
+        return
+    m=u.effective_message
+    qr=os.getenv("BHARATPE_QR_FILE_ID","").strip()
+    if not qr:
+        await m.reply_text("🧾 Legacy QR: NOT CONFIGURED.\nSend a photo to this bot privately with caption /paymentqr, then set BHARATPE_QR_FILE_ID to the returned file ID and redeploy. Stars checkout remains available.")
+        return
+    import re
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,1024}",qr):
+        await m.reply_text("⚠️ Legacy QR: invalid file ID format. Send the QR photo to this bot with caption /paymentqr and use the returned file ID, not a link or a channel ID.")
+        return
+    try:
+        await m.reply_photo(photo=qr,caption="✅ Legacy QR loaded from deployment variables. Admin diagnostic only — not for new VIP purchases.\n"+("QR checkout: ON" if bharatpe_enabled() else "QR checkout: OFF"),protect_content=True)
+    except Exception:
+        logging.warning("Legacy QR diagnostic photo unavailable")
+        await m.reply_text("⚠️ Legacy QR could not be displayed. Ensure the file ID belongs to this bot, set BHARATPE_QR_FILE_ID again and redeploy. A temporary Telegram error is also possible. Stars checkout remains available.")
 
 
 async def previous_payment_help(u,c):
@@ -1627,8 +1814,9 @@ async def submit_utr(u,c):
         await m.reply_text("Payment setup pending.")
         return
     args=list(c.args or [])
+    selected=None
     if len(args)==1:
-        selected=sql("SELECT plan FROM selected_payment_plan WHERE uid=%s",(u.effective_user.id,))
+        selected=sql("SELECT plan,quoted_price,quoted_days FROM selected_payment_plan WHERE uid=%s",(u.effective_user.id,))
         if not selected:
             await m.reply_text(usage_examples.usage("utr"))
             return
@@ -1638,21 +1826,24 @@ async def submit_utr(u,c):
         return
     plan,utr=args
     plan=price_settings.normalize(plan)
-    rows=sql("SELECT price,days FROM plans WHERE name=%s",(plan,))
+    uid=u.effective_user.id
+    if selected is None:
+        selected=sql("SELECT plan,quoted_price,quoted_days FROM selected_payment_plan WHERE uid=%s",(uid,))
+    quote=selected[0] if selected and selected[0][0]==plan else None
+    rows=[(quote[1],quote[2])] if quote and quote[1] is not None and quote[2] is not None else sql("SELECT price,days FROM plans WHERE name=%s",(plan,))
     if not rows:
         await m.reply_text("Invalid plan.\n"+usage_examples.usage("utr"))
         return
     price,days=rows[0]
-    uid=u.effective_user.id
-    saved=sql("INSERT INTO payment_requests(uid,plan,price,days,utr) VALUES (%s,%s,%s,%s,%s) ON CONFLICT(utr) DO NOTHING RETURNING id",(uid,plan,price,days,utr))
+    saved=sql("INSERT INTO payment_requests(uid,plan,price,days,utr) VALUES (%s,%s,%s,%s,%s) ON CONFLICT(utr) DO NOTHING RETURNING id,price,days",(uid,plan,price,days,utr))
     if not saved:
-        saved=sql("SELECT id FROM payment_requests WHERE utr=%s AND uid=%s AND plan=%s AND status='pending'",(utr,uid,plan))
+        saved=sql("SELECT id,price,days FROM payment_requests WHERE utr=%s AND uid=%s AND plan=%s AND status='pending'",(utr,uid,plan))
         if not saved:
             await m.reply_text("UTR already submitted. Contact admin.")
             return
-    rid=saved[0][0]
+    rid,price,days=saved[0]
     try:
-        await c.bot.send_message(int(LOG_CHANNEL),f"#PaymentRequest\nUser: {uid}\nPlan: {plan}\nAmount: ₹{price}\nUTR: {utr}\nVerify actual received payment in BharatPe before approving.",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Accept",callback_data=f"payreview:yes:{rid}"),InlineKeyboardButton("Reject",callback_data=f"payreview:no:{rid}")]]))
+        await c.bot.send_message(int(LOG_CHANNEL),f"#PaymentRequest\nUser: {uid}\nPlan: {plan} ({days} days)\nAmount: ₹{price}\nUTR: {utr}\nVerify actual received amount and that this UTR belongs to this payment before approving.",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("✅ Accept",callback_data=f"payreview:yes:{rid}",style="success"),InlineKeyboardButton("❌ Reject",callback_data=f"payreview:no:{rid}",style="danger")]]))
     except Exception:
         await m.reply_text("Request saved but log delivery failed. Retry the same command.")
         return
@@ -1883,7 +2074,8 @@ async def text_search(u,c):
     # Existing explicit support/admin/font/voice/other input flows keep priority.
     if vip_features.private(u) and vip_features.is_redeem_code(value):
         lang=await vip_features.lang_for(db_query,u.effective_user.id)
-        await vip_features.redeem(u.effective_message,db_query,u.effective_user.id,value,lang)
+        success=await vip_features.redeem(u.effective_message,db_query,u.effective_user.id,value,lang)
+        vip_reactions.for_update(u,c,"premium" if success else "invalid",db_query,True if success else None)
         return
     if not is_admin(u.effective_user.id) and not (await db_query("SELECT private_enabled FROM search_preferences WHERE id=1"))[0][0]:
         return
@@ -2180,6 +2372,9 @@ async def index_wizard_input(u,c):
         index_wizard_clear(c)
         await m.reply_text("Index request expired. Start again with /index.")
         raise ApplicationHandlerStop
+    if state["stage"] in ("dbadd","dbremove"):
+        await database_input(u,c,state["stage"])
+        raise ApplicationHandlerStop
     if c.bot_data.get("index_running"):
         index_wizard_clear(c)
         await m.reply_text("An index is already running. Wait or use /indexstop.")
@@ -2222,7 +2417,7 @@ async def launch_index(c,channel,first,last,progress_message=None,register=False
     job=secrets.token_hex(8)
     # Save the checkpoint before scheduling the background job.
     if register:
-        sql("INSERT INTO index_channels(id,title) VALUES (%s,%s) ON CONFLICT(id) DO UPDATE SET title=EXCLUDED.title",(int(channel),title or channel))
+        sql(database_channels.REGISTER_SQL,(int(channel),title or channel))
     sql("INSERT INTO index_checkpoint(id,channel,next_id,last_id,resume_enabled,paused,job_key,transport) "
         "VALUES (1,%s,%s,%s,TRUE,FALSE,%s,%s) ON CONFLICT(id) DO UPDATE SET channel=EXCLUDED.channel,"
         "next_id=EXCLUDED.next_id,last_id=EXCLUDED.last_id,resume_enabled=TRUE,paused=FALSE,job_key=EXCLUDED.job_key,transport=EXCLUDED.transport",
@@ -2317,17 +2512,74 @@ async def range_worker(c,first,last,channel,job,progress_message=None,transport=
     await history_worker(c,first,last,sql,channel,LOG_CHANNEL,INDEX_ACCESS,recipient if is_admin(recipient) else ADMIN,send_log,job,progress_message,transport)
 
 
-async def indexed_channels(u,c):
+async def database_page(m,c,page=0):
+    rows,total,auto,files,page,pages=await database_channels.page(db_query,page)
+    lines=["🗄️ DATABASE MANAGEMENT",f"Active channels: {total} | Catalogue files: {files}",
+           "Auto Index: "+("ON" if auto else "OFF"),"",
+           "Channel counts include tracked files; older untracked entries remain searchable."]
+    for channel,title,count in rows:
+        lines.append(f"{str(title)[:60]} | {channel} | {count} files")
+    keys=[[InlineKeyboardButton("➕ Add Channel",callback_data="adm:db_add"),InlineKeyboardButton("➖ Remove Channel",callback_data="adm:db_remove")],
+          [InlineKeyboardButton("🔄 Auto Index: "+("ON" if auto else "OFF"),callback_data="adm:db_toggle")]]
+    nav=[]
+    if page>0: nav.append(InlineKeyboardButton("◀️",callback_data=f"adm:db_page:{page-1}"))
+    if page+1<pages: nav.append(InlineKeyboardButton("▶️",callback_data=f"adm:db_page:{page+1}"))
+    if nav: keys.append(nav)
+    keys.append([InlineKeyboardButton("🔄 Refresh",callback_data=f"adm:db_page:{page}"),InlineKeyboardButton("Back",callback_data="adm:refresh")])
+    await m.reply_text("\n".join(lines),reply_markup=InlineKeyboardMarkup(keys))
+
+
+async def database_action(u,c,action):
+    m=u.effective_message if getattr(u,"effective_message",None) else u.callback_query.message
+    if not is_admin(u.effective_user.id) or m.chat.type!="private":
+        return
+    if action in ("add","remove"):
+        if action=="remove" and c.bot_data.get("index_running"):
+            await m.reply_text("Stop or finish the current history index before removing a channel.")
+            return
+        reset_support(c)
+        vip_features.clear_state(c)
+        c.user_data["index_wizard"]={"stage":"db"+action,"at":time.time()}
+        await m.reply_text(
+            "Send a channel ID (-100...) or forward a post from a channel you have permission to distribute. Add the bot as admin first."
+            if action=="add" else "Send the channel ID to remove. Existing catalogue files will be kept.",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Cancel",callback_data="adm:db_page:0")]]))
+        return
+    index_wizard_clear(c)
+    if action=="toggle":
+        await db_query("UPDATE database_channel_settings SET auto_index=NOT auto_index WHERE id=1")
+        await database_page(m,c)
+    elif action.startswith("page:") and action[5:].isascii() and action[5:].isdigit() and len(action[5:])<=8:
+        await database_page(m,c,int(action[5:]))
+
+
+async def database_input(u,c,stage):
     m=u.effective_message
     if not is_admin(u.effective_user.id) or m.chat.type!="private":
         return
-    rows=sql("SELECT id,title FROM index_channels ORDER BY title LIMIT 100")
-    names=[f"{title or channel} ({channel})" for channel,title in rows]
-    if INDEX_CHANNEL and not any(str(i)==INDEX_CHANNEL for i,_ in rows):
-        names.append(f"Configured channel ({INDEX_CHANNEL})")
-    text="Indexed channels:\n\n"+("\n".join(names)[:3500] if names else "No channels yet. Use /index to add one.")
-    await m.reply_text(text)
+    try:
+        if stage=="dbadd":
+            chat=await authorized_index_channel(c,database_channels.reference(m))
+            await database_channels.register(db_query,chat)
+            message=f"✅ Channel added: {chat.title or chat.id}. New files are indexed when Auto Index is ON. Use /index for older files."
+        else:
+            if c.bot_data.get("index_running"):
+                await m.reply_text("Stop or finish the current history index first.")
+                return
+            cid=database_channels.numeric_id(m.text or "")
+            rows=await database_channels.remove(db_query,cid)
+            message="✅ Channel removed. Saved files kept." if rows else "Channel is not active."
+    except (ValueError,IndexChannelError) as exc:
+        await m.reply_text(str(exc) or "Invalid channel. Send its ID or forward its post.")
+        return
+    index_wizard_clear(c)
+    await m.reply_text(message,reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🗄️ Database Management",callback_data="adm:db_page:0")]]))
 
+
+async def indexed_channels(u,c):
+    m=u.effective_message
+    if is_admin(u.effective_user.id) and m.chat.type=="private":
+        await database_page(m,c)
 
 
 async def clone_setup_page(m,optional=False):
@@ -2452,9 +2704,10 @@ async def admin_panel(m,edit=False):
     if getattr(getattr(m,"chat",None),"id",ADMIN)==ADMIN:
         clone_row.insert(0,InlineKeyboardButton("🤖 Clone Bot",callback_data="adm:clone"))
     keys.append(clone_row)
+    keys.append([InlineKeyboardButton("🧾 Legacy QR Check",callback_data="adm:paymentqr")])
     keys.append([InlineKeyboardButton("🛡 Extra Features",callback_data="adm:extras"),InlineKeyboardButton("📋 All Commands",callback_data="commands")])
     keys.append([InlineKeyboardButton("🛠 Bot Management",callback_data="adm:ops_menu"),InlineKeyboardButton("📅 Coming Soon",callback_data="adm:comingmanage")])
-    keys.append([InlineKeyboardButton("🚩 File Reports",callback_data="mp:adminreports")])
+    keys.append([InlineKeyboardButton("🚩 File Reports",callback_data="mp:adminreports"),InlineKeyboardButton("🗄️ Database",callback_data="adm:db_page:0")])
     await m.reply_text(f"⚙️ ADMIN CONTROL PANEL\nUsers: {users[0]}\nNew users (24h): {users[1]}\nActive VIP: {members}\nCatalogue: {files}\nUse /commands for advanced controls. /logs for errors. /speed for response checks.",reply_markup=InlineKeyboardMarkup(keys))
 
 async def access_guard(u,c):
@@ -2498,6 +2751,7 @@ async def request_submit(u,c,title):
         return
     title=" ".join(title.split())
     if not title or len(title)>200 or not member_plus.normalize(title):
+        vip_reactions.for_update(u,c,"invalid",db_query)
         await u.effective_message.reply_text(usage_examples.usage("request")+"\nMaximum 200 characters.")
         return
     uid=u.effective_user.id
@@ -2508,6 +2762,7 @@ async def request_submit(u,c,title):
         return
     rid=rows[0][0]
     await send_log(c,f"#MovieRequest {rid}\nTitle: {title}")
+    vip_reactions.for_update(u,c,"request",db_query)
     await u.effective_message.reply_text(f"✅ Request #{rid} saved. We will notify you privately if a matching catalogue file becomes available. Only owned or licensed content may be added.",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("📮 My Requests",callback_data="mp:requests")]]))
 
 
@@ -2703,9 +2958,10 @@ async def admin(u,c):
                 await resume_index(c,m)
             elif cmd in ("/indexstop","/indexcancel"):
                 if index_wizard_state(c):
+                    was_database=index_wizard_state(c)["stage"] in ("dbadd","dbremove")
                     index_wizard_clear(c)
                     await m.reply_text("Index request closed.")
-                    if cmd=="/indexcancel":
+                    if cmd=="/indexcancel" or was_database:
                         return
                 if c.bot_data.get("index_running"):
                     c.bot_data["index_stop"]=True
@@ -2767,6 +3023,7 @@ async def admin(u,c):
             return
         if cmd=="/admin":
             if m.chat.type=="private":
+                index_wizard_clear(c)
                 await admin_panel(m)
             return
         if cmd=="/addmovie":
@@ -2781,8 +3038,11 @@ async def admin(u,c):
         elif cmd=="/addvip":
             uid=int(a[0])
             days=sql("SELECT days FROM plans WHERE name=%s",(price_settings.normalize(a[1]),))[0][0]
-            sql("INSERT INTO members VALUES (%s,%s) ON CONFLICT(id) DO UPDATE SET expiry=GREATEST(members.expiry,%s)+%s",(uid,int(time.time())+days*86400,int(time.time()),days*86400))
+            now=int(time.time())
+            rows=sql("INSERT INTO members VALUES (%s,%s) ON CONFLICT(id) DO UPDATE SET expiry=GREATEST(members.expiry,%s)+%s RETURNING expiry",(uid,now+days*86400,now,days*86400))
             await m.reply_text("VIP activated")
+            if rows:
+                await vip_welcome.notify(c.bot,uid,rows[0][0],"admin")
         elif cmd=="/removevip":
             sql("DELETE FROM members WHERE id=%s",(int(a[0]),))
             await m.reply_text("VIP removed")
@@ -2814,23 +3074,38 @@ def index_media(m):
     filename=media.file_name or ""
     caption=(m.caption or "").strip()
     name=filename or (caption.splitlines()[0] if caption else "")
-    if not name:
+    if not name or not media.file_unique_id or not media.file_id:
         return []
-    sql("UPDATE catalogue SET file_size=%s WHERE unique_file_id=%s AND file_size IS NULL",(media.file_size,media.file_unique_id))
-    return sql("INSERT INTO catalogue(name,description,file_id,kind,access,unique_file_id,file_size) VALUES (%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(unique_file_id) DO NOTHING RETURNING id",(name,caption,media.file_id,kind,INDEX_ACCESS,media.file_unique_id,media.file_size))
+    return sql(
+        "WITH allowed AS ("+database_channels.ACTIVE_SQL+"), "
+        "inserted AS (INSERT INTO catalogue(name,description,file_id,kind,access,unique_file_id,file_size) "
+        "SELECT %s,%s,%s,%s,%s,%s,%s FROM allowed ON CONFLICT(unique_file_id) DO NOTHING RETURNING id), "
+        "tracked AS (INSERT INTO catalogue_channel_files(channel_id,unique_file_id) SELECT %s,%s FROM allowed "
+        "ON CONFLICT DO NOTHING), repaired AS (UPDATE catalogue SET file_size=%s WHERE unique_file_id=%s "
+        "AND file_size IS NULL AND EXISTS(SELECT 1 FROM allowed)) SELECT id FROM inserted",
+        (m.chat_id,name,caption,media.file_id,kind,INDEX_ACCESS,media.file_unique_id,media.file_size,
+         m.chat_id,media.file_unique_id,media.file_size,media.file_unique_id))
+
 
 async def channel_index(u,c):
     m=u.channel_post
-    if m and INDEX_CHANNEL and str(m.chat_id)==INDEX_CHANNEL:
-        try:
-            rows=(await asyncio.to_thread(index_media, m))
-            if rows:
-                try: await vip_features.record_release(db_query,rows[0][0])
-                except Exception: logging.warning("Release alert event unavailable")
-            await send_log(c, f"Indexed file ID: {rows[0][0]}" if rows else "Duplicate or unnamed file skipped")
-        except Exception:
-            await send_log(c,"Channel indexing error")
-            raise
+    if not m or classify_message(m)[0]!="supported":
+        return
+    if not await db_query(database_channels.ACTIVE_SQL,(m.chat_id,)):
+        return
+    try:
+        await authorized_index_channel(c,m.chat_id)
+    except IndexChannelError:
+        return
+    try:
+        rows=await asyncio.to_thread(index_media,m)
+        if rows:
+            try: await vip_features.record_release(db_query,rows[0][0])
+            except Exception: logging.warning("Release alert event unavailable")
+        await send_log(c, f"Indexed file ID: {rows[0][0]}" if rows else "Duplicate or unnamed file skipped")
+    except Exception:
+        await send_log(c,"Channel indexing error")
+        raise
 
 def ai_photo_state(c):
     data=getattr(c,"user_data",None)
@@ -2976,7 +3251,7 @@ async def upload(u,c):
         await m.reply_text("Set WELCOME_PHOTO_ID in Koyeb to:\n"+m.photo[-1].file_id)
         return
     if m.photo and (m.caption or "").strip()=="/paymentqr":
-        await m.reply_text("Legacy BHARATPE_QR_FILE_ID (not used for new digital Premium purchases):\n"+m.photo[-1].file_id+"\nExisting BharatPe receipts can be reviewed through UTR; new purchases use Stars.")
+        await m.reply_text("BHARATPE_QR_FILE_ID:\n"+m.photo[-1].file_id+"\nSet this in your deployment; /paymentqr checks the photo. Telegram requires Stars for digital purchases; QR checkout is disabled by default.")
         return
     origin=m.forward_origin
     if origin and getattr(getattr(origin,"chat",None),"type",None)=="channel":
@@ -3016,7 +3291,7 @@ async def delete_worker(app):
 
 def backup_payload():
     import json,gzip
-    tables=("support_rate","users","members","plans","catalogue","stars_orders","payment_requests","fsub_channels","fsub_settings","fsub_env_state","delete_settings","pending_deletes","verification_settings","verified_users","filter_groups","search_preferences","selected_payment_plan","index_checkpoint","index_channels","vip_reminders","bot_preferences","banned_users","movie_requests","movie_popularity","ai_photo_usage","stream_settings","clone_assignments")+vip_features.BACKUP_TABLES+movie_posts.BACKUP_TABLES+extras.BACKUP_TABLES+operations.BACKUP_TABLES+member_plus.BACKUP_TABLES
+    tables=("support_rate","users","members","plans","catalogue","stars_orders","payment_requests","fsub_channels","fsub_settings","fsub_env_state","delete_settings","pending_deletes","verification_settings","verified_users","filter_groups","search_preferences","selected_payment_plan","index_checkpoint","index_channels","database_channel_settings","catalogue_channel_files","vip_reminders","bot_preferences","banned_users","movie_requests","movie_popularity","ai_photo_usage","stream_settings","clone_assignments")+vip_features.BACKUP_TABLES+movie_posts.BACKUP_TABLES+extras.BACKUP_TABLES+operations.BACKUP_TABLES+member_plus.BACKUP_TABLES
     with psycopg.connect(os.environ["DATABASE_URL"],sslmode="require") as db:
         with db.cursor() as cur:
             cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
@@ -3091,7 +3366,7 @@ async def shutdown_delete(app):
     preview_mt=app.bot_data.pop("preview_mt_service",None)
     if preview_mt:
         await preview_mt.close()
-    for key in ("maintenance_task","resume_task","schedule_task"):
+    for key in ("maintenance_task","auto_resume_task","resume_task","schedule_task"):
         task=app.bot_data.get(key)
         if task:
             task.cancel()
@@ -3103,9 +3378,54 @@ async def shutdown_delete(app):
         import asyncio
         await asyncio.gather(task,return_exceptions=True)
 
+async def auto_resume_index(app):
+    """Recover from deploy/restart without resetting a durable checkpoint."""
+    from types import SimpleNamespace
+    ctx=SimpleNamespace(bot=app.bot,bot_data=app.bot_data)
+    while True:
+        try:
+            rows=await db_query("SELECT channel,transport,job_key FROM index_checkpoint WHERE id=1 AND resume_enabled AND NOT paused AND next_id<=last_id")
+            if not rows or app.bot_data.get("index_running"):
+                return
+            channel,transport,previous_job=rows[0]
+            await authorized_index_channel(ctx,int(channel))
+            if transport=="mtproto" and not index_credentials_ready():
+                raise ValueError("MTProto credentials unavailable")
+            if transport=="botapi" and index_credentials_ready():
+                transport="mtproto"
+            if app.bot_data.get("index_running"):
+                return
+            job=secrets.token_hex(8)
+            app.bot_data.update(index_running=True,index_stop=False,index_job=job)
+            try:
+                # Compare-and-swap ownership and use the latest committed cursor.
+                # Never overwrite a manual pause/cancel or a newer index job.
+                claimed=await db_query(
+                    "UPDATE index_checkpoint SET job_key=%s,transport=%s WHERE id=1 AND channel=%s "
+                    "AND job_key IS NOT DISTINCT FROM %s AND resume_enabled AND NOT paused "
+                    "AND next_id<=last_id RETURNING next_id,last_id",
+                    (job,transport,str(channel),previous_job))
+                if claimed and not app.bot_data.get("index_stop"):
+                    first,last=claimed[0]
+                    app.bot_data["resume_task"]=asyncio.create_task(range_worker(ctx,first,last,str(channel),job,transport=transport))
+                    return
+            finally:
+                if "resume_task" not in app.bot_data and app.bot_data.get("index_job")==job:
+                    app.bot_data.pop("index_job",None)
+                    app.bot_data["index_running"]=False
+            return
+        except Exception:
+            # Keep the saved checkpoint on temporary startup/network failure.
+            # Admin pause/cancel is checked again before each retry.
+            logging.warning("Automatic index resume waiting for channel/database access")
+            await asyncio.sleep(30)
+
+
 async def startup(app):
     import asyncio
     await extras.load_settings(db_query,app.bot_data)
+    await vip_reactions.load_settings(db_query,app.bot_data)
+    await media_spoilers.load_settings(db_query,app.bot_data)
     await operations.load_settings(db_query,app.bot_data)
     try:
         await asyncio.wait_for(help_catalog.sync_menus(app.bot,ADMIN,admin_ids()[1:]),timeout=10)
@@ -3128,21 +3448,7 @@ async def startup(app):
     app.bot_data["delete_task"]=asyncio.create_task(delete_worker(app))
     app.bot_data["maintenance_task"]=asyncio.create_task(maintenance_worker(app))
     app.bot_data["schedule_task"]=asyncio.create_task(operations.schedule_worker(app,db_query))
-    rows=sql("SELECT channel,next_id,last_id,transport FROM index_checkpoint WHERE id=1 AND resume_enabled AND next_id<=last_id")
-    if rows:
-        from types import SimpleNamespace
-        channel,first,last,transport=rows[0]
-        ctx=SimpleNamespace(bot=app.bot,bot_data=app.bot_data)
-        try:
-            await authorized_index_channel(ctx,int(channel))
-            if transport=="mtproto" and not index_credentials_ready():
-                raise ValueError("MTProto credentials unavailable")
-            if transport=="botapi" and index_credentials_ready():
-                transport="mtproto"
-            await launch_index(ctx,channel,first,last,transport=transport)
-        except Exception:
-            sql("UPDATE index_checkpoint SET resume_enabled=FALSE,paused=TRUE WHERE id=1")
-            logging.warning("Automatic index resume needs admin intervention")
+    app.bot_data["auto_resume_task"]=asyncio.create_task(auto_resume_index(app))
     from datetime import datetime
     from zoneinfo import ZoneInfo
     if LOG_CHANNEL:
@@ -3171,11 +3477,11 @@ async def stars_paid(u,c):
     if rows:
         target=rows[0][0]
         if target==uid:
-            await u.effective_message.reply_text("✅ Payment successful! Your VIP membership is active.",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("👑 My VIP",callback_data="vf:vip")]]))
+            confirmation=await vip_welcome.reply(u.effective_message,uid,rows[0][1],"payment",getattr(u.effective_user,"first_name",None))
         else:
-            await u.effective_message.reply_text(f"🎁 Gift payment successful! VIP was activated for Telegram ID {target}.")
-            try: await c.bot.send_message(target,"🎁 You received a VIP membership gift! Premium is now active.",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("👑 My VIP",callback_data="vf:vip")]]))
-            except Exception: logging.warning("Gift notification unavailable")
+            confirmation=await u.effective_message.reply_text(f"🎁 Gift payment successful! VIP was activated for Telegram ID {target}.")
+            await vip_welcome.notify(c.bot,target,rows[0][1],"gift")
+        vip_reactions.for_update(u,c,"payment",db_query,True if target==uid else None,confirmation=confirmation)
         await send_log(c,f"#StarsPayment\\nUser: {uid}\\nStars: {p.total_amount}\\nVIP activated automatically")
     else:
         await u.effective_message.reply_text("Payment already processed or needs review. Use /paysupport if VIP is not active.")
@@ -3194,7 +3500,9 @@ async def vip_user_command(u,c):
     if cmd in ("redeem","gift","details","coupon") and c.args:
         lang=await vip_features.lang_for(db_query,uid)
         value=" ".join(c.args)
-        if cmd=="redeem": await vip_features.redeem(u.effective_message,db_query,uid,value,lang)
+        if cmd=="redeem":
+            success=await vip_features.redeem(u.effective_message,db_query,uid,value,lang)
+            vip_reactions.for_update(u,c,"premium" if success else "invalid",db_query,True if success else None)
         elif cmd=="coupon": await vip_features.apply_coupon(u,c,db_query,value)
         elif cmd=="gift": await vip_features.gift_recipient(u.effective_message,db_query,uid,value,lang,await price_settings.stars_plans(db_query))
         else: await vip_features.movie_details(u.effective_message,value[:150],lang)
@@ -3219,7 +3527,9 @@ async def ops_user_action(u,c,action):
     elif action=="feedback":
         await operations.feedback_page(m,db_query,uid)
     elif action.startswith("rate:"):
-        await operations.rate(m,db_query,uid,action[5:])
+        confirmation=await operations.rate(m,db_query,uid,action[5:])
+        if confirmation is not None:
+            vip_reactions.for_update(u,c,"feedback",db_query,confirmation=confirmation)
     elif action=="tickets":
         await operations.tickets_page(m,db_query,uid)
     elif action in ("announcements","ann_toggle"):
@@ -3306,7 +3616,8 @@ async def extra_user_action(u,c,action):
     elif action=="claim":
         rows=await extras.claim_trial(db_query,uid)
         if rows:
-            await m.reply_text(f"✅ Your {extras.TRIAL_MINUTES}-minute VIP trial is active! It expires automatically. No payment required. Open your requested file again to use your VIP access.")
+            confirmation=await vip_welcome.reply(m,uid,rows[0][0],"trial",getattr(u.effective_user,"first_name",None))
+            vip_reactions.for_update(u,c,"trial",db_query,True,confirmation=confirmation)
         else:
             await extras.trial_page(m,db_query,uid)
     elif action=="refer":
@@ -3335,7 +3646,8 @@ async def speed_command(u,c):
         telegram_ms=f"{(time.perf_counter()-then)*1000:.0f} ms"
     except Exception:
         telegram_ms="unavailable"
-    await u.effective_message.reply_text(f"⚡ Response check\nDatabase: {db_ms}\nTelegram API: {telegram_ms}\nIndex running: {bool(c.bot_data.get('index_running'))}")
+    hits,misses,entries=SEARCH_CACHE.stats()
+    await u.effective_message.reply_text(f"⚡ Response check\nDatabase: {db_ms}\nTelegram API: {telegram_ms}\nIndex running: {bool(c.bot_data.get('index_running'))}\nSmart Cache: {entries} entries • {hits} hits • {misses} misses")
 
 
 def main():
@@ -3381,6 +3693,7 @@ def run_bot():
     app.add_handler(CommandHandler("supportcancel",support_cancel))
     app.add_handler(CommandHandler("utr",submit_utr))
     app.add_handler(CommandHandler("plans",plans_command))
+    app.add_handler(CommandHandler("paymentqr",payment_qr_check))
     app.add_handler(CommandHandler(["watchlist","history","redeem","gift","details","alerts","language","smartsearch","vip","coupon","coming","surprise"],vip_user_command))
     app.add_error_handler(capture_error)
     app.add_handler(CommandHandler("logs",logs_command))

@@ -239,7 +239,7 @@ class TestFastIndex(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([call.args[1] for call in client.get_messages.await_args_list],[list(range(5,105)),list(range(105,205)),list(range(205,256))])
         self.assertEqual([args[0] for args,_ in writes],[105,205,256])
         self.assertTrue(all(t!=current_thread for _,t in writes))
-        self.assertTrue(all(args[1:]==(job,[],[],[],[],[],[],[]) for args,_ in writes))
+        self.assertTrue(all(args[1:]==(job,[],[],[],[],[],[],[],-10012345) for args,_ in writes))
         self.assertIn("INDEXING COMPLETE",progress.edit_text.await_args.args[0])
 
     async def test_failed_atomic_save_does_not_advance_cursor(self):

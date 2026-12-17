@@ -5,6 +5,10 @@ features. This is a compatibility implementation, not an unmodified clone of
 [Biisal Filter Bot](https://github.com/biisal/biisal-filter-bot).
 Only index and distribute media you own or are authorized to distribute.
 
+## Multiple database channels
+
+Open `/admin` → **Database** (or `/channel`). Add a channel by numeric ID or forwarded post, after adding the bot as administrator and confirming you have permission to distribute its media. Registered channels receive automatic indexing of supported new posts by default; **Auto Index** toggles this globally. Use `/index` for older posts, one historical scan at a time. A running scan automatically resumes from the last committed message after redeploy or restart; manual pause/cancel is respected and a temporary startup failure is retried. Removing a channel disables future indexing and cancels its unfinished checkpoint without deleting saved files. Settings persist across restarts, including removal of a channel initially configured by environment variable. Counts show tracked unique files per channel; historical catalogue rows with no recorded source are preserved and can be attributed by re-indexing their channel. The same file can count in multiple channels but appears only once in the catalogue.
+
 ## Deploy on Koyeb
 
 Keep your existing Dockerfile-based service, branch, environment variables, and Neon database.
@@ -41,7 +45,7 @@ service's exposed HTTP port to this value.
 | --- | --- |
 | `API_ID` | Numeric Telegram API ID from my.telegram.org. Set both this and API_HASH for MTProto history indexing, browser streaming/download and video quality preview/thumbnail. |
 | `API_HASH` | Matching Telegram API hash from my.telegram.org. Secret. Without the pair, history indexing can use slower Bot API mode and media preview/browser streaming are unavailable. |
-| `INDEX_CHANNEL_ID` | Numeric authorized source channel ID, e.g. `-1001234567890`; enables automatic processing of new posts in this channel. Add the bot as an admin. Historical /index can also select another accessible authorized channel. |
+| `INDEX_CHANNEL_ID` | Optional initial authorized source channel ID, e.g. `-1001234567890`. Add the bot as admin. Manage more sources in /channel without changing Koyeb variables. |
 | `LOG_CHANNEL_ID` | Numeric private log channel ID; required for previous BharatPe receipt/UTR review and optional log notifications. Give the bot permission to post; choose a channel visible only to trusted administrators. |
 | `AUTH_CHANNEL` | Numeric required-join channel/group ID. Configure only if you want Force Subscribe. Make the bot admin in that chat. |
 | `AUTH_CHANNEL_LINK` | Correct public Telegram join URL or private invite for AUTH_CHANNEL; optional if the bot can resolve or create a join link. Do not set a link without the ID. |
@@ -55,12 +59,14 @@ service's exposed HTTP port to this value.
 | `CLONE_MODE` | Only set `1` for a new, independent clone deployment. Omit or set `0` for the original bot. Clone must have a different bot token and a fresh database. |
 | `KOYEB_PUBLIC_DOMAIN` | Koyeb-provided public hostname used as a WEBHOOK_URL fallback in clone mode only; do not set manually if Koyeb provides it. For the main bot, use WEBHOOK_URL. |
 
-#### Legacy variables — not needed in the current version
+#### Optional payment variables
 
-- `BHARATPE_QR_FILE_ID`, `PAYTM_MID`, and BharatPe merchant/token credentials:
-  not used for new digital VIP purchases; Telegram Stars handles these.
-  Actual previous BharatPe receipts may be submitted for admin review when
-  LOG_CHANNEL_ID is configured.
+- `BHARATPE_QR_FILE_ID` is the same bot’s QR photo file ID.
+- `BHARATPE_CHECKOUT` defaults to off; only explicit on with a QR ID and private
+  LOG_CHANNEL_ID enables manual QR checkout. Telegram requires Stars for digital VIP;
+  enabling a competing checkout may violate its rules and restrict the bot.
+  Previous receipts remain reviewable without enabling checkout.
+- `PAYTM_MID` and BharatPe merchant/token credentials are not needed.
 - `INDEX_STORAGE_ID` is not used by the current authorized channel indexer.
 
 VIP, Stars, referrals, free trial, support tickets, captions, anti-spam, fonts,
@@ -183,7 +189,7 @@ are retained. File delivery has Save and Details alongside the existing buttons.
   expiry are checked atomically. Codes add time to existing valid Premium. Send the full VJ-… code alone in the normal private bot chat (no command or button needed). Existing /redeem and Redeem Code button still work; active support or other input modes take priority.
 - **Gift VIP:** enter the recipient's numeric Telegram ID (must already have started
   this bot), choose a duration, review the Stars invoice and pay once. The recipient,
-  not the payer, receives the membership. No new BharatPe purchase flow or recurring
+  not the payer, receives the membership. Gifts use Stars only; no recurring
   charge. Existing four personal Stars plan defaults remain unchanged; two- and six-month choices are added. `/paysupport` handles problems.
 - **Release Alerts:** off by default; members can opt in/out for at most one daily
   digest of newly posted or uploaded authorized catalogue media. Bulk historic indexing
@@ -353,9 +359,8 @@ The compact /start menu has one **⚡ Advanced Features** button for Smart Searc
 - Already paid via BharatPe? Use the previous-payment button, choose the previously
   purchased plan, and submit the actual UTR. Alternatively use /utr PLAN UTR.
   Admin must check the received transaction independently before approving the request.
-  The legacy BHARATPE_QR_FILE_ID is not used to display a new-purchase QR. No new
-  BharatPe checkout is offered for in-bot digital VIP purchases; these use Stars
-  as required by [Telegram](https://core.telegram.org/bots/payments-stars).
+  Stars is the default as required by [Telegram](https://core.telegram.org/bots/payments-stars).
+  An optional manual QR checkout is separately gated by BHARATPE_CHECKOUT; see below for platform risk.
 - /paysupport — payment help
 - /request TITLE — request authorized media
 
@@ -483,10 +488,10 @@ Open /commands (or /allcommands) for scoped member/admin command examples. Inval
 
 ### Bulk plan price settings (admin, private chat)
 
-- /setplans or /setprice shows the example and current rupee prices for **previous BharatPe receipts only**. Example: /setplans 21 41 81 149 349 599 (7, 30, 60, 90, 180, 365 days in order). /setprice month 41 still updates a single plan; /setprice also accepts six amounts.
+- /setplans or /setprice shows the example and current rupee prices for **BharatPe receipts / optional manual QR checkout**. Example: /setplans 21 41 81 149 349 599 (7, 30, 60, 90, 180, 365 days in order). /setprice month 41 still updates a single plan; /setprice also accepts six amounts.
 - /setstars displays the independent new-purchase Telegram Stars prices. Example: /setstars 21 41 81 149 349 599. /setstars month 41 also works. These are Stars, not rupees.
 - Existing four durations and stored INR prices are retained; new 60-day and 180-day defaults are ₹59/₹149 for historical receipts and 60/150 Stars for new checkout. The admin can edit them. Prices persist in PostgreSQL; startup fills only missing values. Already issued invoices, previously submitted receipts and active expiry dates are not rewritten. New personal/gift invoices and coupon generation use the current Stars prices; existing coupon values are preserved.
-- Use actual historic receipts only and review their received amount before manual approval. No new variables or QR purchase mechanism.
+- Use actual receipts only and review their received amount before manual approval. The optional manual checkout snapshots price/duration when a QR is displayed.
 
 ### Member request alerts, episodes, reports and favourites
 
@@ -514,3 +519,50 @@ Open /commands (or /allcommands) for scoped member/admin command examples. Inval
   the background worker checks for alerts approximately every five minutes while
   running. Notifications use ordinary file-access checks, not VIP bypasses.
   Private auto-delete still applies to notification messages; status lists persist.
+
+## VIP Welcome Card and Smart Cache
+
+- After a confirmed Stars purchase (including gifts), legacy approved payment,
+  redeemed VIP code, free trial, earned referral reward, or admin grant,
+  the recipient gets a compact VIP Welcome Card with the actual membership
+  expiry in IST and a coloured My VIP button. Direct grants show the member's
+  known first name when available; other notifications use their Telegram ID.
+  The card is a styled Telegram text message, not a separate generated photo.
+  Grants, payment validation, deduplication, prices and existing access policies
+  are unchanged; a blocked recipient DM never undoes a committed grant.
+- Smart Cache is on automatically: up to 256 named search-result pages are
+  kept in process memory for 30 seconds. Search mode, filters, page and
+  strict/spelling-suggestion options are part of the key. Catalogue mutations
+  through the bot (including channel/history indexing) invalidate cached
+  results after commit. Deploys start with an empty cache; external database
+  edits may take up to the TTL to appear. No user data, access decisions,
+  verification, subscription, file grants or payment decisions are cached.
+  The result-link setting is read live on every search. Admin /speed shows
+  entry, hit and miss counts for the current process. No new variables needed.
+
+## VIP Payment Club and legacy QR diagnostics
+
+The redesigned /plans menu uses the saved Telegram Stars prices and durations
+with native coloured plan buttons, direct checkout, gift, redeem, coupon, My
+VIP, free trial, referral, payment help and the old-receipt review when enabled.
+Every Stars plan is still a one-time purchase; a successful Telegram payment
+extends membership and sends the VIP welcome card. No prices are reset.
+
+Telegram requires Stars for in-bot digital purchases. Stars remains the default.
+At the operator’s explicit request, optional manual QR checkout is also available
+with `BHARATPE_CHECKOUT=on`. Enabling it for digital VIP purchases conflicts with
+Telegram’s requirements and may lead to restrictions; keep it off for compliance.
+A valid QR file ID and private `LOG_CHANNEL_ID` are also required.
+Existing BharatPe receipts remain reviewable via the UTR flow. To verify a saved QR photo privately:
+
+1. Send the photo to this bot as an admin, with caption `/paymentqr`.
+2. Copy the returned Telegram photo file ID into Koyeb's
+   `BHARATPE_QR_FILE_ID` variable and redeploy.
+3. Run `/paymentqr` (or Admin → Legacy QR Check) in a private bot chat.
+   This checks for a missing or malformed value and tries to display the photo.
+   This command is an admin-only diagnostic. Telegram
+   file IDs must belong to the same bot that uses them.
+
+The Payment Help page links to existing support and receipt review. It never
+requests OTPs, UPI PINs or card details. No new provider credentials are needed.
+If enabled, the QR option shows saved rupee prices, snapshots the chosen price and duration in PostgreSQL, and sends the actual UTR to the configured private review channel. No VIP is granted until an authorized admin approves after verifying actual receipt. Approval is atomic and a UTR cannot be reused. Existing payments are preserved.

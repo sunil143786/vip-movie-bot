@@ -132,7 +132,7 @@ async def rate(m,db,uid,value):
     await db("INSERT INTO ops_ratings(uid,rating,updated) VALUES (%s,%s,%s) "
              "ON CONFLICT(uid) DO UPDATE SET rating=EXCLUDED.rating,updated=EXCLUDED.updated",
              (uid,int(value),int(time.time())))
-    await m.reply_text(f"✅ Thank you! Your rating is {value}/5.")
+    return await m.reply_text(f"✅ Thank you! Your rating is {value}/5.")
 
 
 async def create_ticket(db,uid):

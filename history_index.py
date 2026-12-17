@@ -126,34 +126,39 @@ async def history_worker(c, first, last, sql, channel, log_channel, access, admi
             return None
         return (name,caption,fid,kind,access,unique,getattr(media,"file_size",None))
 
+    # Reuse the batch input for both globally deduplicated catalogue rows and
+    # per-channel observations (even when a file was already indexed elsewhere).
+    input_sql=("SELECT * FROM unnest(%s::text[],%s::text[],%s::text[],%s::text[],"
+               "%s::text[],%s::text[],%s::bigint[]) AS v(name,description,file_id,kind,access,unique_file_id,file_size)")
+    insert_sql=("INSERT INTO catalogue(name,description,file_id,kind,access,unique_file_id,file_size) "
+                "SELECT v.* FROM batch v WHERE EXISTS (SELECT 1 FROM checkpoint) "
+                "ON CONFLICT(unique_file_id) DO NOTHING RETURNING id")
+    track_sql=("INSERT INTO catalogue_channel_files(channel_id,unique_file_id) "
+               "SELECT DISTINCT %s::bigint,v.unique_file_id FROM batch v WHERE EXISTS (SELECT 1 FROM checkpoint) "
+               "ON CONFLICT DO NOTHING")
+
     def save_rows(values):
         if not values:
             return
         columns=[[row[i] for row in values] for i in range(7)]
         results=sql(
-            "INSERT INTO catalogue(name,description,file_id,kind,access,unique_file_id,file_size) "
-            "SELECT * FROM unnest(%s::text[],%s::text[],%s::text[],%s::text[],"
-            "%s::text[],%s::text[],%s::bigint[]) "
-            "ON CONFLICT(unique_file_id) DO NOTHING RETURNING id",columns)
+            "WITH checkpoint AS (SELECT id FROM index_checkpoint WHERE id=1 AND job_key=%s), "
+            "batch AS ("+input_sql+"), inserted AS ("+insert_sql+"), tracked AS ("+track_sql+") "
+            "SELECT id FROM inserted",(job,*columns,int(channel)))
         counts["saved"]+=len(results)
         counts["duplicates"]+=len(values)-len(results)
 
     async def save_mtproto_batch(values,next_id):
-        # One DB connection and atomic transaction for both the inserts and checkpoint.
+        # One transaction for inserts, source observations and checkpoint.
         # An old/replaced job must not write data or advance a newer checkpoint.
         columns=[[row[i] for row in values] for i in range(7)]
         query=(
             "WITH checkpoint AS (UPDATE index_checkpoint SET next_id=%s "
             "WHERE id=1 AND job_key=%s RETURNING id), "
-            "inserted AS (INSERT INTO catalogue(name,description,file_id,kind,access,unique_file_id,file_size) "
-            "SELECT v.* FROM unnest(%s::text[],%s::text[],%s::text[],%s::text[],"
-            "%s::text[],%s::text[],%s::bigint[]) AS v "
-            "WHERE EXISTS (SELECT 1 FROM checkpoint) "
-            "ON CONFLICT(unique_file_id) DO NOTHING RETURNING id) "
+            "batch AS ("+input_sql+"), inserted AS ("+insert_sql+"), tracked AS ("+track_sql+") "
             "SELECT (SELECT count(*) FROM checkpoint),(SELECT count(*) FROM inserted)"
         )
-        # Database latency should not block the Telegram event loop and pause controls.
-        result=await asyncio.to_thread(sql,query,(next_id,job,*columns))
+        result=await asyncio.to_thread(sql,query,(next_id,job,*columns,int(channel)))
         if not result or result[0][0]!=1:
             raise RuntimeError("Index checkpoint no longer active")
         saved=result[0][1]
