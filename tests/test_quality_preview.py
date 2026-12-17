@@ -100,9 +100,83 @@ class TestRealVideoFrames(unittest.IsolatedAsyncioTestCase):
                 finally:
                     svc.release()
                 self.assertEqual((result.width,result.height,result.codec),(320,180,"h264"))
+                self.assertGreater(result.timestamp,1)
+                with patch.object(svc,"_generate",AsyncMock()) as decode:
+                    self.assertIs(await svc.generate(path.name,"test-file","document",len(source)),result)
+                    decode.assert_not_awaited()
                 with Image.open(io.BytesIO(result.image)) as picture:
                     self.assertEqual(picture.format,"JPEG")
                     self.assertEqual(picture.size,(320,180))
-                self.assertIn("30 seconds",svc.reserve(202))
+                self.assertIn("8 seconds",svc.reserve(202))
                 self.assertIsNone(svc.reserve(303))
                 svc.release()
+
+
+    async def test_multichunk_movie_scene_and_late_moov(self):
+        # Genuine MP4 and MKV with enough bytes to force range reads.
+        # Color changes prove the scene is taken after the opening frame.
+        with tempfile.TemporaryDirectory() as folder:
+            for suffix in ("mp4","mkv"):
+                path=Path(folder)/("movie."+suffix)
+                subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i","color=red:size=640x360:rate=15:d=3",
+                    "-f","lavfi","-i","testsrc2=size=640x360:rate=15:d=15",
+                    "-filter_complex","[0:v][1:v]concat=n=2:v=1:a=0","-c:v","libx264","-crf","12",
+                    "-g","30","-threads","2",str(path)],check=True)
+                source=path.read_bytes()
+                self.assertGreater(len(source),CHUNK)
+                calls=[]
+                async def chunks(file_id,offset,limit):
+                    for index in range(offset,offset+limit):
+                        calls.append(index)
+                        await asyncio.sleep(0.005)
+                        yield source[index*CHUNK:(index+1)*CHUNK]
+                svc=PreviewService(NS(slots=asyncio.Semaphore(1),get_client=AsyncMock(return_value=NS(stream_media=chunks))))
+                result=await svc.generate(path.name,"test-file","document",len(source))
+                self.assertGreater(result.timestamp,3)
+                self.assertEqual(calls.count(0),1)
+                with Image.open(io.BytesIO(result.image)) as pic:
+                    colors=pic.convert("RGB").getcolors(maxcolors=640*360)
+                    self.assertGreater(len(colors),100)
+                before=list(calls)
+                self.assertEqual(await svc.generate(path.name,"test-file","document",len(source)),result)
+                self.assertEqual(calls,before)
+
+
+    async def test_large_virtual_mp4_skips_unneeded_media_ranges(self):
+        # A valid MP4 with a large free atom before the trailing moov atom.
+        # Offsets in the original mdat remain unchanged.
+        with tempfile.TemporaryDirectory() as folder:
+            path=Path(folder)/"late-index.mp4"
+            subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i","testsrc2=size=320x180:rate=10",
+                "-t","8","-c:v","libx264","-threads","1",str(path)],check=True)
+            original=path.read_bytes()
+            i=0
+            while i<len(original):
+                length=int.from_bytes(original[i:i+4],"big")
+                if original[i+4:i+8]==b"moov":
+                    break
+                self.assertGreaterEqual(length,8)
+                i+=length
+            self.assertLess(i,len(original))
+            filler=80*CHUNK
+            prefix=original[:i]+filler.to_bytes(4,"big")+b"free"
+            suffix=original[i:]
+            suffix_at=i+filler
+            size=suffix_at+len(suffix)
+            calls=[]
+            async def chunks(file_id,offset,limit):
+                for index in range(offset,offset+limit):
+                    start=index*CHUNK
+                    stop=min(size,start+CHUNK)
+                    data=bytearray(stop-start)
+                    for base,part in ((0,prefix),(suffix_at,suffix)):
+                        left,right=max(start,base),min(stop,base+len(part))
+                        if left<right:
+                            data[left-start:right-start]=part[left-base:right-base]
+                    calls.append(index)
+                    yield bytes(data)
+            svc=PreviewService(NS(slots=asyncio.Semaphore(1),get_client=AsyncMock(return_value=NS(stream_media=chunks))))
+            result=await svc.generate(path.name,"test-file","document",size)
+            self.assertEqual(result.width,320)
+            self.assertGreaterEqual(max(calls),80)
+            self.assertLess(len(calls),16)

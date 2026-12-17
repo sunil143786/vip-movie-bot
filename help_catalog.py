@@ -227,7 +227,7 @@ def features_text():
         "✅ Auto-delete messages, searches & files\n"
         "✅ Browser Streaming (media server setup required)\n"
         "✅ Browser Download (requires unprotected delivery)\n"
-        "✅ Premium Quality Preview / Thumbnail Maker (actual frame when supported)\n"
+        "✅ Premium Quality Preview • Movie Scene Screenshots (actual video frames)\n"
         "✅ Custom Caption\n"
         "✅ File protection controls\n\n"
         "💎 VIP & FREE ACCESS\n"

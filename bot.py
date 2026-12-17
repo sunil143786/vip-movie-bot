@@ -1395,7 +1395,7 @@ def quality_button(c,is_premium,movie_id,name,kind,size):
     # Keep the action visible even for legacy rows with missing size metadata.
     # Membership and decoding capability are enforced when it is clicked.
     if is_premium and media_stream.video_candidate(name,kind):
-        return [InlineKeyboardButton("📸 Quality Preview / Thumbnail",callback_data=f"quality:{movie_id}")]
+        return [InlineKeyboardButton("📸 Movie Scene Screenshot",callback_data=f"quality:{movie_id}")]
     return []
 
 
@@ -1545,34 +1545,11 @@ async def quality_request(u,c,movie_id):
         await m.reply_text(blocked)
         return
     try:
-        await m.reply_text("📸 Preparing an actual frame from the video. Please wait…")
+        await m.reply_text("📸 Extracting a real movie screenshot…")
         c.application.create_task(quality_worker(u,c,movie_id,media,service,delivered),update=u)
     except BaseException:
         service.release()
         raise
-
-
-async def telegram_thumbnail(c,delivered):
-    """A clearly-labelled thumbnail fallback, never a fake decoded frame."""
-    if delivered is None:
-        return None
-    thumb=getattr(delivered,"thumbnail",None)
-    if thumb is None or not getattr(thumb,"file_id",None):
-        return None
-    size=getattr(thumb,"file_size",None)
-    if isinstance(size,int) and size>1024*1024:
-        return None
-    try:
-        file=await asyncio.wait_for(c.bot.get_file(thumb.file_id),timeout=8)
-        size=getattr(file,"file_size",None)
-        if isinstance(size,int) and size>1024*1024:
-            return None
-        image=bytes(await asyncio.wait_for(file.download_as_bytearray(),timeout=10))
-        if not (0<len(image)<=1024*1024 and image.startswith(b"\xff\xd8") and image.endswith(b"\xff\xd9")):
-            return None
-        return image
-    except Exception:
-        return None
 
 
 async def quality_worker(u,c,movie_id,media,service,delivered=None):
@@ -1582,9 +1559,6 @@ async def quality_worker(u,c,movie_id,media,service,delivered=None):
     m=u.effective_message
     try:
         name,fid,kind,size=media
-        frame=None
-        thumbnail=None
-        error=None
         fresh_id=getattr(delivered,"file_id",None)
         unique_id=getattr(delivered,"file_unique_id",None)
         mid=getattr(m,"message_id",None)
@@ -1598,12 +1572,9 @@ async def quality_worker(u,c,movie_id,media,service,delivered=None):
             error=failure_code(exc)
             getattr(c,"bot_data",{})["last_preview_status"]=PREVIEW_REASONS[error]
             logging.warning("Quality preview failed: %s",error)
-            thumbnail=await telegram_thumbnail(c,delivered)
-            if thumbnail is None:
-                message="Could not prepare an actual video frame. "+PREVIEW_REASONS[error]+" Open the original file in Telegram or retry."
-                await m.reply_text(message)
-                return
-        # Recheck access *after* any media read, including a thumbnail fallback.
+            await m.reply_text("📸 Real movie screenshot unavailable.\n"+PREVIEW_REASONS[error]+"\nTry again or open the original video in Telegram.")
+            return
+        # Recheck access after reading or retrieving a cached decoded frame.
         gate=await db_query(
             "SELECT EXISTS(SELECT 1 FROM members WHERE id=%s AND expiry>%s),"
             "EXISTS(SELECT 1 FROM banned_users WHERE uid=%s),maintenance FROM bot_preferences WHERE id=1",
@@ -1615,21 +1586,13 @@ async def quality_worker(u,c,movie_id,media,service,delivered=None):
             return
         if not await subscription_ok(u,c,movie_id):
             return
-        if frame:
-            minutes,seconds=divmod(int(frame.timestamp),60)
-            hours,minutes=divmod(minutes,60)
-            caption=f"📸 QUALITY PREVIEW • PREMIUM\n\n{(name or 'Video')[:600]}\nSource: {frame.width} × {frame.height} • {frame.codec.upper()}\nFrame: {hours:02d}:{minutes:02d}:{seconds:02d}\nActual video frame (preview image resized if needed)."
-            photo=io.BytesIO(frame.image)
-            photo.name="quality-preview.jpg"
-        else:
-            caption=f"🖼 Telegram thumbnail • Premium\n\n{(name or 'Video')[:600]}\nActual frame unavailable: {PREVIEW_REASONS[error]}\nThis is the file's Telegram thumbnail, not proof of video quality."
-            width,height=getattr(delivered,"width",None),getattr(delivered,"height",None)
-            if isinstance(width,int) and isinstance(height,int) and width>0 and height>0:
-                caption+=f"\nReported video dimensions: {width} × {height}"
-            photo=io.BytesIO(thumbnail)
-            photo.name="telegram-thumbnail.jpg"
+        minutes,seconds=divmod(int(frame.timestamp),60)
+        hours,minutes=divmod(minutes,60)
+        caption=f"📸 𝐉𝐊 • 𝐌𝐎𝐕𝐈𝐄 𝐒𝐂𝐑𝐄𝐄𝐍𝐒𝐇𝐎𝐓\n━━━━━━━━━━━━━━━━\n{(name or 'Video')[:600]}\n\n🎞 Source: {frame.width} × {frame.height} • {frame.codec.upper()}\n⏱ Frame: {hours:02d}:{minutes:02d}:{seconds:02d}\n✅ Actual video frame"
+        photo=io.BytesIO(frame.image)
+        photo.name="movie-scene.jpg"
         await m.reply_photo(photo=photo,caption=caption[:1000],protect_content=True)
-        getattr(c,"bot_data",{})["last_preview_status"]="Actual frame sent" if frame else "Thumbnail sent; actual frame unavailable: "+PREVIEW_REASONS[error]
+        getattr(c,"bot_data",{})["last_preview_status"]="Actual frame sent"
     except asyncio.CancelledError:
         raise
     except Exception:

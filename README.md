@@ -43,7 +43,7 @@ service's exposed HTTP port to this value.
 
 | Variable | Value / purpose |
 | --- | --- |
-| `API_ID` | Numeric Telegram API ID from my.telegram.org. Set both this and API_HASH for MTProto history indexing, browser streaming/download and video quality preview/thumbnail. |
+| `API_ID` | Numeric Telegram API ID from my.telegram.org. Set both this and API_HASH for MTProto history indexing, browser streaming/download and video scene screenshots. |
 | `API_HASH` | Matching Telegram API hash from my.telegram.org. Secret. Without the pair, history indexing can use slower Bot API mode and media preview/browser streaming are unavailable. |
 | `INDEX_CHANNEL_ID` | Optional initial authorized source channel ID, e.g. `-1001234567890`. Add the bot as admin. Manage more sources in /channel without changing Koyeb variables. |
 | `LOG_CHANNEL_ID` | Numeric private log channel ID; required for previous BharatPe receipt/UTR review and optional log notifications. Give the bot permission to post; choose a channel visible only to trusted administrators. |
@@ -229,7 +229,7 @@ No new deployment variables are needed. The Features button and /commands list i
 - **Support Tickets** (/support, /tickets): privately relay each question to the owner with a ticket number, allow owner reply/close, and display status to its owner. Only status, user ID and timestamps are stored; message bodies are not stored in the database or sent to a log channel. Existing legacy support Reply buttons remain functional. Ticket metadata expires after 90 days.
 - **Announcements** (/announcements): optional member subscription to scheduled announcements, off by default.
 - **Languages**: English, Hindi, Tamil, Telugu welcome/menu selection. Older screens, technical messages and some prompts stay in English/Hindi.
-- **Quality Preview / Thumbnail**: the existing Premium-only FFmpeg frame/photo feature also serves as a thumbnail preview. It retains its subscription/premium checks, media limits and fallback labels.
+- **Movie Scene Screenshot**: Premium-only FFmpeg extraction of genuine video scenes, not Telegram thumbnails. It retains subscription/premium checks and bounded reads.
 
 ### Owner: /admin → Bot Management
 - **Welcome**: edit the custom start message without a command, and toggle a private new-member notification (maximum one per minute, in addition to the existing configured log-channel notification). First registrations also get a welcome hint.
@@ -464,14 +464,16 @@ The compact /start menu has one **⚡ Advanced Features** button for Smart Searc
   preview is resized as needed). Membership and force-subscribe access are
   checked at request and delivery; free verified users do not get the feature.
   Browser streaming may be off or file protection on; no public preview link
-  is exposed. One preview at a time, per-user cooldown, 100-second operation
+  is exposed. One preview at a time, per-user cooldown, 65-second operation
   timeout, and a 64 MiB MTProto read budget avoid downloading an entire large
   video. Preview processing runs in the background and initializes the Telegram media
   connection before decoding, uses a fresh matching delivery reference where
-  possible, and reports a safe failure reason. If actual decoding fails, an
-  available Telegram thumbnail may be sent with an explicit thumbnail-only label;
-  it is not represented as an actual quality frame. Unavailable or unseekable
-  files may still not produce a frame. Existing auto-delete settings apply.
+  possible, uses a bounded aligned range cache to avoid redundant Telegram reads,
+  and chooses a frame well inside the movie rather than the opening frame.
+  Successful decoded screenshots are cached for 10 minutes in bounded memory
+  (12 MiB max) with access rechecked before every send. If actual decoding fails,
+  the bot reports the reason and never substitutes a Telegram thumbnail.
+  Unavailable or unseekable files may still not produce a frame. Existing auto-delete settings apply.
 - /backup — send admin a private compressed database snapshot; keep it secure.
 - Existing force-subscribe, membership, broadcast, UTR approval/rejection, delete,
   request, maintenance and ban commands remain.

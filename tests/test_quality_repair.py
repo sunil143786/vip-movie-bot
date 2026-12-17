@@ -55,7 +55,7 @@ class TestPreviewRecovery(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(failure_code(exc.exception),"mtproto_connect")
         self.assertNotIn("secret",str(exc.exception))
 
-    async def test_thumbnail_fallback_is_explicit_and_protected(self):
+    async def test_decoder_failure_never_fetches_or_sends_thumbnail(self):
         image=io.BytesIO()
         Image.new("RGB",(32,32)).save(image,format="JPEG")
         data=image.getvalue()
@@ -67,10 +67,9 @@ class TestPreviewRecovery(unittest.IsolatedAsyncioTestCase):
         c=NS(bot_data={},bot=NS(get_file=AsyncMock(return_value=NS(file_size=len(data),download_as_bytearray=AsyncMock(return_value=bytearray(data))))))
         with patch.object(bot,"subscription_ok",AsyncMock(return_value=True)),patch.object(bot,"db_query",AsyncMock(side_effect=[[(True,False,False)],[("file",)],[(False,10)]])):
             await bot.quality_worker(u,c,42,("clip.mkv","file","video",100),svc,media)
-        kwargs=m.reply_photo.await_args.kwargs
-        self.assertTrue(kwargs["protect_content"])
-        self.assertIn("not proof of video quality",kwargs["caption"])
-        self.assertIn("Reported video dimensions: 1920 × 1080",kwargs["caption"])
-        self.assertNotIn("secret",kwargs["caption"])
-        self.assertIn("Thumbnail sent",c.bot_data["last_preview_status"])
+        m.reply_photo.assert_not_awaited()
+        c.bot.get_file.assert_not_awaited()
+        self.assertIn("Real movie screenshot unavailable",m.reply_text.await_args.args[0])
+        self.assertNotIn("secret",m.reply_text.await_args.args[0])
+        self.assertIn("media data",c.bot_data["last_preview_status"])
         svc.release.assert_called_once()

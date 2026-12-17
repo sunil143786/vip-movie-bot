@@ -186,7 +186,7 @@ class TestOperations(unittest.IsolatedAsyncioTestCase):
         self.assertIn("அம்சங்கள்",ta[1][0].text)
         self.assertIn("సౌకర్యాలు",te[1][0].text)
         self.assertIn("CHECK(lang IN ('en','hi','ta','te'))"," ".join(vf.SCHEMA))
-        for term in ("Last File","Recommended","Referral Leaderboard","Rate Bot","Support Tickets","Thumbnail Maker","Tamil","Scheduled Broadcasts","Database Health Monitor","Duplicate File Manager","Advanced Analytics","Welcome"):
+        for term in ("Last File","Recommended","Referral Leaderboard","Rate Bot","Support Tickets","Movie Scene Screenshots","Tamil","Scheduled Broadcasts","Database Health Monitor","Duplicate File Manager","Advanced Analytics","Welcome"):
             self.assertIn(term,hc.features_text())
         self.assertEqual(len(hc.owner_command_menu()),100)
         self.assertGreater(len(hc.entries(hc.MEMBER_SECTIONS)+hc.entries(hc.ADMIN_SECTIONS)),100)
