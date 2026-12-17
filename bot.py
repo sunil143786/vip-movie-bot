@@ -11,6 +11,7 @@ import media_stream
 import force_subscribe
 import clone_setup
 import vip_features
+import vip_reactions
 import movie_posts
 import extras
 import help_catalog
@@ -130,6 +131,7 @@ class UserUpdateProcessor(BaseUpdateProcessor):
 STARS_PLANS = price_settings.DEFAULT_STARS
 
 def setup():
+    vip_reactions.setup(sql)
     sql("CREATE TABLE IF NOT EXISTS support_rate (uid BIGINT PRIMARY KEY,last_sent BIGINT NOT NULL,day BIGINT NOT NULL,daily_count INTEGER NOT NULL)")
     sql("CREATE TABLE IF NOT EXISTS stream_settings (id INTEGER PRIMARY KEY, enabled BOOLEAN NOT NULL DEFAULT TRUE)")
     sql("INSERT INTO stream_settings VALUES (1,TRUE) ON CONFLICT(id) DO NOTHING")
@@ -474,6 +476,8 @@ async def start(u,c):
     vip_features.clear_state(c)
     if u.effective_chat.type!="private":
         enabled=await asyncio.to_thread(group_filter_enabled,u.effective_chat.id)
+        if enabled:
+            vip_reactions.for_update(u,c,"welcome",db_query)
         await u.effective_message.reply_text(
             "✅ Group auto-filter ON. Type a title directly; receive matching files in private chat." if enabled else
             "Group auto-filter is OFF. Ask a group administrator if you want to enable it.",
@@ -523,6 +527,7 @@ async def start(u,c):
     greeting="GOOD MORNING ☀️" if hour<12 else "GOOD AFTERNOON 🌤️" if hour<17 else "GOOD EVENING 🌆" if hour<21 else "GOOD NIGHT 🌙"
     name=escape((u.effective_user.first_name or "Member")[:80])
     lang,is_premium=await vip_features.welcome_status(db_query,u.effective_user.id)
+    vip_reactions.for_update(u,c,"welcome",db_query,is_premium)
     welcome=(await db_query("SELECT welcome FROM bot_preferences WHERE id=1"))[0][0]
     caption=(
         f'<b>👑 Jai Shree Krishna, <a href="tg://user?id={uid}">{name}</a>{" 💎" if is_premium else ""}!</b>\n'
@@ -699,6 +704,10 @@ async def listing(m,c,mode="all",name="",page=0,edit=False,quality="all",languag
         await m.edit_text(text,parse_mode="HTML",disable_web_page_preview=True,reply_markup=InlineKeyboardMarkup(keys))
     else:
         await m.reply_text(text,parse_mode="HTML",disable_web_page_preview=True,reply_markup=InlineKeyboardMarkup(keys))
+        user=getattr(m,"from_user",None)
+        if user and not getattr(user,"is_bot",False) and not getattr(m,"sender_chat",None):
+            event=("found" if rows else "missing") if name else "search"
+            vip_reactions.schedule(c,m,event,getattr(user,"id",None),db_query)
     return True
 
 
@@ -936,6 +945,10 @@ async def buttons(u,c):
             await ops_admin_action(u,c,action[4:])
             return
         if action=="extras":
+            await extras.admin_page(q.message,db_query,c)
+            return
+        if action=="reacttoggle":
+            await vip_reactions.toggle(db_query,c.bot_data)
             await extras.admin_page(q.message,db_query,c)
             return
         if action.startswith("extra_"):
@@ -1427,6 +1440,7 @@ async def deliver_file(u,c,movie_id,batch_key=None):
     rows=(await db_query("SELECT name,description,file_id,kind,access,file_size FROM catalogue WHERE id=%s",(movie_id,)))
     if not rows:
         await u.effective_message.reply_text("Movie not found")
+        vip_reactions.for_update(u,c,"missing",db_query)
         return False
     subscribed=await subscription_ok(u,c,movie_id,batch_key=batch_key) if batch_key else await subscription_ok(u,c,movie_id)
     if not subscribed:
@@ -1453,6 +1467,8 @@ async def deliver_file(u,c,movie_id,batch_key=None):
                 caption+=("\n🔒 Browser access disabled by file protection." if protected else "\n🔗 Private browser links expire; do not share them.")
             caption=extras.add_caption(caption,c)
             sent=await send(fid,caption=caption,protect_content=protected,reply_markup=InlineKeyboardMarkup(keys))
+            if not batch_key:
+                vip_reactions.for_update(u,c,"delivery",db_query,is_premium,confirmation=sent)
             if media_stream.video_candidate(n,kind) and not media_stream.eligible(n,kind,file_size):
                 # Old catalogue entries may have been indexed without file_size.
                 # Telegram's successful delivery contains the actual size, even
@@ -1888,7 +1904,8 @@ async def text_search(u,c):
     # Existing explicit support/admin/font/voice/other input flows keep priority.
     if vip_features.private(u) and vip_features.is_redeem_code(value):
         lang=await vip_features.lang_for(db_query,u.effective_user.id)
-        await vip_features.redeem(u.effective_message,db_query,u.effective_user.id,value,lang)
+        success=await vip_features.redeem(u.effective_message,db_query,u.effective_user.id,value,lang)
+        vip_reactions.for_update(u,c,"premium" if success else "invalid",db_query,True if success else None)
         return
     if not is_admin(u.effective_user.id) and not (await db_query("SELECT private_enabled FROM search_preferences WHERE id=1"))[0][0]:
         return
@@ -2503,6 +2520,7 @@ async def request_submit(u,c,title):
         return
     title=" ".join(title.split())
     if not title or len(title)>200 or not member_plus.normalize(title):
+        vip_reactions.for_update(u,c,"invalid",db_query)
         await u.effective_message.reply_text(usage_examples.usage("request")+"\nMaximum 200 characters.")
         return
     uid=u.effective_user.id
@@ -2513,6 +2531,7 @@ async def request_submit(u,c,title):
         return
     rid=rows[0][0]
     await send_log(c,f"#MovieRequest {rid}\nTitle: {title}")
+    vip_reactions.for_update(u,c,"request",db_query)
     await u.effective_message.reply_text(f"✅ Request #{rid} saved. We will notify you privately if a matching catalogue file becomes available. Only owned or licensed content may be added.",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("📮 My Requests",callback_data="mp:requests")]]))
 
 
@@ -3111,6 +3130,7 @@ async def shutdown_delete(app):
 async def startup(app):
     import asyncio
     await extras.load_settings(db_query,app.bot_data)
+    await vip_reactions.load_settings(db_query,app.bot_data)
     await operations.load_settings(db_query,app.bot_data)
     try:
         await asyncio.wait_for(help_catalog.sync_menus(app.bot,ADMIN,admin_ids()[1:]),timeout=10)
@@ -3176,11 +3196,12 @@ async def stars_paid(u,c):
     if rows:
         target=rows[0][0]
         if target==uid:
-            await u.effective_message.reply_text("✅ Payment successful! Your VIP membership is active.",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("👑 My VIP",callback_data="vf:vip")]]))
+            confirmation=await u.effective_message.reply_text("✅ Payment successful! Your VIP membership is active.",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("👑 My VIP",callback_data="vf:vip")]]))
         else:
-            await u.effective_message.reply_text(f"🎁 Gift payment successful! VIP was activated for Telegram ID {target}.")
+            confirmation=await u.effective_message.reply_text(f"🎁 Gift payment successful! VIP was activated for Telegram ID {target}.")
             try: await c.bot.send_message(target,"🎁 You received a VIP membership gift! Premium is now active.",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("👑 My VIP",callback_data="vf:vip")]]))
             except Exception: logging.warning("Gift notification unavailable")
+        vip_reactions.for_update(u,c,"payment",db_query,True if target==uid else None,confirmation=confirmation)
         await send_log(c,f"#StarsPayment\\nUser: {uid}\\nStars: {p.total_amount}\\nVIP activated automatically")
     else:
         await u.effective_message.reply_text("Payment already processed or needs review. Use /paysupport if VIP is not active.")
@@ -3199,7 +3220,9 @@ async def vip_user_command(u,c):
     if cmd in ("redeem","gift","details","coupon") and c.args:
         lang=await vip_features.lang_for(db_query,uid)
         value=" ".join(c.args)
-        if cmd=="redeem": await vip_features.redeem(u.effective_message,db_query,uid,value,lang)
+        if cmd=="redeem":
+            success=await vip_features.redeem(u.effective_message,db_query,uid,value,lang)
+            vip_reactions.for_update(u,c,"premium" if success else "invalid",db_query,True if success else None)
         elif cmd=="coupon": await vip_features.apply_coupon(u,c,db_query,value)
         elif cmd=="gift": await vip_features.gift_recipient(u.effective_message,db_query,uid,value,lang,await price_settings.stars_plans(db_query))
         else: await vip_features.movie_details(u.effective_message,value[:150],lang)
@@ -3224,7 +3247,9 @@ async def ops_user_action(u,c,action):
     elif action=="feedback":
         await operations.feedback_page(m,db_query,uid)
     elif action.startswith("rate:"):
-        await operations.rate(m,db_query,uid,action[5:])
+        confirmation=await operations.rate(m,db_query,uid,action[5:])
+        if confirmation is not None:
+            vip_reactions.for_update(u,c,"feedback",db_query,confirmation=confirmation)
     elif action=="tickets":
         await operations.tickets_page(m,db_query,uid)
     elif action in ("announcements","ann_toggle"):
@@ -3311,7 +3336,8 @@ async def extra_user_action(u,c,action):
     elif action=="claim":
         rows=await extras.claim_trial(db_query,uid)
         if rows:
-            await m.reply_text(f"✅ Your {extras.TRIAL_MINUTES}-minute VIP trial is active! It expires automatically. No payment required. Open your requested file again to use your VIP access.")
+            confirmation=await m.reply_text(f"✅ Your {extras.TRIAL_MINUTES}-minute VIP trial is active! It expires automatically. No payment required. Open your requested file again to use your VIP access.")
+            vip_reactions.for_update(u,c,"trial",db_query,True,confirmation=confirmation)
         else:
             await extras.trial_page(m,db_query,uid)
     elif action=="refer":

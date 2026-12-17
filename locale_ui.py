@@ -45,11 +45,13 @@ TEXT={
         "ప్రీమియం సభ్యులకు వెరిఫికేషన్ లేని యాక్సెస్, ఫాంట్లు, వాయిస్, AI ఫోటో అందుబాటులో ఉంటాయి."
     ),
 }
+NEON_ALIASES={'👥 ADD ME TO YOUR GROUP': '⇆ ᴀᴅᴅ ᴍᴇ ᴛᴏ ʏᴏᴜʀ ɢʀᴏᴜᴘ ⇆', '⚙️ FEATURES': '⚙️ ꜰᴇᴀᴛᴜʀᴇs', '💎 BUY PREMIUM': '💎 ʙᴜʏ ᴘʀᴇᴍɪᴜᴍ', '✍️ STYLISH FONTS': '✍️ sᴛʏʟɪsʜ ꜰᴏɴᴛs', '🎙️ VOICE': '🔊 ᴠᴏɪᴄᴇ', '🤖 AI PHOTO': '🤖 ᴀɪ ᴘʜᴏᴛᴏ', 'ℹ️ ABOUT': 'ℹ️ ᴀʙᴏᴜᴛ', '📮 REQUEST': '📮 ʀᴇǫᴜᴇsᴛ', '🆕 RECENT': '🆕 ʀᴇᴄᴇɴᴛ', '🔥 TRENDING': '🔥 ᴛʀᴇɴᴅɪɴɢ', '⚡ ADVANCED FEATURES': '⚡ Advanced Features'}
+
 def translated(lang,en,hi):
     if lang=="hi":
         return hi
     if lang in ("ta","te"):
-        pair=TEXT.get(en)
+        pair=TEXT.get(NEON_ALIASES.get(en,en))
         if pair:
             return pair[0 if lang=="ta" else 1]
     return en

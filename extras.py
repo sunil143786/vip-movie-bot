@@ -238,6 +238,8 @@ async def admin_page(m, db, c):
     settings = await load_settings(db,c.bot_data)
     keys = [[B(label+": "+("ON" if settings[key] else "OFF"),callback_data="adm:extra_"+key)]
             for key,label in (("antispam","🛡 Anti Spam"),("trial","🎁 Free Trial"),("referral","🤝 Refer & Earn"))]
+    import vip_reactions
+    keys.append([B("✨ VIP Emoji Reactions: "+("ON" if vip_reactions.enabled(c.bot_data) else "OFF"),callback_data="adm:reacttoggle")])
     keys += [[B("✍️ Set Custom Caption",callback_data="adm:extra_caption"),
               B("🗑 Reset Caption",callback_data="adm:extra_reset")],
              [B("📡 Bot Status",callback_data="extra:status"), B("Back",callback_data="adm:refresh")]]
