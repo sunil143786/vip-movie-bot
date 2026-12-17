@@ -525,19 +525,19 @@ async def start(u,c):
     lang,is_premium=await vip_features.welcome_status(db_query,u.effective_user.id)
     welcome=(await db_query("SELECT welcome FROM bot_preferences WHERE id=1"))[0][0]
     caption=(
-        f'<b>👑 Jai Shree Krishna, <a href="tg://user?id={uid}">{name}</a>{" 💎" if is_premium else ""}!</b>\\n'
-        f'<b>✨ {greeting}</b>\\n\\n'
-        '<b>🎬 𝐖𝐄𝐋𝐂𝐎𝐌𝐄 𝐓𝐎 𝐕𝐈𝐏 𝐂𝐋𝐔𝐁</b>\\n\\n'
-        +vip_features.tr(lang,"🔎 Send any Movie or Series name.","🔎 कोई भी फ़िल्म या सीरीज़ का नाम भेजें।")+"\\n"
-        +vip_features.tr(lang,"💎 Premium members skip verification.","💎 प्रीमियम में वेरिफिकेशन नहीं।")+"\\n"
-        +vip_features.tr(lang,"⚡ Search • Stream • Download.","⚡ खोजें • देखें • डाउनलोड करें।")+"\\n"
+        f'<b>👑 Jai Shree Krishna, <a href="tg://user?id={uid}">{name}</a>{" 💎" if is_premium else ""}!</b>\n'
+        f'<b>✨ {greeting}</b>\n\n'
+        '<b>🎬 𝐖𝐄𝐋𝐂𝐎𝐌𝐄 𝐓𝐎 𝐕𝐈𝐏 𝐂𝐋𝐔𝐁</b>\n\n'
+        +vip_features.tr(lang,"🔎 Send any Movie or Series name.","🔎 कोई भी फ़िल्म या सीरीज़ का नाम भेजें।")+"\n"
+        +vip_features.tr(lang,"💎 Premium members skip verification.","💎 प्रीमियम में वेरिफिकेशन नहीं।")+"\n"
+        +vip_features.tr(lang,"⚡ Search • Stream • Download.","⚡ खोजें • देखें • डाउनलोड करें।")+"\n"
         +vip_features.tr(lang,"Verification appears when a file requires it.","ज़रूरत पड़ने पर ही वेरिफिकेशन होगा।")
     )
     cleanup_enabled,cleanup_minutes=(await db_query("SELECT enabled,minutes FROM delete_settings WHERE id=1"))[0]
     if cleanup_enabled:
-        caption+="\\n\\n"+vip_features.tr(lang,f"🕒 Chat messages auto-delete after {cleanup_minutes} minutes.",f"🕒 चैट संदेश {cleanup_minutes} मिनट बाद हट जाएंगे।")
-    if welcome.strip() and welcome.strip()!="✦ VJ • SMART FILTER\\n\\nSend a movie name to search the catalogue.":
-        caption+="\\n\\n"+escape(welcome[:220])
+        caption+="\n\n"+vip_features.tr(lang,f"🕒 Chat messages auto-delete after {cleanup_minutes} minutes.",f"🕒 चैट संदेश {cleanup_minutes} मिनट बाद हट जाएंगे।")
+    if welcome.strip() and welcome.strip()!="✦ VJ • SMART FILTER\n\nSend a movie name to search the catalogue.":
+        caption+="\n\n"+escape(welcome[:220])
     photo=os.getenv("WELCOME_PHOTO_ID","").strip()
     if photo:
         try:
