@@ -464,16 +464,19 @@ The compact /start menu has one **⚡ Advanced Features** button for Smart Searc
   preview is resized as needed). Membership and force-subscribe access are
   checked at request and delivery; free verified users do not get the feature.
   Browser streaming may be off or file protection on; no public preview link
-  is exposed. One preview at a time, per-user cooldown, 65-second operation
+  is exposed. One preview at a time, per-user cooldown, 100-second operation
   timeout, and a 64 MiB MTProto read budget avoid downloading an entire large
   video. Preview processing runs in the background and initializes the Telegram media
-  connection before decoding, uses a fresh matching delivery reference where
-  possible, uses a bounded aligned range cache to avoid redundant Telegram reads,
+  connection in the background at startup, uses a fresh matching delivery reference where
+  possible, and attempts a continuous bounded sequential keyframe read for
+  MKV/WebM and fast-start MP4 without needing the trailing seek index. Range
+  decoding remains a fallback. It uses a bounded aligned range cache to avoid redundant Telegram reads,
   and chooses a frame well inside the movie rather than the opening frame.
   Successful decoded screenshots are cached for 10 minutes in bounded memory
   (12 MiB max) with access rechecked before every send. If actual decoding fails,
   the bot reports the reason and never substitutes a Telegram thumbnail.
-  Unavailable or unseekable files may still not produce a frame. Existing auto-delete settings apply.
+  Unavailable or unseekable files may still not produce a frame. /logs reports
+  the last screenshot stage, safe failure code, bytes read and elapsed time. Existing auto-delete settings apply.
 - /backup — send admin a private compressed database snapshot; keep it secure.
 - Existing force-subscribe, membership, broadcast, UTR approval/rejection, delete,
   request, maintenance and ban commands remain.

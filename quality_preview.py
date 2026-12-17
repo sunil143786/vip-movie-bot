@@ -11,6 +11,7 @@ import json
 import math
 import os
 import secrets
+import re
 import shutil
 import time
 from dataclasses import dataclass
@@ -19,7 +20,9 @@ from aiohttp import web
 from media_stream import CHUNK, byte_range, media_headers, range_chunks, eligible
 
 MAX_FETCH_BYTES=64*1024*1024
-MAX_REQUEST_SECONDS=65
+MAX_REQUEST_SECONDS=100
+DIRECT_BYTES=24*1024*1024
+DIRECT_SECONDS=32
 COOLDOWN=8
 CACHE_TTL=600
 CACHE_BYTES=12*1024*1024
@@ -44,6 +47,9 @@ PREVIEW_REASONS={
     "unsupported":"This video container is not supported.",
     "metadata":"The video metadata could not be read.",
     "budget":"Preview reached the bounded media-read limit.",
+    "direct_timeout":"Sequential video decoding timed out.",
+    "probe_timeout":"Video metadata probing timed out.",
+    "first_chunk_timeout":"Telegram did not send the first media chunk in time.",
 }
 
 
@@ -99,10 +105,124 @@ async def run_media_tool(args,timeout):
             await proc.communicate()
 
 
+def sequential_candidate(name,kind,prefix,size):
+    # Matroska/WebM can decode independently of the trailing cues. For
+    # MP4, only try the sequential path when the initialization atom is present
+    # before the first media atom. Otherwise the range reader must seek to moov.
+    if size<=CHUNK:
+        return False
+    demuxer=input_options(name,kind,prefix)[1]
+    if demuxer=="matroska":
+        return True
+    pos=0
+    while pos+8<=len(prefix):
+        length=int.from_bytes(prefix[pos:pos+4],"big")
+        atom=prefix[pos+4:pos+8]
+        if atom==b"moov":
+            return True
+        if atom==b"mdat" or length<8 or pos+length>len(prefix):
+            break
+        pos+=length
+    return False
+
+
+async def sequential_frame(client,stream,name,kind,fid,size,prefix,budget,on_bytes):
+    """Read a bounded prefix through one continuous MTProto download.
+
+    FFmpeg decodes keyframes only and emits the first actual scene after
+    the target time; no HTTP seek, trailing cues, or complete movie needed.
+    """
+    options=input_options(name,kind,prefix)
+    demuxer=options[1]
+    args=["ffmpeg","-hide_banner","-nostdin","-loglevel","info","-max_alloc","134217728",
+          "-threads","1","-filter_threads","1","-skip_frame","nokey",
+          "-f",demuxer,"-protocol_whitelist","pipe","-probesize","2000000","-analyzeduration","2000000"]
+    if demuxer=="mov":
+        args+=["-enable_drefs","0"]
+    # Select actual decoded keyframes at least 12 seconds into the media;
+    # showinfo records the original resolution and exact frame time.
+    args+=["-i","pipe:0","-map","0:V:0","-an","-sn","-dn","-frames:v","1",
+           "-vf","select=gte(t\\,12),showinfo,scale='min(1280,iw)':'min(960,ih)':force_original_aspect_ratio=decrease,setsar=1",
+           "-c:v","mjpeg","-q:v","2","-threads","1","-f","image2pipe","pipe:1"]
+    proc=await asyncio.create_subprocess_exec(*args,stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,stderr=asyncio.subprocess.PIPE)
+    async def feed():
+        chunks=None
+        try:
+            proc.stdin.write(prefix)
+            await proc.stdin.drain()
+            end=min(size,len(prefix)+budget)-1
+            if end>=len(prefix):
+                async with stream.slots:
+                    chunks=range_chunks(client,fid,size,len(prefix),end)
+                    try:
+                        async for piece in chunks:
+                            on_bytes(len(piece))
+                            proc.stdin.write(piece)
+                            await proc.stdin.drain()
+                    finally:
+                        await chunks.aclose()
+                        chunks=None
+        except (BrokenPipeError,ConnectionResetError):
+            pass
+        finally:
+            if chunks is not None:
+                await chunks.aclose()
+            proc.stdin.close()
+
+    async def read_bounded(reader,limit,tail=False):
+        data=bytearray()
+        while True:
+            part=await reader.read(65536)
+            if not part:
+                return bytes(data)
+            data.extend(part)
+            if len(data)>limit:
+                if not tail:
+                    raise PreviewError("Frame output exceeded limit")
+                del data[:len(data)-limit]
+
+    writer=asyncio.create_task(feed())
+    out=asyncio.create_task(read_bounded(proc.stdout,5*1024*1024))
+    err=asyncio.create_task(read_bounded(proc.stderr,128*1024,True))
+    try:
+        async with asyncio.timeout(DIRECT_SECONDS):
+            # Wait for a complete frame or EOF. Stop MTProto immediately on
+            # success, even if the downloader is waiting for another chunk.
+            jpeg,diagnostic=await asyncio.gather(out,err)
+            await proc.wait()
+        if not (proc.returncode==0 and jpeg.startswith(b"\xff\xd8") and jpeg.endswith(b"\xff\xd9")):
+            raise PreviewError("Sequential frame unavailable")
+        log=diagnostic.decode("utf-8","replace")
+        match=re.search(r"Parsed_showinfo[^\n]*?pts_time:([0-9.]+)[^\n]*?s:(\d+)x(\d+)",log)
+        if not match:
+            raise PreviewError("Sequential frame metadata unavailable","metadata")
+        stamp,width,height=float(match[1]),int(match[2]),int(match[3])
+        if not (math.isfinite(stamp) and stamp>=12 and 0<width<=16384 and 0<height<=16384 and width*height<=40_000_000):
+            raise PreviewError("Invalid sequential frame metadata","metadata")
+        # Extract a safe codec identifier only (never raw file paths or stderr).
+        codec=re.search(r"Stream #0:[^\n]*?Video: ([A-Za-z0-9_]+)",log)
+        return Preview(jpeg,width,height,codec[1] if codec else "video",stamp)
+    except asyncio.TimeoutError as exc:
+        raise PreviewError("Sequential decoder timeout","direct_timeout") from exc
+    finally:
+        writer.cancel()
+        if proc.returncode is None:
+            try:
+                proc.kill()
+            except ProcessLookupError:
+                pass
+        await asyncio.gather(writer,out,err,return_exceptions=True)
+        await proc.wait()
+
+
 async def extract_frame(url,name,kind,prefix=b""):
     options=input_options(name,kind,prefix)
-    probe=await run_media_tool(["ffprobe","-v","error",*options,"-select_streams","V:0",
-        "-show_entries","stream=width,height,codec_name:format=duration","-of","json",url],18)
+    try:
+        probe=await run_media_tool(["ffprobe","-v","error",*options,"-select_streams","V:0",
+            "-show_entries","stream=width,height,codec_name:format=duration","-of","json",url],18)
+    except asyncio.TimeoutError as exc:
+        raise PreviewError("Video metadata probe timeout","probe_timeout") from exc
     try:
         metadata=json.loads(probe)
         video=metadata["streams"][0]
@@ -148,10 +268,22 @@ class PreviewService:
         self.cooldown={}
         self.cache=OrderedDict()
         self.cache_bytes=0
+        self.last_stage="idle"
+        self.last_read_bytes=0
+        self.last_elapsed=0
+        self.last_direct_failure=""
 
     @property
     def available(self):
         return bool(shutil.which("ffmpeg") and shutil.which("ffprobe"))
+
+    async def warmup(self):
+        try:
+            if self.available:
+                await asyncio.wait_for(self.stream.get_client(),timeout=35)
+        except Exception:
+            # A failed warmup is retried on demand; startup stays healthy.
+            pass
 
     def reserve(self,uid):
         now=time.monotonic()
@@ -182,9 +314,20 @@ class PreviewService:
                 del self.cache[old]
         if key in self.cache:
             self.cache.move_to_end(key)
+            self.last_stage="cache"
+            self.last_read_bytes=0
+            self.last_elapsed=0
+            self.last_direct_failure=""
             return self.cache[key][1]
-        async with asyncio.timeout(MAX_REQUEST_SECONDS):
-            frame=await self._generate(name,fid,kind,size,fresh_id,delivery)
+        self.last_stage="connect"
+        self.last_direct_failure=""
+        self.last_read_bytes=0
+        started=time.monotonic()
+        try:
+            async with asyncio.timeout(MAX_REQUEST_SECONDS):
+                frame=await self._generate(name,fid,kind,size,fresh_id,delivery)
+        finally:
+            self.last_elapsed=round(time.monotonic()-started,1)
         if isinstance(frame,Preview):
             self.cache[key]=(time.monotonic()+CACHE_TTL,frame)
             self.cache_bytes+=len(frame.image)
@@ -210,9 +353,11 @@ class PreviewService:
             client=await asyncio.wait_for(self.stream.get_client(),timeout=35)
         except (Exception,asyncio.TimeoutError) as exc:
             raise PreviewError("MTProto startup failed","mtproto_connect") from exc
+        self.last_stage="first_chunk"
         remaining=MAX_FETCH_BYTES
         chosen=None
         prefix=None
+        first_error="file_read"
         # Read the freshest verified delivery id first; fall back to catalogue id.
         for candidate in dict.fromkeys(x for x in (fresh_id,fid) if x):
             remaining-=CHUNK
@@ -223,6 +368,8 @@ class PreviewService:
             except PreviewError as exc:
                 if exc.code=="busy":
                     raise
+            except asyncio.TimeoutError:
+                first_error="first_chunk_timeout"
             except Exception:
                 pass
         if chosen is None and delivery:
@@ -241,7 +388,22 @@ class PreviewService:
                 except Exception:
                     pass
         if chosen is None or not prefix:
-            raise PreviewError("Telegram media read failed","file_read")
+            raise PreviewError("Telegram media read failed",first_error)
+        self.last_read_bytes=len(prefix)
+        if sequential_candidate(name,kind,prefix,size):
+            self.last_stage="sequential_decode"
+            def counted(length):
+                nonlocal remaining
+                remaining-=length
+                self.last_read_bytes+=length
+            try:
+                return await sequential_frame(client,self.stream,name,kind,chosen,size,prefix,min(DIRECT_BYTES,remaining),counted)
+            except (PreviewError, OSError, asyncio.TimeoutError) as exc:
+                self.last_direct_failure=failure_code(exc)
+                # A truncated/slow sequential prefix may not contain a later
+                # keyframe. Preserve the remaining budget for direct seeking.
+                pass
+        self.last_stage="range_decode"
         # Only loopback sees the temporary reader, and the prefetched chunk
         # answers metadata reads immediately without repeating network I/O.
         path="/"+secrets.token_urlsafe(24)
@@ -274,6 +436,7 @@ class PreviewService:
                         piece=await asyncio.wait_for(anext(chunks),timeout=10)
                     finally:
                         await chunks.aclose()
+                self.last_read_bytes+=len(piece)
                 blocks[index]=piece
                 block_bytes+=len(piece)
                 while block_bytes>READ_CACHE_BYTES:

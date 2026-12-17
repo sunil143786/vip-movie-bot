@@ -72,4 +72,5 @@ class TestPreviewRecovery(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Real movie screenshot unavailable",m.reply_text.await_args.args[0])
         self.assertNotIn("secret",m.reply_text.await_args.args[0])
         self.assertIn("media data",c.bot_data["last_preview_status"])
+        self.assertIn("file_read",c.bot_data["last_preview_diagnostic"])
         svc.release.assert_called_once()

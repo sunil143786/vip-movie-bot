@@ -133,6 +133,11 @@ class TestRealVideoFrames(unittest.IsolatedAsyncioTestCase):
                 svc=PreviewService(NS(slots=asyncio.Semaphore(1),get_client=AsyncMock(return_value=NS(stream_media=chunks))))
                 result=await svc.generate(path.name,"test-file","document",len(source))
                 self.assertGreater(result.timestamp,3)
+                if suffix=="mkv":
+                    self.assertEqual(svc.last_stage,"sequential_decode")
+                    self.assertGreaterEqual(result.timestamp,12)
+                else:
+                    self.assertEqual(svc.last_stage,"range_decode")
                 self.assertEqual(calls.count(0),1)
                 with Image.open(io.BytesIO(result.image)) as pic:
                     colors=pic.convert("RGB").getcolors(maxcolors=640*360)
@@ -180,3 +185,32 @@ class TestRealVideoFrames(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(result.width,320)
             self.assertGreaterEqual(max(calls),80)
             self.assertLess(len(calls),16)
+
+    async def test_hevc_mkv_screenshot_uses_single_sequential_download(self):
+        encoders=subprocess.run(["ffmpeg","-hide_banner","-encoders"],capture_output=True,text=True,check=True).stdout
+        if "libx265" not in encoders:
+            self.skipTest("HEVC encoder unavailable")
+        with tempfile.TemporaryDirectory() as folder:
+            path=Path(folder)/"hevc.mkv"
+            subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i","testsrc2=size=640x360:rate=15",
+                "-t","22","-c:v","libx265","-preset","ultrafast","-crf","12",
+                "-x265-params","pools=1:frame-threads=1:keyint=30:log-level=error",
+                str(path)],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+            source=path.read_bytes()
+            self.assertGreater(len(source),CHUNK)
+            calls=[]
+            async def chunks(file_id,offset,limit):
+                calls.append((offset,limit))
+                for index in range(offset,offset+limit):
+                    await asyncio.sleep(.025)
+                    yield source[index*CHUNK:(index+1)*CHUNK]
+            svc=PreviewService(NS(slots=asyncio.Semaphore(1),get_client=AsyncMock(return_value=NS(stream_media=chunks))))
+            result=await svc.generate(path.name,"hevc-id","document",len(source))
+            self.assertEqual(result.codec,"hevc")
+            self.assertEqual((result.width,result.height),(640,360))
+            self.assertGreaterEqual(result.timestamp,12)
+            self.assertEqual(svc.last_stage,"sequential_decode")
+            self.assertEqual(len(calls),2)
+            self.assertEqual(calls[0],(0,1))
+            self.assertEqual(calls[1][0],1)
+            self.assertLessEqual(svc.last_read_bytes,len(source))

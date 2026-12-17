@@ -64,6 +64,9 @@ async def logs_command(u,c):
     if not u.effective_user or not is_admin(u.effective_user.id) or u.effective_chat.type!="private":
         return
     lines=list(RECENT_ERRORS)[-25:]
+    diagnostic=c.bot_data.get("last_preview_diagnostic")
+    if diagnostic:
+        lines.append("📸 Screenshot: "+diagnostic)
     await u.effective_message.reply_text("🛠 BOT ERROR LOGS (current run)\n\n"+("\n".join(lines) if lines else "No warnings or errors recorded.")+"\n\nIndex running: "+str(bool(c.bot_data.get("index_running"))))
 
 async def capture_error(u,c):
@@ -1559,6 +1562,7 @@ async def quality_worker(u,c,movie_id,media,service,delivered=None):
     m=u.effective_message
     try:
         name,fid,kind,size=media
+        started=time.monotonic()
         fresh_id=getattr(delivered,"file_id",None)
         unique_id=getattr(delivered,"file_unique_id",None)
         mid=getattr(m,"message_id",None)
@@ -1570,7 +1574,15 @@ async def quality_worker(u,c,movie_id,media,service,delivered=None):
             raise
         except Exception as exc:
             error=failure_code(exc)
-            getattr(c,"bot_data",{})["last_preview_status"]=PREVIEW_REASONS[error]
+            status=PREVIEW_REASONS[error]
+            stage=getattr(service,"last_stage","unknown")
+            read=getattr(service,"last_read_bytes",0)
+            direct=getattr(service,"last_direct_failure","")
+            diagnostic=f"{error} • stage={stage} • {read/1048576:.1f} MiB • {time.monotonic()-started:.1f}s"
+            if direct:
+                diagnostic+=f" • sequential={direct}"
+            getattr(c,"bot_data",{})["last_preview_status"]=status+" ("+diagnostic+")"
+            getattr(c,"bot_data",{})["last_preview_diagnostic"]=diagnostic
             logging.warning("Quality preview failed: %s",error)
             await m.reply_text("📸 Real movie screenshot unavailable.\n"+PREVIEW_REASONS[error]+"\nTry again or open the original video in Telegram.")
             return
@@ -1593,6 +1605,7 @@ async def quality_worker(u,c,movie_id,media,service,delivered=None):
         photo.name="movie-scene.jpg"
         await m.reply_photo(photo=photo,caption=caption[:1000],protect_content=True)
         getattr(c,"bot_data",{})["last_preview_status"]="Actual frame sent"
+        getattr(c,"bot_data",{})["last_preview_diagnostic"]=f"OK • stage={getattr(service,'last_stage','unknown')} • {getattr(service,'last_read_bytes',0)/1048576:.1f} MiB • {time.monotonic()-started:.1f}s"
     except asyncio.CancelledError:
         raise
     except Exception:
@@ -3574,6 +3587,10 @@ async def backup_command(u,c):
         await u.effective_message.reply_text("Backup failed. Check deployment logs.")
 
 async def shutdown_delete(app):
+    warm=app.bot_data.pop("preview_warm_task",None)
+    if warm:
+        warm.cancel()
+        await asyncio.gather(warm,return_exceptions=True)
     preview_mt=app.bot_data.pop("preview_mt_service",None)
     if preview_mt:
         await preview_mt.close()
@@ -3581,12 +3598,10 @@ async def shutdown_delete(app):
         task=app.bot_data.get(key)
         if task:
             task.cancel()
-            import asyncio
             await asyncio.gather(task,return_exceptions=True)
     task=app.bot_data.get("delete_task")
     if task:
         task.cancel()
-        import asyncio
         await asyncio.gather(task,return_exceptions=True)
 
 async def auto_resume_index(app):
@@ -3647,6 +3662,9 @@ async def startup(app):
         service=media_stream.StreamService(app.bot,db_query,admin_ids())
         app.bot_data["preview_mt_service"]=service
         app.bot_data["preview_service"]=PreviewService(service)
+    preview=app.bot_data.get("preview_service")
+    if preview and preview.available:
+        app.bot_data["preview_warm_task"]=asyncio.create_task(preview.warmup())
     try:
         app.bot_data["fsub_env_status"]=await asyncio.wait_for(
             force_subscribe.sync_environment(app.bot,db_query),timeout=25)
