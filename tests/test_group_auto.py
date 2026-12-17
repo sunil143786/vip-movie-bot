@@ -115,7 +115,7 @@ class TestAutoGroup(unittest.IsolatedAsyncioTestCase):
         u,c,m=self.context()
         newcomer=NS(id=303,first_name="New member",is_bot=False)
         u.chat_member=NS(chat=m.chat,old_chat_member=NS(status="left"),new_chat_member=NS(status="member",user=newcomer))
-        with patch.object(bot,"group_filter_enabled",return_value=True),patch.object(bot,"db_query",AsyncMock(side_effect=[[],[(303,)]])) as db:
+        with patch.object(bot,"group_filter_enabled",return_value=True),patch.object(bot,"db_query",AsyncMock(side_effect=[[],[(303,)],[]])) as db:
             await bot.membership_changed(u,c)
         self.assertIn("DELETE FROM fsub_requests",db.await_args_list[0].args[0])
         c.bot.send_message.assert_awaited_once()

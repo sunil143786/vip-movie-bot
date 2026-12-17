@@ -50,6 +50,7 @@ service's exposed HTTP port to this value.
 | `AUTH_CHANNEL` | Numeric required-join channel/group ID. Configure only if you want Force Subscribe. Make the bot admin in that chat. |
 | `AUTH_CHANNEL_LINK` | Correct public Telegram join URL or private invite for AUTH_CHANNEL; optional if the bot can resolve or create a join link. Do not set a link without the ID. |
 | `SOFTURL_API` | Your SoftURL API key; required to enable free single-step verification. Secret. Verification can be enabled by admin after configuration. |
+| `VERIFY_VIDEO_ID` | Optional Telegram video file ID for How to Verify. Admin can instead send the tutorial as a video with caption `/verifyvideo` in private chat to save/replace it persistently. The saved video overrides the variable; text instructions are fallback. |
 | `VERIFY_HOURS` | Initial verification validity, default `12`; valid range 1–168 hours. Existing saved settings are retained on redeploy; /setverify updates them. |
 | `WELCOME_PHOTO_ID` | A Telegram photo file ID obtained by sending a photo with caption /welcomephoto to this bot as owner. Leave unset for text welcome. |
 | `OPENAI_API_KEY` | Optional OpenAI key for safe AI Photo editing (provider charges/limits may apply). Secret. |
@@ -142,6 +143,7 @@ user records, payment information or file IDs are copied or collected by the Clo
   variable-managed chat; removing both variables removes that managed chat only.
   An explicit /fsuboff remains off across restarts until the variables change.
 - /fsublist reports whether configuration succeeded and the gate is ON/OFF.
+- The latest blocked file or Send All request is saved for up to one hour. Joining all required chats automatically resumes it in the private bot, subject to the existing verification and maintenance checks. A bounded background check recovers missed membership updates and restarts. Check Again is optional. The bot must be admin in the subscription chats. The existing join-request acceptance policy remains unchanged. An interrupted send can be requested again.
   If setup fails, the previous working settings remain unchanged. A manually
   supplied private invite cannot be matched to a chat ID by the Bot API; use
   the correct link for the selected channel/group. Never commit private invites.

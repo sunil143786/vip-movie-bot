@@ -7,6 +7,9 @@ from urllib.parse import urlparse
 import logging
 import psycopg
 import asyncio
+import json
+from functools import partial
+from types import SimpleNamespace
 import media_stream
 import force_subscribe
 import clone_setup
@@ -124,6 +127,12 @@ class UserUpdateProcessor(BaseUpdateProcessor):
             await coroutine
             return
         user=getattr(update,"effective_user",None)
+        change=getattr(update,"chat_member",None)
+        request=getattr(update,"chat_join_request",None)
+        if change:
+            user=change.new_chat_member.user
+        elif request:
+            user=request.from_user
         chat=getattr(update,"effective_chat",None)
         key=("user",user.id) if user is not None else ("chat",chat.id if chat is not None else 0)
         entry=self._user_locks.setdefault(key,[asyncio.Lock(),0])
@@ -169,6 +178,8 @@ def setup():
     sql("CREATE TABLE IF NOT EXISTS pending_deletes (chat BIGINT, message BIGINT, due BIGINT, PRIMARY KEY(chat,message))")
     sql("CREATE INDEX IF NOT EXISTS pending_deletes_due ON pending_deletes(due)")
     sql("CREATE TABLE IF NOT EXISTS fsub_requests (channel BIGINT, uid BIGINT, PRIMARY KEY(channel,uid))")
+    sql("CREATE TABLE IF NOT EXISTS fsub_pending (uid BIGINT PRIMARY KEY, token TEXT NOT NULL, movie_id BIGINT NOT NULL, batch_key TEXT, batch_state JSONB, expires BIGINT NOT NULL, checked BIGINT NOT NULL DEFAULT 0)")
+    sql("CREATE INDEX IF NOT EXISTS fsub_pending_checked ON fsub_pending(checked)")
     sql("CREATE TABLE IF NOT EXISTS fsub_channels (id BIGINT PRIMARY KEY, link TEXT NOT NULL)")
     sql("ALTER TABLE fsub_channels ADD COLUMN IF NOT EXISTS env_managed BOOLEAN NOT NULL DEFAULT FALSE")
     sql("CREATE TABLE IF NOT EXISTS fsub_env_state (id INTEGER PRIMARY KEY,signature TEXT NOT NULL)")
@@ -190,6 +201,7 @@ def setup():
     sql("CREATE TABLE IF NOT EXISTS catalogue (id BIGSERIAL PRIMARY KEY, name TEXT, description TEXT, file_id TEXT, kind TEXT, access TEXT)")
     sql("CREATE TABLE IF NOT EXISTS verification_settings (id INTEGER PRIMARY KEY, enabled BOOLEAN NOT NULL, hours INTEGER NOT NULL)")
     sql("INSERT INTO verification_settings(id,enabled,hours) VALUES (1,FALSE,%s) ON CONFLICT DO NOTHING",(max(1,min(168,int(os.getenv("VERIFY_HOURS","12")))),))
+    sql("CREATE TABLE IF NOT EXISTS verification_tutorial (id INTEGER PRIMARY KEY, file_id TEXT NOT NULL)")
     sql("CREATE TABLE IF NOT EXISTS verified_users (uid BIGINT PRIMARY KEY, expiry BIGINT NOT NULL)")
     sql("CREATE TABLE IF NOT EXISTS verification_tokens (digest TEXT PRIMARY KEY, uid BIGINT NOT NULL, expiry BIGINT NOT NULL)")
     sql("ALTER TABLE verification_settings ADD COLUMN IF NOT EXISTS stages INTEGER")
@@ -353,6 +365,36 @@ def verification_buttons(movie_id=None,batch_key=None):
         [InlineKeyboardButton("💎 Get Premium",callback_data="plans")],
         [InlineKeyboardButton(f"🎁 Free Trial • {extras.TRIAL_MINUTES} min",callback_data="extra:trial")],
     ]
+
+
+async def verification_help(u,c,movie_id=None,batch_key=None):
+    if u.effective_chat.type!="private":
+        return
+    m=u.effective_message
+    keys=verification_buttons(movie_id,batch_key)
+    # Keep the existing shortlink (when the help button is on a live challenge).
+    # Never copy an arbitrary external URL.
+    original=getattr(getattr(getattr(u,"callback_query",None),"message",None),"reply_markup",None)
+    if original:
+        first=original.inline_keyboard[0][0] if original.inline_keyboard and original.inline_keyboard[0] else None
+        link=getattr(first,"url",None)
+        if link:
+            parsed=urlparse(link)
+            if parsed.scheme=="https" and parsed.netloc.lower() in ("softurl.in","www.softurl.in"):
+                keys[0]=[InlineKeyboardButton("♻️ Verify Now",url=link)]
+    # Avoid recursively showing the tutorial button on its own message.
+    del keys[1]
+    markup=InlineKeyboardMarkup(keys)
+    caption="🎬 𝐉𝐊 • 𝐕𝐄𝐑𝐈𝐅𝐘 𝐆𝐔𝐈𝐃𝐄\n━━━━━━━━━━━━━━━━\n▶️ Watch the tutorial\n♻️ Tap Verify Now\n📂 Return to the bot for your file\n\n🔒 Never share passwords or install unknown apps."
+    try:
+        rows=await db_query("SELECT file_id FROM verification_tutorial WHERE id=1")
+        video=rows[0][0] if rows else os.getenv("VERIFY_VIDEO_ID","").strip()
+        if video:
+            await m.reply_video(video=video,caption=caption,reply_markup=markup,supports_streaming=True)
+            return
+    except Exception:
+        logging.warning("Verification tutorial unavailable")
+    await m.reply_text("🎬 Video tutorial is not available yet.\n\n1. Tap Verify Now.\n2. Follow the shortlink safely.\n3. Return via the final Telegram link.\n4. Tap "+("Get All Files" if batch_key else "Get File")+".\nNever share passwords or install unknown apps.",reply_markup=markup)
 
 
 def current_verification_message(uid,enabled,is_premium):
@@ -906,40 +948,127 @@ async def deliver_batch(u,c,key):
         state["batch_busy"]=False
 
 
+async def missing_subscriptions(bot,uid):
+    if is_admin(uid) or not (await db_query("SELECT enabled FROM fsub_settings WHERE id=1"))[0][0]:
+        return []
+    missing=[]
+    for channel,link in await db_query("SELECT id,link FROM fsub_channels ORDER BY id"):
+        member=await bot.get_chat_member(channel,uid)
+        if member.status=="left" and await db_query("SELECT uid FROM fsub_requests WHERE channel=%s AND uid=%s",(channel,uid)):
+            continue
+        if not group_member_present(member):
+            missing.append(link)
+    return missing
+
+
+async def resume_fsub(c,uid,token=None):
+    """Claim a single pending intent, then use the normal private delivery gates."""
+    now=int(time.time())
+    rows=await db_query("SELECT token,movie_id,batch_key,batch_state FROM fsub_pending WHERE uid=%s AND expires>%s",(uid,now))
+    if not rows or (token and rows[0][0]!=token):
+        return "expired"
+    current,movie_id,batch_key,state=rows[0]
+    if await missing_subscriptions(c.bot,uid):
+        return "waiting"
+    if not is_admin(uid):
+        banned,maintenance=(await db_query("SELECT EXISTS(SELECT 1 FROM banned_users WHERE uid=%s),maintenance FROM bot_preferences WHERE id=1",(uid,)))[0]
+        if banned or maintenance:
+            return "restricted"
+    claimed=await db_query("DELETE FROM fsub_pending WHERE uid=%s AND token=%s AND expires>%s RETURNING uid",(uid,current,int(time.time())))
+    if not claimed:
+        return "expired"
+    app=getattr(c,"application",None)
+    data=app.user_data[uid] if app is not None else getattr(c,"user_data",{})
+    ctx=SimpleNamespace(bot=c.bot,bot_data=c.bot_data,user_data=data,application=app,args=[])
+    chat=SimpleNamespace(type="private",id=uid)
+    msg=SimpleNamespace(chat=chat,chat_id=uid,
+        reply_text=partial(c.bot.send_message,uid),reply_video=partial(c.bot.send_video,uid),
+        reply_document=partial(c.bot.send_document,uid),reply_photo=partial(c.bot.send_photo,uid))
+    update=SimpleNamespace(effective_user=SimpleNamespace(id=uid,is_bot=False),effective_chat=chat,
+                           effective_message=msg,message=None,callback_query=None)
+    if batch_key:
+        if not get_batch_state(ctx,batch_key) and state:
+            data.setdefault("search_pages",{})[batch_key]=state
+        await deliver_batch(update,ctx,batch_key)
+    else:
+        await deliver_file(update,ctx,movie_id)
+    return "resumed"
+
+
+async def resume_fsub_event(c,uid):
+    try:
+        await resume_fsub(c,uid)
+    except Exception:
+        logging.warning("Automatic force-subscribe resume unavailable")
+
+
 async def join_request(u,c):
     request=u.chat_join_request
-    if request and sql("SELECT id FROM fsub_channels WHERE id=%s",(request.chat.id,)):
-        sql("INSERT INTO fsub_requests VALUES (%s,%s) ON CONFLICT DO NOTHING",(request.chat.id,request.from_user.id))
+    if request and await db_query("SELECT id FROM fsub_channels WHERE id=%s",(request.chat.id,)):
+        await db_query("INSERT INTO fsub_requests VALUES (%s,%s) ON CONFLICT DO NOTHING",(request.chat.id,request.from_user.id))
+        await resume_fsub_event(c,request.from_user.id)
+
 
 async def membership_changed(u,c):
     change=u.chat_member
     if change:
-        await db_query("DELETE FROM fsub_requests WHERE channel=%s AND uid=%s",(change.chat.id,change.new_chat_member.user.id))
-        if (change.chat.type in ("group","supergroup") and not group_member_present(change.old_chat_member)
-                and group_member_present(change.new_chat_member)):
+        uid=change.new_chat_member.user.id
+        await db_query("DELETE FROM fsub_requests WHERE channel=%s AND uid=%s",(change.chat.id,uid))
+        joined=not group_member_present(change.old_chat_member) and group_member_present(change.new_chat_member)
+        if change.chat.type in ("group","supergroup") and joined:
             await welcome_group_members(c,change.chat,[change.new_chat_member.user],getattr(change,"date",None))
+        if joined and await db_query("SELECT id FROM fsub_channels WHERE id=%s",(change.chat.id,)):
+            await resume_fsub_event(c,uid)
+
 
 async def subscription_ok(u,c,movie_id,batch_key=None):
     uid=u.effective_user.id
-    if is_admin(uid) or not (await db_query("SELECT enabled FROM fsub_settings WHERE id=1"))[0][0]:
-        return True
-    missing=[]
     try:
-        for channel,link in (await db_query("SELECT id,link FROM fsub_channels ORDER BY id")):
-            member=await c.bot.get_chat_member(channel,uid)
-            if member.status=="left" and (await db_query("SELECT uid FROM fsub_requests WHERE channel=%s AND uid=%s",(channel,uid))):
-                continue
-            if member.status not in ("member","administrator","creator") and not (member.status=="restricted" and member.is_member):
-                missing.append(link)
+        missing=await missing_subscriptions(c.bot,uid)
     except Exception:
         await u.effective_message.reply_text("Membership check unavailable. Please try later.")
         return False
-    if missing:
-        keys=[[InlineKeyboardButton("📢 Join Now" if len(missing)==1 else f"📢 Join Channel {i}",url=link)] for i,link in enumerate(missing,1)]
-        keys.append([InlineKeyboardButton("✅ Try Again",callback_data=f"batchget:{batch_key}" if batch_key else f"movie:{movie_id}")])
-        await u.effective_message.reply_text("Join the required channels, then tap Try Again.",reply_markup=InlineKeyboardMarkup(keys))
-        return False
-    return True
+    if not missing:
+        return True
+    retry=f"batchget:{batch_key}" if batch_key else f"movie:{movie_id}"
+    automatic=False
+    try:
+        state=get_batch_state(c,batch_key) if batch_key and getattr(c,"user_data",None) is not None else None
+        if not batch_key or state:
+            token=secrets.token_hex(12)
+            now=int(time.time())
+            snapshot={k:state[k] for k in ("ids","chat","created","batch_cursor","batch_sent") if k in state} if state else None
+            expires=min(now+3600,state["created"]+3600) if state else now+3600
+            await db_query("INSERT INTO fsub_pending(uid,token,movie_id,batch_key,batch_state,expires,checked) VALUES (%s,%s,%s,%s,%s::jsonb,%s,0) ON CONFLICT(uid) DO UPDATE SET token=EXCLUDED.token,movie_id=EXCLUDED.movie_id,batch_key=EXCLUDED.batch_key,batch_state=EXCLUDED.batch_state,expires=EXCLUDED.expires,checked=0",
+                           (uid,token,movie_id,batch_key,json.dumps(snapshot) if snapshot else None,expires))
+            retry=f"fsubretry:{token}"
+            automatic=True
+    except Exception:
+        logging.warning("Could not save pending force-subscribe delivery")
+    keys=[[InlineKeyboardButton("📢 Join Now" if len(missing)==1 else f"📢 Join Channel {i}",url=link)] for i,link in enumerate(missing,1)]
+    keys.append([InlineKeyboardButton("✅ Check Again" if automatic else "✅ Try Again",callback_data=retry)])
+    await u.effective_message.reply_text("🔐 𝐉𝐊 • 𝐉𝐎𝐈𝐍 𝐓𝐎 𝐔𝐍𝐋𝐎𝐂𝐊\n━━━━━━━━━━━━━━━━\n📢 Join all required channels.\n✅ Access is checked automatically.\n📂 Your requested file resumes after access is confirmed." if automatic else "Join the required channels, then tap Try Again.",reply_markup=InlineKeyboardMarkup(keys))
+    return False
+
+
+async def fsub_worker(app):
+    """Bounded recovery for missed membership updates and pending requests after restart."""
+    c=SimpleNamespace(bot=app.bot,bot_data=app.bot_data,application=app)
+    while True:
+        try:
+            now=int(time.time())
+            await db_query("DELETE FROM fsub_pending WHERE expires<=%s",(now,))
+            rows=await db_query("SELECT uid,token FROM fsub_pending WHERE expires>%s AND checked<=%s ORDER BY checked,uid LIMIT 8",(now,now-30))
+            for uid,token in rows:
+                await db_query("UPDATE fsub_pending SET checked=%s WHERE uid=%s AND token=%s",(now,uid,token))
+                update=SimpleNamespace(effective_user=SimpleNamespace(id=uid),effective_chat=None)
+                await app.update_processor.do_process_update(update,resume_fsub_event(c,uid))
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logging.warning("Force-subscribe recovery check unavailable")
+        await asyncio.sleep(15)
+
 
 async def buttons(u,c):
     q=u.callback_query
@@ -947,6 +1076,19 @@ async def buttons(u,c):
     uid=u.effective_user.id
     d=q.data
     vip_features.clear_state(c)
+    if d.startswith("fsubretry:"):
+        if q.message.chat.type=="private":
+            try:
+                result=await resume_fsub(c,uid,d.split(":",1)[1])
+                if result=="waiting":
+                    await q.message.reply_text("Join all required channels first. File delivery will resume automatically.")
+                elif result=="expired":
+                    await q.message.reply_text("Request already handled or expired. Search again if needed.")
+                elif result=="restricted":
+                    await q.message.reply_text("Access temporarily restricted.")
+            except Exception:
+                await q.message.reply_text("Membership check unavailable. Please try later.")
+        return
     if d.startswith("mp:"):
         reset_support(c)
         await member_plus.route(u,c,db_query,admin_ids(),d)
@@ -1109,7 +1251,7 @@ async def buttons(u,c):
     elif d.startswith("verifybatchhelp:"):
         key=d.split(":",1)[1]
         if q.message.chat.type=="private" and get_batch_state(c,key):
-            await q.message.reply_text("Tap Verify Now, follow the shortlink safely, return to the bot, then tap Get All Files.",reply_markup=InlineKeyboardMarkup(verification_buttons(batch_key=key)))
+            await verification_help(u,c,batch_key=key)
     elif d.startswith("batchget:"):
         await deliver_batch(u,c,d.split(":",1)[1])
     elif d=="home":
@@ -1186,7 +1328,7 @@ async def buttons(u,c):
         if q.message.chat.type!="private":
             return
         movie_id=int(d.split(":")[1]) if ":" in d else None
-        await q.message.reply_text("1. Tap Verify Now.\n2. Follow the shortlink instructions safely.\n3. Return to the bot via the final Telegram link.\n4. Tap Get File.\nNever share passwords or install unknown apps.",reply_markup=InlineKeyboardMarkup(verification_buttons(movie_id)))
+        await verification_help(u,c,movie_id=movie_id)
     elif d=="plans":
         await plans_command(u,c)
     elif d=="oldpayment":
@@ -1204,7 +1346,7 @@ async def buttons(u,c):
         if plan not in price_settings.BY_NAME or not sql("SELECT name FROM plans WHERE name=%s",(plan,)):
             return
         sql("INSERT INTO selected_payment_plan(uid,plan) VALUES (%s,%s) ON CONFLICT(uid) DO UPDATE SET plan=EXCLUDED.plan,quoted_price=NULL,quoted_days=NULL",(uid,plan))
-        await q.message.reply_text("Send the actual 12-digit UTR for your previous payment. Find it under the UTR/RRN field on your receipt. Send only those 12 digits (not a sample number). Admin will verify the received transaction before approval.")
+        await q.message.reply_text("🧾 𝐉𝐊 • 𝐏𝐀𝐘𝐌𝐄𝐍𝐓 𝐑𝐄𝐕𝐈𝐄𝐖\n━━━━━━━━━━━━━━━━\n✅ Already paid?\n🔢 Send your actual 12-digit UTR/RRN.\n🕒 Wait for admin approval.\n\nThis is for previous payments only. Never share an OTP or UPI PIN.")
     elif d=="profile":
         await q.message.reply_text(f"ID: {uid}\nVIP: {'Active' if active(uid) else 'Inactive'}")
     elif d=="trending":
@@ -1849,7 +1991,7 @@ async def payment_qr_check(u,c):
         await m.reply_text("⚠️ Legacy QR: invalid file ID format. Send the QR photo to this bot with caption /paymentqr and use the returned file ID, not a link or a channel ID.")
         return
     try:
-        await m.reply_photo(photo=qr,caption="✅ Legacy QR loaded from deployment variables. Admin diagnostic only — not for new VIP purchases.\n"+("QR checkout: ON" if bharatpe_enabled() else "QR checkout: OFF"),protect_content=True)
+        await m.reply_photo(photo=qr,caption="✅ Legacy QR loaded from deployment variables. Admin diagnostic only — not for new VIP purchases.\n"+("QR checkout: ON" if bharatpe_enabled() else "QR checkout: OFF\nCheck BHARATPE_CHECKOUT and LOG_CHANNEL_ID. A QR file ID alone does not enable checkout."),protect_content=True)
     except Exception:
         logging.warning("Legacy QR diagnostic photo unavailable")
         await m.reply_text("⚠️ Legacy QR could not be displayed. Ensure the file ID belongs to this bot, set BHARATPE_QR_FILE_ID again and redeploy. A temporary Telegram error is also possible. Stars checkout remains available.")
@@ -1863,7 +2005,9 @@ async def previous_payment_help(u,c):
         return
     keys=[[InlineKeyboardButton(f"{days} days • ₹{price}",callback_data=f"utrplan:{plan}")] for plan,price,days in sql("SELECT name,price,days FROM plans ORDER BY days")]
     keys.append([InlineKeyboardButton("⭐ Buy Premium with Stars",callback_data="plans")])
-    await u.effective_message.reply_text("Already paid via BharatPe? Select the plan for your actual previous payment, then send its UTR. Admin checks the received transaction before approving. This is for reviewing existing payments, not a new purchase.",reply_markup=InlineKeyboardMarkup(keys))
+    if bharatpe_enabled():
+        keys.insert(0,[InlineKeyboardButton("📲 Open BharatPe QR checkout",callback_data="bharatpe",style="success")])
+    await u.effective_message.reply_text("🧾 𝐉𝐊 • 𝐏𝐑𝐄𝐕𝐈𝐎𝐔𝐒 𝐏𝐀𝐘𝐌𝐄𝐍𝐓\n━━━━━━━━━━━━━━━━\n💳 Already paid via BharatPe?\n1. Select your previously paid plan.\n2. Send the actual 12-digit UTR.\n3. Wait for admin approval.\n\nThis menu reviews existing payments, not a new purchase.",reply_markup=InlineKeyboardMarkup(keys))
 
 
 async def search(u,c):
@@ -2441,6 +2585,8 @@ async def index_command(u,c):
 async def index_wizard_input(u,c):
     """Intercept only the owner's active private index conversation."""
     if not u.effective_user or not is_admin(u.effective_user.id) or u.effective_chat.type!="private":
+        return
+    if (getattr(u.effective_message,"caption",None) or "").strip()=="/verifyvideo":
         return
     state=index_wizard_state(c)
     if not state:
@@ -3319,6 +3465,14 @@ async def ai_photo_callback(u,c,data):
 async def upload(u,c):
     m=u.effective_message
     caption=(getattr(m,"caption",None) or "").strip()
+    if caption=="/verifyvideo":
+        if is_admin(u.effective_user.id) and m.chat.type=="private":
+            if getattr(m,"video",None):
+                await db_query("INSERT INTO verification_tutorial(id,file_id) VALUES (1,%s) ON CONFLICT(id) DO UPDATE SET file_id=EXCLUDED.file_id",(m.video.file_id,))
+                await m.reply_text("✅ Verification tutorial saved. How to Verify now sends this video.")
+            else:
+                await m.reply_text("Send the tutorial as a Telegram video (not as a document) with caption /verifyvideo.")
+        return
     if getattr(m,"photo",None) and not (is_admin(u.effective_user.id) and caption in ("/welcomephoto","/paymentqr")):
         state=ai_photo_state(c)
         if state:
@@ -3446,7 +3600,7 @@ async def shutdown_delete(app):
     preview_mt=app.bot_data.pop("preview_mt_service",None)
     if preview_mt:
         await preview_mt.close()
-    for key in ("maintenance_task","auto_resume_task","resume_task","schedule_task"):
+    for key in ("maintenance_task","auto_resume_task","resume_task","schedule_task","fsub_task"):
         task=app.bot_data.get(key)
         if task:
             task.cancel()
@@ -3526,6 +3680,7 @@ async def startup(app):
         app.bot_data["fsub_env_status"]="AUTH_CHANNEL setup unavailable. Existing settings retained. Check bot admin rights and retry deployment."
         logging.warning("Force Subscribe environment setup unavailable")
     app.bot_data["delete_task"]=asyncio.create_task(delete_worker(app))
+    app.bot_data["fsub_task"]=asyncio.create_task(fsub_worker(app))
     app.bot_data["maintenance_task"]=asyncio.create_task(maintenance_worker(app))
     app.bot_data["schedule_task"]=asyncio.create_task(operations.schedule_worker(app,db_query))
     app.bot_data["auto_resume_task"]=asyncio.create_task(auto_resume_index(app))
