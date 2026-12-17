@@ -205,6 +205,8 @@ def setup():
     sql("ALTER TABLE verification_tokens ADD COLUMN IF NOT EXISTS movie_id BIGINT")
     sql("ALTER TABLE verification_tokens ADD COLUMN IF NOT EXISTS batch_key TEXT")
     sql("CREATE TABLE IF NOT EXISTS filter_groups (id BIGINT PRIMARY KEY, enabled BOOLEAN NOT NULL DEFAULT TRUE)")
+    sql("CREATE TABLE IF NOT EXISTS group_welcome_claims (chat BIGINT NOT NULL,uid BIGINT NOT NULL,joined BIGINT NOT NULL,PRIMARY KEY(chat,uid))")
+    sql("CREATE INDEX IF NOT EXISTS group_welcome_claims_joined ON group_welcome_claims(joined)")
     # Preserve old explicitly enabled groups' cleanup policy. New groups only
     # expire bot replies and actual searches, never arbitrary group chatter.
     sql("ALTER TABLE filter_groups ADD COLUMN IF NOT EXISTS delete_members BOOLEAN NOT NULL DEFAULT TRUE")
@@ -912,7 +914,10 @@ async def join_request(u,c):
 async def membership_changed(u,c):
     change=u.chat_member
     if change:
-        sql("DELETE FROM fsub_requests WHERE channel=%s AND uid=%s",(change.chat.id,change.new_chat_member.user.id))
+        await db_query("DELETE FROM fsub_requests WHERE channel=%s AND uid=%s",(change.chat.id,change.new_chat_member.user.id))
+        if (change.chat.type in ("group","supergroup") and not group_member_present(change.old_chat_member)
+                and group_member_present(change.new_chat_member)):
+            await welcome_group_members(c,change.chat,[change.new_chat_member.user],getattr(change,"date",None))
 
 async def subscription_ok(u,c,movie_id,batch_key=None):
     uid=u.effective_user.id
@@ -1578,6 +1583,63 @@ def group_filter_enabled(chat_id):
 def group_member_present(member):
     return member.status in ("member","administrator","creator") or (
         member.status=="restricted" and getattr(member,"is_member",False))
+
+
+async def welcome_group_members(c,chat,members,date=None,checked=False):
+    """Welcome human newcomers once even if both Telegram update types arrive."""
+    from html import escape
+    if chat.type not in ("group","supergroup") or chat.id in CLEANUP_EXCLUDED:
+        return
+    users={u.id:u for u in members if not getattr(u,"is_bot",False)
+           and isinstance(getattr(u,"id",None),int) and u.id>0}
+    if not users:
+        return
+    if not checked and not await asyncio.to_thread(group_filter_enabled,chat.id):
+        return
+    joined=int(date.timestamp()) if date is not None else int(time.time())
+    # Claim before sending; duplicate CHAT_MEMBER and NEW_CHAT_MEMBERS updates
+    # may be processed by different workers. Allow genuine later re-joins.
+    claimed=await db_query(
+        "INSERT INTO group_welcome_claims(chat,uid,joined) SELECT %s,uid,%s FROM unnest(%s::bigint[]) AS u(uid) "
+        "ON CONFLICT(chat,uid) DO UPDATE SET joined=EXCLUDED.joined "
+        "WHERE group_welcome_claims.joined<EXCLUDED.joined-10 RETURNING uid",
+        (chat.id,joined,list(users)))
+    names=[]
+    for (uid,) in claimed:
+        user=users.get(uid)
+        if user is None:
+            continue
+        name=" ".join((getattr(user,"full_name",None) or getattr(user,"first_name",None) or "Member").split())[:80]
+        names.append(f'<a href="tg://user?id={uid}">{escape(name)}</a>')
+    group_title=escape((getattr(chat,"title",None) or "the group")[:80])
+    for i in range(0,len(names),10):
+        text=("👑 <b>𝐉𝐊 • 𝐕𝐈𝐏 𝐖𝐄𝐋𝐂𝐎𝐌𝐄</b>\n\n"
+              "✨ Jai Shree Krishna, "+", ".join(names[i:i+10])+"!\n"
+              f"🎉 Welcome to <b>{group_title}</b>.\n\n"
+              "🎬 Send a movie or series name to search.\n"
+              "💎 Open the bot for VIP and more features.")
+        try:
+            await c.bot.send_message(chat.id,text,parse_mode="HTML",
+                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("💎 OPEN JK VIP BOT",url=f"https://t.me/{c.bot.username}?start=start",style="success")]]))
+        except Exception:
+            logging.warning("New member welcome could not be delivered")
+
+
+async def group_join_message(u,c):
+    """Remove Telegram's join service notification independently of welcome."""
+    m=u.effective_message
+    chat=u.effective_chat
+    members=getattr(m,"new_chat_members",None)
+    if not chat or chat.type not in ("group","supergroup") or not members:
+        return
+    if not await asyncio.to_thread(group_filter_enabled,chat.id):
+        return
+    # Delete only the actual service message; never delete a member's ordinary text.
+    try:
+        await c.bot.delete_message(chat_id=chat.id,message_id=m.message_id)
+    except Exception:
+        logging.warning("Group join notice could not be deleted")
+    await welcome_group_members(c,chat,members,getattr(m,"date",None),checked=True)
 
 
 async def bot_group_membership(u,c):
@@ -3341,6 +3403,7 @@ async def maintenance_worker(app):
             logging.warning("Automatic backup failed")
         try:
             await db_query("DELETE FROM stream_grants g WHERE expiry<=%s OR NOT EXISTS(SELECT 1 FROM catalogue c WHERE c.id=g.movie_id)",(now,))
+            await db_query("DELETE FROM group_welcome_claims WHERE joined<%s",(now-86400,))
         except Exception:
             logging.warning("Expired browser link cleanup failed")
         try:
@@ -3734,6 +3797,7 @@ def run_bot():
     app.add_handler(CommandHandler("search",search))
     app.add_handler(CommandHandler("movies",search))
     app.add_handler(CommandHandler(["ban","unban","maintenanceon","maintenanceoff","setwelcome","requests","admin","addmovie","deletemovie","addvip","removevip","setprice","setplans","setstars","members","users","broadcast","verifyon","verifyoff","setverify","indexstatus","logtest","index","indexstop","indexpause","indexresume","indexcancel","channel","setskip","fsubadd","fsubremove","fsubon","fsuboff","fsublist","deleteon","deleteoff","setdelete","verifystages","verifystatus","verifyresetme","pmsearchon","pmsearchoff","protecton","protectoff","streamon","streamoff","streamstatus","clone","giveclone","dashboard","post"],admin))
+    app.add_handler(MessageHandler(filters.ChatType.GROUPS & filters.StatusUpdate.NEW_CHAT_MEMBERS,group_join_message))
     app.add_handler(ChatJoinRequestHandler(join_request))
     app.add_handler(ChatMemberHandler(membership_changed,ChatMemberHandler.CHAT_MEMBER))
     app.add_handler(ChatMemberHandler(bot_group_membership,ChatMemberHandler.MY_CHAT_MEMBER))

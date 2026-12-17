@@ -85,3 +85,45 @@ class TestAutoGroup(unittest.IsolatedAsyncioTestCase):
         root=Path(__file__).resolve().parents[1]
         for path in ("bot.py","media_stream.py"):
             self.assertIn('"my_chat_member"',(root/path).read_text())
+
+    async def test_new_join_notice_deleted_and_welcome_escaped(self):
+        u,c,m=self.context()
+        m.new_chat_members=[NS(id=303,first_name="A < B",is_bot=False),NS(id=404,is_bot=True)]
+        c.bot.delete_message=AsyncMock()
+        with patch.object(bot,"group_filter_enabled",return_value=True),patch.object(bot,"db_query",AsyncMock(return_value=[(303,)])) as db:
+            await bot.group_join_message(u,c)
+        c.bot.delete_message.assert_awaited_once_with(chat_id=m.chat.id,message_id=m.message_id)
+        self.assertIn("ON CONFLICT(chat,uid)",db.await_args.args[0])
+        self.assertEqual(db.await_args.args[1][2],[303])
+        text=c.bot.send_message.await_args.args[1]
+        self.assertIn("A &lt; B",text)
+        self.assertIn("tg://user?id=303",text)
+        self.assertNotIn("404",text)
+        self.assertIn("𝐉𝐊",text)
+
+    async def test_welcome_still_sent_when_delete_denied_and_not_when_duplicate(self):
+        u,c,m=self.context()
+        m.new_chat_members=[NS(id=303,first_name="New user",is_bot=False)]
+        c.bot.delete_message=AsyncMock(side_effect=RuntimeError)
+        with patch.object(bot,"group_filter_enabled",return_value=True),patch.object(bot,"db_query",AsyncMock(side_effect=[[(303,)],[]])):
+            await bot.group_join_message(u,c)
+            await bot.group_join_message(u,c)
+        self.assertEqual(c.bot.delete_message.await_count,2)
+        c.bot.send_message.assert_awaited_once()
+
+    async def test_membership_event_fallback_and_exclusion(self):
+        u,c,m=self.context()
+        newcomer=NS(id=303,first_name="New member",is_bot=False)
+        u.chat_member=NS(chat=m.chat,old_chat_member=NS(status="left"),new_chat_member=NS(status="member",user=newcomer))
+        with patch.object(bot,"group_filter_enabled",return_value=True),patch.object(bot,"db_query",AsyncMock(side_effect=[[],[(303,)]])) as db:
+            await bot.membership_changed(u,c)
+        self.assertIn("DELETE FROM fsub_requests",db.await_args_list[0].args[0])
+        c.bot.send_message.assert_awaited_once()
+        c.bot.send_message.reset_mock()
+        c.bot.delete_message=AsyncMock()
+        m.new_chat_members=[newcomer]
+        with patch.object(bot,"group_filter_enabled",return_value=False),patch.object(bot,"db_query",AsyncMock()) as db:
+            await bot.group_join_message(u,c)
+            db.assert_not_awaited()
+        c.bot.delete_message.assert_not_awaited()
+        c.bot.send_message.assert_not_awaited()

@@ -218,6 +218,7 @@ def features_text():
         "✅ Number keypad, First / Last & Back / Next\n"
         "✅ Send All (current page)\n"
         "✅ Automatic group search (no enable command)\n"
+        "✅ Group welcome and join-notice cleanup\n"
         "✅ Group movie title & clickable requester mention\n"
         "✅ Movie Details / optional poster & IMDb metadata\n"
         "✅ Official trailer search\n\n"
