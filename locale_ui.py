@@ -15,7 +15,6 @@ TEXT={
     "💎 ʙᴜʏ ᴘʀᴇᴍɪᴜᴍ":("💎 பிரீமியம் வாங்க","💎 ప్రీమియం కొనండి"),
     "✍️ sᴛʏʟɪsʜ ꜰᴏɴᴛs":("✍️ அழகிய எழுத்துகள்","✍️ స్టైలిష్ ఫాంట్లు"),
     "🔊 ᴠᴏɪᴄᴇ":("🔊 குரல்","🔊 వాయిస్"),
-    "🤖 ᴀɪ ᴘʜᴏᴛᴏ":("🤖 AI படம்","🤖 AI ఫోటో"),
     "ℹ️ ᴀʙᴏᴜᴛ":("ℹ️ தகவல்","ℹ️ సమాచారం"),
     "📮 ʀᴇǫᴜᴇsᴛ":("📮 கோரிக்கை","📮 అభ్యర్థన"),
     "🆕 ʀᴇᴄᴇɴᴛ":("🆕 புதிய கோப்புகள்","🆕 కొత్త ఫైళ్లు"),
@@ -45,12 +44,12 @@ TEXT={
     "🎫 My Tickets":("🎫 எனது டிக்கெட்டுகள்","🎫 నా టికెట్లు"),
     "📢 Announcements":("📢 அறிவிப்புகள்","📢 ప్రకటనలు"),
     "Send a movie or series name to search the catalogue.":("தேட திரைப்படம் அல்லது தொடரின் பெயரை அனுப்புங்கள்.","కేటలాగ్‌లో వెతకడానికి సినిమా లేదా సిరీస్ పేరు పంపండి."),
-    "Premium members get verification-free access, Fonts, Voice and AI Photo. Verification appears when a file requires it.":(
-        "பிரீமியம் உறுப்பினர்களுக்கு சரிபார்ப்பில்லா அணுகல், எழுத்துகள், குரல் மற்றும் AI படம் கிடைக்கும்.",
-        "ప్రీమియం సభ్యులకు వెరిఫికేషన్ లేని యాక్సెస్, ఫాంట్లు, వాయిస్, AI ఫోటో అందుబాటులో ఉంటాయి."
+    "Premium members get verification-free access, Fonts and Voice. Verification appears when a file requires it.":(
+        "பிரீமியம் உறுப்பினர்களுக்கு சரிபார்ப்பில்லா அணுகல், எழுத்துகள் மற்றும் குரல் கிடைக்கும்.",
+        "ప్రీమియం సభ్యులకు వెరిఫికేషన్ లేని యాక్సెస్, ఫాంట్లు, వాయిస్ అందుబాటులో ఉంటాయి."
     ),
 }
-NEON_ALIASES={'👥 ADD ME TO YOUR GROUP': '⇆ ᴀᴅᴅ ᴍᴇ ᴛᴏ ʏᴏᴜʀ ɢʀᴏᴜᴘ ⇆', '⚙️ FEATURES': '⚙️ ꜰᴇᴀᴛᴜʀᴇs', '💎 BUY PREMIUM': '💎 ʙᴜʏ ᴘʀᴇᴍɪᴜᴍ', '✍️ STYLISH FONTS': '✍️ sᴛʏʟɪsʜ ꜰᴏɴᴛs', '🎙️ VOICE': '🔊 ᴠᴏɪᴄᴇ', '🤖 AI PHOTO': '🤖 ᴀɪ ᴘʜᴏᴛᴏ', 'ℹ️ ABOUT': 'ℹ️ ᴀʙᴏᴜᴛ', '📮 REQUEST': '📮 ʀᴇǫᴜᴇsᴛ', '🆕 RECENT': '🆕 ʀᴇᴄᴇɴᴛ', '🔥 TRENDING': '🔥 ᴛʀᴇɴᴅɪɴɢ', '⚡ ADVANCED FEATURES': '⚡ Advanced Features'}
+NEON_ALIASES={'👥 ADD ME TO YOUR GROUP': '⇆ ᴀᴅᴅ ᴍᴇ ᴛᴏ ʏᴏᴜʀ ɢʀᴏᴜᴘ ⇆', '⚙️ FEATURES': '⚙️ ꜰᴇᴀᴛᴜʀᴇs', '💎 BUY PREMIUM': '💎 ʙᴜʏ ᴘʀᴇᴍɪᴜᴍ', '✍️ STYLISH FONTS': '✍️ sᴛʏʟɪsʜ ꜰᴏɴᴛs', '🎙️ VOICE': '🔊 ᴠᴏɪᴄᴇ', 'ℹ️ ABOUT': 'ℹ️ ᴀʙᴏᴜᴛ', '📮 REQUEST': '📮 ʀᴇǫᴜᴇsᴛ', '🆕 RECENT': '🆕 ʀᴇᴄᴇɴᴛ', '🔥 TRENDING': '🔥 ᴛʀᴇɴᴅɪɴɢ', '⚡ ADVANCED FEATURES': '⚡ Advanced Features'}
 
 def translated(lang,en,hi):
     if lang=="hi":

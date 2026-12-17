@@ -130,7 +130,7 @@ class TestCloneSetup(unittest.IsolatedAsyncioTestCase):
             self.assertIn(f"<b>{name}</b>",clone.SETUP_TEXT)
         for n in range(1,7):
             self.assertIn(f"STEP {n}",clone.SETUP_TEXT)
-        for name in ("INDEX_CHANNEL_ID","AUTH_CHANNEL","API_ID","API_HASH","SOFTURL_API","OPENAI_API_KEY","WELCOME_PHOTO_ID"):
+        for name in ("INDEX_CHANNEL_ID","AUTH_CHANNEL","API_ID","API_HASH","SOFTURL_API","WELCOME_PHOTO_ID"):
             self.assertIn(f"<b>{name}</b>",clone.OPTIONAL_TEXT)
         self.assertIn("YOUR_NEW_BOT_TOKEN",clone.SETUP_TEXT)
         self.assertIn("YOUR_NEW_DATABASE_URL",clone.SETUP_TEXT)

@@ -43,7 +43,7 @@ service's exposed HTTP port to this value.
 
 | Variable | Value / purpose |
 | --- | --- |
-| `API_ID` | Numeric Telegram API ID from my.telegram.org. Set both this and API_HASH for MTProto history indexing, browser streaming/download and video scene screenshots. |
+| `API_ID` | Numeric Telegram API ID from my.telegram.org. Set both this and API_HASH for MTProto history indexing, browser streaming/download. |
 | `API_HASH` | Matching Telegram API hash from my.telegram.org. Secret. Without the pair, history indexing can use slower Bot API mode and media preview/browser streaming are unavailable. |
 | `INDEX_CHANNEL_ID` | Optional initial authorized source channel ID, e.g. `-1001234567890`. Add the bot as admin. Manage more sources in /channel without changing Koyeb variables. |
 | `LOG_CHANNEL_ID` | Numeric private log channel ID; required for previous BharatPe receipt/UTR review and optional log notifications. Give the bot permission to post; choose a channel visible only to trusted administrators. |
@@ -53,7 +53,6 @@ service's exposed HTTP port to this value.
 | `VERIFY_VIDEO_ID` | Optional Telegram video file ID for How to Verify. Admin can instead send the tutorial as a video with caption `/verifyvideo` in private chat to save/replace it persistently. The saved video overrides the variable; text instructions are fallback. |
 | `VERIFY_HOURS` | Initial verification validity, default `12`; valid range 1–168 hours. Existing saved settings are retained on redeploy; /setverify updates them. |
 | `WELCOME_PHOTO_ID` | A Telegram photo file ID obtained by sending a photo with caption /welcomephoto to this bot as owner. Leave unset for text welcome. |
-| `OPENAI_API_KEY` | Optional OpenAI key for safe AI Photo editing (provider charges/limits may apply). Secret. |
 | `OMDB_API_KEY` | Optional OMDb API key for movie/series details, posters and metadata. Secret. Not needed for official trailer search links; manual poster posts can use a fallback. |
 | `AUTO_BACKUP` | Set to `on` for daily private database backups to the owner while the bot is running. Default `off`. |
 | `CLONE_ADMIN_ID` | Optional for an independent clone only. Recipient Telegram numeric ID; both this member and primary `ADMIN_ID` can manage that clone. Ignored on the original bot. Automatically prefilled by `/clone MEMBER_ID`. |
@@ -115,7 +114,7 @@ environment/secret settings, never in a URL or Telegram message:
 - `WEBHOOK_SECRET`: a new random secret, distinct from the original app.
 - `WEBHOOK_URL`: the new app's public HTTPS domain, if not using the provided Koyeb value.
 - Add the existing optional variables (including `API_ID`, `API_HASH`, `INDEX_CHANNEL_ID`,
-  `AUTH_CHANNEL`, `AUTH_CHANNEL_LINK`, `LOG_CHANNEL_ID`, `SOFTURL_API` and `OPENAI_API_KEY`)
+  `AUTH_CHANNEL`, `AUTH_CHANNEL_LINK`, `LOG_CHANNEL_ID`, `SOFTURL_API`)
   as appropriate for the new bot. Give it the appropriate administrator permissions on the
   channels you own or manage. Re-upload any welcome image and configure it specifically for this bot rather
   than reusing bot-specific file identifiers.
@@ -229,7 +228,6 @@ No new deployment variables are needed. The Features button and /commands list i
 - **Support Tickets** (/support, /tickets): privately relay each question to the owner with a ticket number, allow owner reply/close, and display status to its owner. Only status, user ID and timestamps are stored; message bodies are not stored in the database or sent to a log channel. Existing legacy support Reply buttons remain functional. Ticket metadata expires after 90 days.
 - **Announcements** (/announcements): optional member subscription to scheduled announcements, off by default.
 - **Languages**: English, Hindi, Tamil, Telugu welcome/menu selection. Older screens, technical messages and some prompts stay in English/Hindi.
-- **Movie Scene Screenshot**: Premium-only FFmpeg extraction of genuine video scenes, not Telegram thumbnails. It retains subscription/premium checks and bounded reads.
 
 ### Owner: /admin → Bot Management
 - **Welcome**: edit the custom start message without a command, and toggle a private new-member notification (maximum one per minute, in addition to the existing configured log-channel notification). First registrations also get a welcome hint.
@@ -314,21 +312,10 @@ The compact /start menu has one **⚡ Advanced Features** button for Smart Searc
   by Docker. Voices are synthetic and may sound robotic; Hindi Devanagari text is
   recommended. No external paid API or new environment variables. Text limited
   to 300 characters; two concurrent conversions and a brief per-user cooldown.
-- /aiphoto — AI Photo on the start menu, for active Premium users only (including admins).
-  Configure OPENAI_API_KEY in Koyeb (optional; never include it in GitHub). Upload a
-  fully clothed, permissioned photo, select a safe preset (outfit, colour, traditional
-  clothing, studio/nature background, or enhance), and confirm third-party processing.
-  No custom prompts, nudity or undressing. Input and output are safety checked.
-  Limits: 2 billable edit attempts per user per India calendar day, 10 total per bot
-  per day, maximum 2 simultaneous edits. These are durable PostgreSQL counters.
-  All three tools require an active membership at entry and execution; ordinary
-  search and free file verification remain available. Existing payment, verification
-  and indexing rules are unchanged. The bot does not
-  store photos in the database; OpenAI processing incurs separate API charges.
-  /aiphotocancel closes an outstanding request.
+- Stylish Fonts and Voice require active Premium. Search and free verification remain available.
 
 - /start — Biisal-style welcome with your existing welcome photo, greeting, Add to
-  Group, Features, Premium, Stylish Fonts, Voice, AI Photo, About, Request,
+  Group, Features, Premium, Stylish Fonts, Voice, About, Request,
   Recently Added and Trending. /help and /about open functional submenus. The
   bot's own JK branding and configured welcome text are retained. Free Access is
   not a separate start-menu button: file delivery still offers free verification
@@ -455,28 +442,6 @@ The compact /start menu has one **⚡ Advanced Features** button for Smart Searc
   with two concurrent transfers per instance. Koyeb network bandwidth, request
   timeouts and Telegram limits determine actual performance. If browser access
   fails, normal Telegram delivery remains available.
-- **Premium Quality Preview:** Active Premium members see a Quality Preview
-  button below eligible video deliveries automatically. The existing API_ID and
-  API_HASH plus FFmpeg/FFprobe are required to generate a genuine frame; browser
-  webhook availability is not required. If the media service is unavailable, the
-  button reports that rather than disappearing. The bot sends a real video frame as
-  a protected JPEG with source resolution, codec, and frame timestamp (the
-  preview is resized as needed). Membership and force-subscribe access are
-  checked at request and delivery; free verified users do not get the feature.
-  Browser streaming may be off or file protection on; no public preview link
-  is exposed. One preview at a time, per-user cooldown, 100-second operation
-  timeout, and a 64 MiB MTProto read budget avoid downloading an entire large
-  video. Preview processing runs in the background and initializes the Telegram media
-  connection in the background at startup, uses a fresh matching delivery reference where
-  possible, and attempts a continuous bounded sequential keyframe read for
-  MKV/WebM and fast-start MP4 without needing the trailing seek index. Range
-  decoding remains a fallback. It uses a bounded aligned range cache to avoid redundant Telegram reads,
-  and chooses a frame well inside the movie rather than the opening frame.
-  Successful decoded screenshots are cached for 10 minutes in bounded memory
-  (12 MiB max) with access rechecked before every send. If actual decoding fails,
-  the bot reports the reason and never substitutes a Telegram thumbnail.
-  Unavailable or unseekable files may still not produce a frame. /logs reports
-  the last screenshot stage, safe failure code, bytes read and elapsed time. Existing auto-delete settings apply.
 - /backup — send admin a private compressed database snapshot; keep it secure.
 - Existing force-subscribe, membership, broadcast, UTR approval/rejection, delete,
   request, maintenance and ban commands remain.
@@ -579,4 +544,4 @@ If enabled, the QR option shows saved rupee prices, snapshots the chosen price a
 
 ## JK branding and entry menu
 
-The compact entry menu includes direct Support and moves Stylish Fonts, Voice, AI Photo, Request and Trending to Advanced Features. New VIP redemption codes start with JK-; existing VJ- codes remain accepted and unchanged in the database.
+The compact entry menu includes direct Support and moves Stylish Fonts, Voice, Request and Trending to Advanced Features. New VIP redemption codes start with JK-; existing VJ- codes remain accepted and unchanged in the database.

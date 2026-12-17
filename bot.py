@@ -29,7 +29,6 @@ import chat_cleanup
 import member_plus
 from search_filters import FILTERS, PAGE_SIZE, build_where, filter_label
 from font_styles import generate_styles, MAX_FONT_TEXT, FONT_TTL
-from ai_photo import edit_photo, PRESETS as AI_PHOTO_PRESETS, MAX_PHOTO_BYTES, PHOTO_TTL, PER_USER_DAILY, TOTAL_DAILY, PhotoError
 from voice_generator import synthesize_voice, detect_language, validate_voice, VoiceError, VoiceBusy, MAX_VOICE_TEXT, VOICE_TTL, VOICE_LANGUAGES
 from index_wizard import WIZARD_TTL, message_id, parse_reference, first_after_skip, classify_message
 from telegram import CopyTextButton, InlineKeyboardButton, InlineKeyboardMarkup, Update, LabeledPrice
@@ -64,9 +63,6 @@ async def logs_command(u,c):
     if not u.effective_user or not is_admin(u.effective_user.id) or u.effective_chat.type!="private":
         return
     lines=list(RECENT_ERRORS)[-25:]
-    diagnostic=c.bot_data.get("last_preview_diagnostic")
-    if diagnostic:
-        lines.append("📸 Screenshot: "+diagnostic)
     await u.effective_message.reply_text("🛠 BOT ERROR LOGS (current run)\n\n"+("\n".join(lines) if lines else "No warnings or errors recorded.")+"\n\nIndex running: "+str(bool(c.bot_data.get("index_running"))))
 
 async def capture_error(u,c):
@@ -162,6 +158,7 @@ def setup():
     sql("ALTER TABLE stream_grants ALTER COLUMN expiry DROP NOT NULL")
     sql("ALTER TABLE stream_grants ADD COLUMN IF NOT EXISTS share_epoch BIGINT")
     sql("CREATE INDEX IF NOT EXISTS stream_grants_expiry ON stream_grants(expiry)")
+    # Keep historical usage table for compatibility with existing backups; no active writes.
     sql("CREATE TABLE IF NOT EXISTS ai_photo_usage (day DATE PRIMARY KEY, total INTEGER NOT NULL, user_counts JSONB NOT NULL)")
     sql("CREATE TABLE IF NOT EXISTS stars_orders (payload TEXT PRIMARY KEY, uid BIGINT NOT NULL, price INTEGER NOT NULL, days INTEGER NOT NULL, charge TEXT UNIQUE)")
     sql("CREATE TABLE IF NOT EXISTS selected_payment_plan (uid BIGINT PRIMARY KEY, plan TEXT NOT NULL)")
@@ -275,7 +272,6 @@ def advanced_menu(lang="en"):
     return InlineKeyboardMarkup([
         [InlineKeyboardButton(t("✍️ STYLISH FONTS","✍️ फ़ॉन्ट"),callback_data="font",style="primary"),
          InlineKeyboardButton(t("🎙️ VOICE","🎙️ आवाज़"),callback_data="voice",style="primary")],
-        [InlineKeyboardButton(t("🤖 AI PHOTO","🤖 AI फोटो"),callback_data="aiphoto",style="primary")],
         [InlineKeyboardButton(t("📮 REQUEST","📮 अनुरोध"),callback_data="requestmovie",style="success"),
          InlineKeyboardButton(t("🔥 TRENDING","🔥 लोकप्रिय"),callback_data="trending",style="primary")],
         *vip_features.menu_labels(lang),
@@ -1079,6 +1075,12 @@ async def buttons(u,c):
     uid=u.effective_user.id
     d=q.data
     vip_features.clear_state(c)
+    # Older Telegram messages can still contain a retired button. Never
+    # reactivate the removed tools or contact any media/image API.
+    if d=="aiphoto" or d.startswith(("aiphoto:","quality:")):
+        if q.message.chat.type=="private":
+            await q.message.reply_text("This feature has been removed. Open /start for the current menu.")
+        return
     if d.startswith("fsubretry:"):
         if q.message.chat.type=="private":
             try:
@@ -1202,14 +1204,11 @@ async def buttons(u,c):
             enabled,protected=(await db_query("SELECT ss.enabled,sp.protect FROM stream_settings ss JOIN search_preferences sp ON sp.id=1 WHERE ss.id=1"))[0]
             missing=media_stream.configuration_issue()
             server=bool(c.bot_data.get("stream_server")) and media_stream.configured()
-            preview=c.bot_data.get("preview_service")
             detail="Ready" if server else ("Check "+missing if missing else "Server not active; redeploy and check logs")
             if "HTTPS WEBHOOK_URL" in missing:
                 detail+=" — use the public https://your-service.koyeb.app domain"
             await q.message.reply_text(
                 f"🎬 MEDIA STATUS\nStreaming: {'ON' if enabled else 'OFF'}\nBrowser server: {detail}\n"
-                f"Quality Preview: {'Configured (not yet a live decoding test)' if preview and preview.available else 'Check API_ID, API_HASH and FFmpeg'}\n"
-                f"Last preview: {c.bot_data.get('last_preview_status','No result since restart')}\n"
                 f"File protection: {'ON — browser blocked' if protected else 'OFF'}\n"
                 "Video buttons appear automatically on newly delivered videos. Locked buttons explain why browser access is unavailable.")
             return
@@ -1283,12 +1282,6 @@ async def buttons(u,c):
         await voice_choose(u,c,d.split(":",1)[1])
     elif d=="voicecancel":
         await voice_cancel(u,c)
-    elif d=="aiphoto":
-        await ai_photo_begin(u,c)
-    elif d=="aiphoto:cancel":
-        await ai_photo_cancel(u,c)
-    elif d.startswith("aiphoto:"):
-        await ai_photo_callback(u,c,d)
     elif d.startswith("payreview:"):
         if not is_admin(uid) or str(q.message.chat_id)!=LOG_CHANNEL:
             return
@@ -1364,10 +1357,6 @@ async def buttons(u,c):
         parts=d.split(":")
         if len(parts)==3 and parts[1] in ("watch","download") and parts[2].isascii() and parts[2].isdecimal() and len(parts[2])<=18 and int(parts[2])>0:
             await browser_request(u,c,int(parts[2]),parts[1])
-    elif d.startswith("quality:"):
-        value=d.split(":",1)[1]
-        if value.isascii() and value.isdecimal() and 0<int(value)<=9223372036854775807:
-            await quality_request(u,c,int(value))
     elif d.startswith("movie:"):
         await deliver_file(u,c,int(d.split(":")[1]))
 
@@ -1392,14 +1381,6 @@ async def browser_buttons(c,uid,movie_id,name,fid,kind,size,protected,delete_ena
     base=media_stream.browser_base()
     return [[InlineKeyboardButton("▶️ Streaming",url=base+"/watch/"+token),
              InlineKeyboardButton("⬇️ Download",url=base+"/download/"+token)]]
-
-
-def quality_button(c,is_premium,movie_id,name,kind,size):
-    # Keep the action visible even for legacy rows with missing size metadata.
-    # Membership and decoding capability are enforced when it is clicked.
-    if is_premium and media_stream.video_candidate(name,kind):
-        return [InlineKeyboardButton("📸 Movie Scene Screenshot",callback_data=f"quality:{movie_id}")]
-    return []
 
 
 def unavailable_media_message(uid,feature,require_web=True):
@@ -1455,9 +1436,6 @@ async def file_action_keys(c,uid,movie_id,name,fid,kind,size,protected,enabled,m
         # callback controls (never URLs); browser_request rechecks current settings.
         keys=[[InlineKeyboardButton("🔒 Streaming" if protected else "▶️ Streaming",callback_data=f"browser:watch:{movie_id}"),
                InlineKeyboardButton("🔒 Download" if protected else "⬇️ Download",callback_data=f"browser:download:{movie_id}")]]
-    preview=quality_button(c,is_premium,movie_id,name,kind,size)
-    if preview:
-        keys.append(preview)
     keys.append(vip_features.delivery_keys(movie_id))
     keys.append(member_plus.file_buttons(movie_id,name))
     if media_stream.video_candidate(name,kind):
@@ -1516,106 +1494,6 @@ async def browser_request(u,c,movie_id,action):
         return
     button=keys[0][0 if action=="watch" else 1]
     await m.reply_text("Open or copy your browser link. If permanent sharing is ON, anyone with the link can use it until the admin revokes access.",reply_markup=InlineKeyboardMarkup([[button]]))
-
-
-async def quality_request(u,c,movie_id):
-    """Only an active premium member can request a real frame in private chat."""
-    if u.effective_chat.type!="private" or not u.effective_user:
-        return
-    uid=u.effective_user.id
-    m=u.effective_message
-    if not await asyncio.to_thread(active,uid):
-        await m.reply_text("💎 Quality Preview is available only to active Premium members.",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("💎 Buy Premium",callback_data="plans")]]))
-        return
-    if not await subscription_ok(u,c,movie_id):
-        return
-    service=c.bot_data.get("preview_service")
-    if not service:
-        await m.reply_text(unavailable_media_message(uid,"Quality Preview",require_web=False))
-        return
-    rows=await db_query("SELECT name,file_id,kind,file_size,unique_file_id FROM catalogue WHERE id=%s",(movie_id,))
-    if not rows or not rows[0][1] or not media_stream.video_candidate(rows[0][0],rows[0][2]):
-        await m.reply_text("Quality Preview unavailable for this file.")
-        return
-    size=await recover_callback_size(u,movie_id,rows[0])
-    if not size:
-        await m.reply_text("File size could not be recovered. Request the file again for Quality Preview.")
-        return
-    media=tuple(rows[0][:3])+(size,)
-    delivered=matching_delivery(u,rows[0])
-    blocked=service.reserve(uid)
-    if blocked:
-        await m.reply_text(blocked)
-        return
-    try:
-        await m.reply_text("📸 Extracting a real movie screenshot…")
-        c.application.create_task(quality_worker(u,c,movie_id,media,service,delivered),update=u)
-    except BaseException:
-        service.release()
-        raise
-
-
-async def quality_worker(u,c,movie_id,media,service,delivered=None):
-    import io
-    from quality_preview import failure_code,PREVIEW_REASONS
-    uid=u.effective_user.id
-    m=u.effective_message
-    try:
-        name,fid,kind,size=media
-        started=time.monotonic()
-        fresh_id=getattr(delivered,"file_id",None)
-        unique_id=getattr(delivered,"file_unique_id",None)
-        mid=getattr(m,"message_id",None)
-        # Only read the bot's already-delivered matching message in its private chat.
-        delivery=(uid,mid,unique_id) if unique_id and isinstance(mid,int) and mid>0 else None
-        try:
-            frame=await service.generate(name,fid,kind,size,fresh_id=fresh_id,delivery=delivery)
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:
-            error=failure_code(exc)
-            status=PREVIEW_REASONS[error]
-            stage=getattr(service,"last_stage","unknown")
-            read=getattr(service,"last_read_bytes",0)
-            direct=getattr(service,"last_direct_failure","")
-            diagnostic=f"{error} • stage={stage} • {read/1048576:.1f} MiB • {time.monotonic()-started:.1f}s"
-            if direct:
-                diagnostic+=f" • sequential={direct}"
-            getattr(c,"bot_data",{})["last_preview_status"]=status+" ("+diagnostic+")"
-            getattr(c,"bot_data",{})["last_preview_diagnostic"]=diagnostic
-            logging.warning("Quality preview failed: %s",error)
-            await m.reply_text("📸 Real movie screenshot unavailable.\n"+PREVIEW_REASONS[error]+"\nTry again or open the original video in Telegram.")
-            return
-        # Recheck access after reading or retrieving a cached decoded frame.
-        gate=await db_query(
-            "SELECT EXISTS(SELECT 1 FROM members WHERE id=%s AND expiry>%s),"
-            "EXISTS(SELECT 1 FROM banned_users WHERE uid=%s),maintenance FROM bot_preferences WHERE id=1",
-            (uid,int(time.time()),uid))
-        current=await db_query("SELECT file_id FROM catalogue WHERE id=%s",(movie_id,))
-        if (not gate or not gate[0][0] or (not is_admin(uid) and (gate[0][1] or gate[0][2]))
-                or not current or current[0][0]!=fid):
-            await m.reply_text("Quality Preview cancelled: access changed. Request the file again.")
-            return
-        if not await subscription_ok(u,c,movie_id):
-            return
-        minutes,seconds=divmod(int(frame.timestamp),60)
-        hours,minutes=divmod(minutes,60)
-        caption=f"📸 𝐉𝐊 • 𝐌𝐎𝐕𝐈𝐄 𝐒𝐂𝐑𝐄𝐄𝐍𝐒𝐇𝐎𝐓\n━━━━━━━━━━━━━━━━\n{(name or 'Video')[:600]}\n\n🎞 Source: {frame.width} × {frame.height} • {frame.codec.upper()}\n⏱ Frame: {hours:02d}:{minutes:02d}:{seconds:02d}\n✅ Actual video frame"
-        photo=io.BytesIO(frame.image)
-        photo.name="movie-scene.jpg"
-        await m.reply_photo(photo=photo,caption=caption[:1000],protect_content=True)
-        getattr(c,"bot_data",{})["last_preview_status"]="Actual frame sent"
-        getattr(c,"bot_data",{})["last_preview_diagnostic"]=f"OK • stage={getattr(service,'last_stage','unknown')} • {getattr(service,'last_read_bytes',0)/1048576:.1f} MiB • {time.monotonic()-started:.1f}s"
-    except asyncio.CancelledError:
-        raise
-    except Exception:
-        logging.warning("Quality preview delivery failed")
-        try:
-            await m.reply_text("Could not send the preview photo. Try again later or open the file in Telegram.")
-        except Exception:
-            pass
-    finally:
-        service.release()
 
 
 async def deliver_file(u,c,movie_id,batch_key=None):
@@ -3071,8 +2949,7 @@ async def admin(u,c):
             server=bool(c.bot_data.get("stream_server")) and media_stream.configured()
             missing=media_stream.configuration_issue()
             detail="YES" if server else ("NO — check "+missing if missing else "NO — check deployment logs")
-            preview=c.bot_data.get("preview_service")
-            await m.reply_text(f"Browser streaming: {'ON' if enabled else 'OFF'}\nServer configured: {detail}\nQuality Preview: {'CONFIGURED (not a live decoding test)' if preview and preview.available else 'UNAVAILABLE — check API_ID, API_HASH and FFmpeg'}\nLast preview: {c.bot_data.get('last_preview_status','No result since restart')}\nFile protection: {'ON (browser links blocked)' if protected else 'OFF'}\nConcurrent transfers: {media_stream.MAX_STREAMS}\nVideo actions appear automatically on newly delivered videos. Streaming is ON by default; admin settings persist across deployments.")
+            await m.reply_text(f"Browser streaming: {'ON' if enabled else 'OFF'}\nServer configured: {detail}\nFile protection: {'ON (browser links blocked)' if protected else 'OFF'}\nConcurrent transfers: {media_stream.MAX_STREAMS}\nVideo actions appear automatically on newly delivered videos. Streaming is ON by default; admin settings persist across deployments.")
             return
         if cmd in ("/pmsearchon","/pmsearchoff","/protecton","/protectoff"):
             if m.chat.type!="private":
@@ -3322,136 +3199,6 @@ async def channel_index(u,c):
         await send_log(c,"Channel indexing error")
         raise
 
-def ai_photo_state(c):
-    data=getattr(c,"user_data",None)
-    if data is None:
-        return None
-    state=data.get("ai_photo")
-    if state and state["expires"]>time.monotonic():
-        return state
-    data.pop("ai_photo",None)
-    return None
-
-
-async def ai_photo_access(u,c):
-    if not await premium_tool_access(u,c,"AI Photo"):
-        return False
-    if c.user_data.get("index_wizard"):
-        await u.effective_message.reply_text("Finish the index request or use /indexcancel first.")
-        return False
-    if not os.getenv("OPENAI_API_KEY","").strip():
-        await u.effective_message.reply_text("AI Photo is unavailable until the administrator configures the API.")
-        return False
-    return True
-
-
-async def reserve_photo_edit(uid):
-    from zoneinfo import ZoneInfo
-    today=datetime.now(ZoneInfo("Asia/Kolkata")).date()
-    user=str(uid)
-    # Atomic reservation across all users and concurrent requests; counts survive restart.
-    rows=await db_query(
-        "INSERT INTO ai_photo_usage(day,total,user_counts) VALUES (%s,1,jsonb_build_object(%s::text,1)) "
-        "ON CONFLICT(day) DO UPDATE SET total=ai_photo_usage.total+1,"
-        "user_counts=jsonb_set(ai_photo_usage.user_counts,ARRAY[%s::text],"
-        "to_jsonb(COALESCE((ai_photo_usage.user_counts->>%s)::integer,0)+1),true) "
-        "WHERE ai_photo_usage.total<%s AND COALESCE((ai_photo_usage.user_counts->>%s)::integer,0)<%s "
-        "RETURNING total",
-        (today,user,user,user,TOTAL_DAILY,user,PER_USER_DAILY))
-    return bool(rows)
-
-
-async def ai_photo_begin(u,c):
-    reset_support(c)
-    if not await ai_photo_access(u,c):
-        return
-    c.user_data.pop("font_until",None)
-    c.user_data.pop("voice_until",None)
-    c.user_data.pop("voice_lang",None)
-    c.user_data["ai_photo"]={"stage":"photo","expires":time.monotonic()+PHOTO_TTL}
-    await u.effective_message.reply_text(
-        "🤖 AI PHOTO EDITOR\n\nSend a photo you own or have permission to edit, without a caption. "
-        "Use only fully clothed, non-intimate photos. No minors or sexual images.\n"
-        "Choose a safe outfit, colour, background or enhancement preset. Example: send your clothed photo and choose a studio background. "
-        f"Limits: {PER_USER_DAILY} edit attempts per user/day, {TOTAL_DAILY} for the bot.",
-        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Cancel",callback_data="aiphoto:cancel")]]))
-
-
-async def ai_photo_cancel(u,c):
-    if u.effective_chat.type!="private":
-        return
-    c.user_data.pop("ai_photo",None)
-    await u.effective_message.reply_text("AI Photo request closed.")
-
-
-async def ai_photo_receive(u,c,state):
-    if not await ai_photo_access(u,c):
-        c.user_data.pop("ai_photo",None)
-        return
-    m=u.effective_message
-    if getattr(m,"forward_origin",None) or getattr(m,"has_protected_content",False) or (m.caption or "").strip():
-        await m.reply_text("Send an original photo you have permission to edit, with no caption.")
-        return
-    photo=m.photo[-1]
-    if getattr(photo,"file_size",0) and photo.file_size>MAX_PHOTO_BYTES:
-        await m.reply_text("Send a photo under 8 MB.")
-        return
-    nonce=secrets.token_hex(6)
-    c.user_data["ai_photo"]={"stage":"select","expires":time.monotonic()+PHOTO_TTL,"file_id":photo.file_id,"nonce":nonce}
-    buttons=[InlineKeyboardButton(label,callback_data=f"aiphoto:pick:{nonce}:{preset}") for preset,(label,_) in AI_PHOTO_PRESETS.items()]
-    rows=[buttons[i:i+2] for i in range(0,len(buttons),2)]
-    rows.append([InlineKeyboardButton("Cancel",callback_data="aiphoto:cancel")])
-    await m.reply_text("Choose a photo edit:",reply_markup=InlineKeyboardMarkup(rows))
-
-
-async def ai_photo_callback(u,c,data):
-    if not await ai_photo_access(u,c):
-        return
-    m=u.effective_message
-    state=ai_photo_state(c)
-    parts=data.split(":")
-    if len(parts)!=4 or not state:
-        await m.reply_text("Photo request expired. Open AI Photo again.")
-        return
-    _,action,nonce,preset=parts
-    if state.get("nonce")!=nonce or preset not in AI_PHOTO_PRESETS:
-        await m.reply_text("Photo request expired. Open AI Photo again.")
-        return
-    if action=="pick" and state.get("stage")=="select":
-        state.update(stage="confirm",preset=preset)
-        await m.reply_text(
-            "Your photo will be sent to OpenAI for safety checking and processing. "
-            "An edit attempt may incur API charges and counts against the daily limit. "
-            "Confirm that you have permission to edit the photo.",
-            reply_markup=InlineKeyboardMarkup([
-                [InlineKeyboardButton("✅ Confirm AI edit",callback_data=f"aiphoto:confirm:{nonce}:{preset}")],
-                [InlineKeyboardButton("Cancel",callback_data="aiphoto:cancel")]]))
-        return
-    if action!="confirm" or state.get("stage")!="confirm" or state.get("preset")!=preset:
-        return
-    # Consume this confirmation before any network activity; retries require fresh consent.
-    c.user_data.pop("ai_photo",None)
-    await m.reply_text("🤖 Editing your photo. Please wait…")
-    try:
-        photo=await c.bot.get_file(state["file_id"])
-        if getattr(photo,"file_size",0) and photo.file_size>MAX_PHOTO_BYTES:
-            raise PhotoError("Send a photo under 8 MB.")
-        raw=bytes(await photo.download_as_bytearray())
-        result=await edit_photo(raw,preset,os.getenv("OPENAI_API_KEY","").strip(),
-                                lambda:reserve_photo_edit(u.effective_user.id))
-    except PhotoError as exc:
-        await m.reply_text(str(exc))
-        return
-    except Exception:
-        await m.reply_text("AI Photo could not process the image. Try again later.")
-        return
-    import io
-    image=io.BytesIO(result)
-    image.name="ai-photo.jpg"
-    await m.reply_photo(photo=image,caption="🤖 AI Photo • "+AI_PHOTO_PRESETS[preset][0],
-        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🤖 Edit another photo",callback_data="aiphoto")]]))
-
-
 async def upload(u,c):
     m=u.effective_message
     caption=(getattr(m,"caption",None) or "").strip()
@@ -3463,11 +3210,6 @@ async def upload(u,c):
             else:
                 await m.reply_text("Send the tutorial as a Telegram video (not as a document) with caption /verifyvideo.")
         return
-    if getattr(m,"photo",None) and not (is_admin(u.effective_user.id) and caption in ("/welcomephoto","/paymentqr")):
-        state=ai_photo_state(c)
-        if state:
-            await ai_photo_receive(u,c,state)
-            return
     if not is_admin(u.effective_user.id):
         return
     if m.photo and (m.caption or "").strip()=="/welcomephoto":
@@ -3587,13 +3329,6 @@ async def backup_command(u,c):
         await u.effective_message.reply_text("Backup failed. Check deployment logs.")
 
 async def shutdown_delete(app):
-    warm=app.bot_data.pop("preview_warm_task",None)
-    if warm:
-        warm.cancel()
-        await asyncio.gather(warm,return_exceptions=True)
-    preview_mt=app.bot_data.pop("preview_mt_service",None)
-    if preview_mt:
-        await preview_mt.close()
     for key in ("maintenance_task","auto_resume_task","resume_task","schedule_task","fsub_task"):
         task=app.bot_data.get(key)
         if task:
@@ -3657,14 +3392,6 @@ async def startup(app):
         await asyncio.wait_for(help_catalog.sync_menus(app.bot,ADMIN,admin_ids()[1:]),timeout=10)
     except Exception:
         logging.warning("Telegram command menu sync unavailable; /commands remains available")
-    if not app.bot_data.get("preview_service") and media_stream.mtproto_configured():
-        from quality_preview import PreviewService
-        service=media_stream.StreamService(app.bot,db_query,admin_ids())
-        app.bot_data["preview_mt_service"]=service
-        app.bot_data["preview_service"]=PreviewService(service)
-    preview=app.bot_data.get("preview_service")
-    if preview and preview.available:
-        app.bot_data["preview_warm_task"]=asyncio.create_task(preview.warmup())
     try:
         app.bot_data["fsub_env_status"]=await asyncio.wait_for(
             force_subscribe.sync_environment(app.bot,db_query),timeout=25)
@@ -3942,8 +3669,6 @@ def run_bot():
     app.add_handler(CommandHandler("fontcancel",font_cancel))
     app.add_handler(CommandHandler("voice",voice_command))
     app.add_handler(CommandHandler("voicecancel",voice_cancel))
-    app.add_handler(CommandHandler("aiphoto",ai_photo_begin))
-    app.add_handler(CommandHandler("aiphotocancel",ai_photo_cancel))
     app.add_handler(CommandHandler("search",search))
     app.add_handler(CommandHandler("movies",search))
     app.add_handler(CommandHandler(["ban","unban","maintenanceon","maintenanceoff","setwelcome","requests","admin","addmovie","deletemovie","addvip","removevip","setprice","setplans","setstars","members","users","broadcast","verifyon","verifyoff","setverify","indexstatus","logtest","index","indexstop","indexpause","indexresume","indexcancel","channel","setskip","fsubadd","fsubremove","fsubon","fsuboff","fsublist","deleteon","deleteoff","setdelete","verifystages","verifystatus","verifyresetme","pmsearchon","pmsearchoff","protecton","protectoff","streamon","streamoff","streamstatus","clone","giveclone","dashboard","post"],admin))

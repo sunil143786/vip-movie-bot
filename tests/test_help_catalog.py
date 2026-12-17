@@ -39,8 +39,8 @@ class TestHelpCatalogue(unittest.IsolatedAsyncioTestCase):
         await bot.features_page(u,c)
         content=m.reply_text.await_args.args[0]
         for term in ("Anti-spam","Custom Caption","Bot Status","Refer & Earn","Free Trial","trailer",
-                     "indexing","Clone","Streaming","Download","Quality Preview","Stars","BharatPe",
-                     "Stylish Fonts","voice generation","AI Photo","Force Subscribe","Manual poster",
+                     "indexing","Clone","Streaming","Download","Stars","BharatPe",
+                     "Stylish Fonts","voice generation","Force Subscribe","Manual poster",
                      "Watchlist","History","Alerts","Gift VIP","Redeem"):
             self.assertIn(term,content)
         self.assertLess(len(content.encode("utf-16-le"))//2,4096)

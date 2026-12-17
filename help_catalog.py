@@ -38,8 +38,6 @@ MEMBER_SECTIONS = (
         ("fontcancel", "", "Exit font mode"),
         ("voice", "[hi/en] [TEXT]", "Hindi or English text-to-speech"),
         ("voicecancel", "", "Exit voice mode"),
-        ("aiphoto", "", "Safe AI photo edits"),
-        ("aiphotocancel", "", "Exit AI photo mode"),
     )),
     ("📚 Personal tools & help", (
         ("watchlist", "", "Manage saved movies / favourites"),
@@ -145,7 +143,7 @@ ADMIN_SECTIONS = (
         ("protectoff", "", "Disable bot delivery protection"),
         ("streamon", "", "Enable browser streaming and downloads"),
         ("streamoff", "", "Disable browser streaming and downloads"),
-        ("streamstatus", "", "Check streaming and quality preview setup"),
+        ("streamstatus", "", "Check streaming setup"),
     )),
 )
 
@@ -198,7 +196,7 @@ def owner_command_menu(primary_owner=True):
     # Telegram limits each menu scope to 100; retain the new commands and primary actions.
     # /commands still shows EVERY registered command, including less-used commands/aliases.
     commands=command_menu(MEMBER_SECTIONS)+command_menu(admin_sections(primary_owner))
-    secondary={"help","allcommands","movies","fontcancel","voicecancel","aiphotocancel","supportcancel","verifystages","setskip","verifyresetme","logtest","indexcancel"}
+    secondary={"help","allcommands","movies","fontcancel","voicecancel","supportcancel","verifystages","setskip","verifyresetme","logtest","indexcancel"}
     primary=[entry for entry in commands if entry[0] not in secondary]
     return (primary+[entry for entry in commands if entry[0] in secondary])[:100]
 
@@ -227,7 +225,6 @@ def features_text():
         "✅ Auto-delete messages, searches & files\n"
         "✅ Browser Streaming (media server setup required)\n"
         "✅ Browser Download (requires unprotected delivery)\n"
-        "✅ Premium Quality Preview • Movie Scene Screenshots (actual video frames)\n"
         "✅ Custom Caption\n"
         "✅ File protection controls\n\n"
         "💎 VIP & FREE ACCESS\n"
@@ -245,8 +242,7 @@ def features_text():
         "✅ VIP expiry reminders (24 hours)\n\n"
         "🎨 PREMIUM TOOLS\n"
         "✅ Stylish Fonts (copyable Unicode)\n"
-        "✅ Hindi / English voice generation\n"
-        "✅ Safe AI Photo edits (outfit, colour, background, enhancement)\n\n"
+        "✅ Hindi / English voice generation\n\n"
         "👤 MEMBER TOOLS\n"
         "✅ Watchlist / saved movies\n"
         "✅ Private History\n"
