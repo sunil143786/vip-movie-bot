@@ -12,6 +12,8 @@ import force_subscribe
 import clone_setup
 import vip_features
 import vip_reactions
+import vip_welcome
+from smart_cache import SearchCache
 import media_spoilers
 import database_channels
 import movie_posts
@@ -79,6 +81,7 @@ async def send_log(c, message):
         logging.warning("Log channel delivery failed")
 
 DB_POOL=None
+SEARCH_CACHE=SearchCache()
 
 
 def sql(query, args=()):
@@ -92,7 +95,10 @@ def sql(query, args=()):
                 cur.execute(query, args)
             else:
                 cur.execute(query)
-            return cur.fetchall() if cur.description else []
+            rows=cur.fetchall() if cur.description else []
+    # Only invalidate after the transaction successfully commits.
+    SEARCH_CACHE.after_write(query)
+    return rows
 
 
 async def db_query(query,args=()):
@@ -565,6 +571,19 @@ def size_label(size):
     return f"[{size} B] "
 
 def search_result_data(mode,name,page,selections,strict=False,suggest=True):
+    # Keep result-link preference live; cached values are only catalogue metadata.
+    # Access checks and per-user state are never cached.
+    key=(mode,name.casefold(),page,tuple(sorted(selections.items())),strict,suggest)
+    generation,cached=SEARCH_CACHE.lookup(key) if name.strip() else (None,None)
+    if cached is None:
+        cached=_uncached_search_result(mode,name,page,selections,strict,suggest)
+        if generation is not None:
+            SEARCH_CACHE.save(key,generation,cached)
+    links_mode=sql("SELECT result_links FROM search_preferences WHERE id=1")[0][0]
+    return (*cached,links_mode)
+
+
+def _uncached_search_result(mode,name,page,selections,strict=False,suggest=True):
     import re
     where,args=build_where(mode,name,selections)
     if strict:
@@ -604,8 +623,7 @@ def search_result_data(mode,name,page,selections,strict=False,suggest=True):
     pages=max(1,(total+PAGE_SIZE-1)//PAGE_SIZE)
     page=max(0,min(page,pages-1))
     rows=sql("SELECT id,name,file_size FROM catalogue WHERE "+where+" ORDER BY id DESC LIMIT %s OFFSET %s",args+[PAGE_SIZE,page*PAGE_SIZE])
-    links_mode=sql("SELECT result_links FROM search_preferences WHERE id=1")[0][0]
-    return total,pages,page,rows,corrected,suggestions,links_mode
+    return total,pages,page,rows,corrected,suggestions
 
 
 def result_requester(user):
@@ -1109,7 +1127,7 @@ async def buttons(u,c):
             return
         if action=="yes":
             now=int(time.time())
-            rows=sql("WITH approved AS (UPDATE payment_requests SET status='approved' WHERE id=%s AND status='pending' RETURNING uid,days), grant_vip AS (INSERT INTO members(id,expiry) SELECT uid,%s+days*86400::bigint FROM approved ON CONFLICT(id) DO UPDATE SET expiry=GREATEST(members.expiry,%s)+(EXCLUDED.expiry-%s) RETURNING id) SELECT id FROM grant_vip",(int(rid),now,now,now))
+            rows=sql("WITH approved AS (UPDATE payment_requests SET status='approved' WHERE id=%s AND status='pending' RETURNING uid,days), grant_vip AS (INSERT INTO members(id,expiry) SELECT uid,%s+days*86400::bigint FROM approved ON CONFLICT(id) DO UPDATE SET expiry=GREATEST(members.expiry,%s)+(EXCLUDED.expiry-%s) RETURNING id,expiry) SELECT id,expiry FROM grant_vip",(int(rid),now,now,now))
         else:
             rows=sql("UPDATE payment_requests SET status='rejected' WHERE id=%s AND status='pending' RETURNING uid",(int(rid),))
         if not rows:
@@ -1118,7 +1136,10 @@ async def buttons(u,c):
         await q.edit_message_reply_markup(reply_markup=None)
         await q.message.reply_text("Payment "+("approved" if action=="yes" else "rejected"))
         try:
-            await c.bot.send_message(rows[0][0],"VIP activated!" if action=="yes" else "Payment rejected. Contact admin if paid.")
+            if action=="yes":
+                await vip_welcome.notify(c.bot,rows[0][0],rows[0][1],"payment")
+            else:
+                await c.bot.send_message(rows[0][0],"Payment rejected. Contact admin if paid.")
         except Exception:
             logging.warning("Payment notification failed")
     elif d.startswith("payplan:"):
@@ -1502,7 +1523,7 @@ async def deliver_file(u,c,movie_id,batch_key=None):
                 try:
                     rewards=await extras.qualify_referral(db_query,uid)
                     if rewards:
-                        await c.bot.send_message(rewards[0][0],f"🎉 Referral reward unlocked! {extras.REWARD_DAYS} day VIP added to your membership.")
+                        await vip_welcome.notify(c.bot,rewards[0][0],rewards[0][1],"referral")
                 except Exception:
                     logging.warning("Referral reward processing or notification unavailable")
             return True
@@ -2878,8 +2899,11 @@ async def admin(u,c):
         elif cmd=="/addvip":
             uid=int(a[0])
             days=sql("SELECT days FROM plans WHERE name=%s",(price_settings.normalize(a[1]),))[0][0]
-            sql("INSERT INTO members VALUES (%s,%s) ON CONFLICT(id) DO UPDATE SET expiry=GREATEST(members.expiry,%s)+%s",(uid,int(time.time())+days*86400,int(time.time()),days*86400))
+            now=int(time.time())
+            rows=sql("INSERT INTO members VALUES (%s,%s) ON CONFLICT(id) DO UPDATE SET expiry=GREATEST(members.expiry,%s)+%s RETURNING expiry",(uid,now+days*86400,now,days*86400))
             await m.reply_text("VIP activated")
+            if rows:
+                await vip_welcome.notify(c.bot,uid,rows[0][0],"admin")
         elif cmd=="/removevip":
             sql("DELETE FROM members WHERE id=%s",(int(a[0]),))
             await m.reply_text("VIP removed")
@@ -3314,11 +3338,10 @@ async def stars_paid(u,c):
     if rows:
         target=rows[0][0]
         if target==uid:
-            confirmation=await u.effective_message.reply_text("✅ Payment successful! Your VIP membership is active.",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("👑 My VIP",callback_data="vf:vip")]]))
+            confirmation=await vip_welcome.reply(u.effective_message,uid,rows[0][1],"payment",getattr(u.effective_user,"first_name",None))
         else:
             confirmation=await u.effective_message.reply_text(f"🎁 Gift payment successful! VIP was activated for Telegram ID {target}.")
-            try: await c.bot.send_message(target,"🎁 You received a VIP membership gift! Premium is now active.",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("👑 My VIP",callback_data="vf:vip")]]))
-            except Exception: logging.warning("Gift notification unavailable")
+            await vip_welcome.notify(c.bot,target,rows[0][1],"gift")
         vip_reactions.for_update(u,c,"payment",db_query,True if target==uid else None,confirmation=confirmation)
         await send_log(c,f"#StarsPayment\\nUser: {uid}\\nStars: {p.total_amount}\\nVIP activated automatically")
     else:
@@ -3454,7 +3477,7 @@ async def extra_user_action(u,c,action):
     elif action=="claim":
         rows=await extras.claim_trial(db_query,uid)
         if rows:
-            confirmation=await m.reply_text(f"✅ Your {extras.TRIAL_MINUTES}-minute VIP trial is active! It expires automatically. No payment required. Open your requested file again to use your VIP access.")
+            confirmation=await vip_welcome.reply(m,uid,rows[0][0],"trial",getattr(u.effective_user,"first_name",None))
             vip_reactions.for_update(u,c,"trial",db_query,True,confirmation=confirmation)
         else:
             await extras.trial_page(m,db_query,uid)
@@ -3484,7 +3507,8 @@ async def speed_command(u,c):
         telegram_ms=f"{(time.perf_counter()-then)*1000:.0f} ms"
     except Exception:
         telegram_ms="unavailable"
-    await u.effective_message.reply_text(f"⚡ Response check\nDatabase: {db_ms}\nTelegram API: {telegram_ms}\nIndex running: {bool(c.bot_data.get('index_running'))}")
+    hits,misses,entries=SEARCH_CACHE.stats()
+    await u.effective_message.reply_text(f"⚡ Response check\nDatabase: {db_ms}\nTelegram API: {telegram_ms}\nIndex running: {bool(c.bot_data.get('index_running'))}\nSmart Cache: {entries} entries • {hits} hits • {misses} misses")
 
 
 def main():

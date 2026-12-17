@@ -13,6 +13,7 @@ import httpx
 import usage_examples
 import price_settings
 import locale_ui
+import vip_welcome
 from telegram import InlineKeyboardButton as B, InlineKeyboardMarkup as M, LabeledPrice
 
 SCHEMA = (
@@ -183,7 +184,7 @@ async def redeem(m,db,uid,value,lang):
                   (code_hash(value),now,uid,now,now,now))
     if not rows:
         await m.reply_text(tr(lang,"Code expired, exhausted, invalid, or already redeemed.","कूपन समाप्त, गलत या पहले इस्तेमाल हो चुका है।"));return
-    await m.reply_text(tr(lang,"👑 Premium activated!","👑 प्रीमियम सक्रिय हो गया!"),reply_markup=M([[B(tr(lang,"👑 My VIP","👑 मेरा VIP"),callback_data="vf:vip")]]))
+    await vip_welcome.reply(m,uid,rows[0][0],"redeem",getattr(getattr(m,"from_user",None),"first_name",None),lang)
     return True
 
 

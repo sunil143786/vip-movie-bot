@@ -518,3 +518,23 @@ Open /commands (or /allcommands) for scoped member/admin command examples. Inval
   the background worker checks for alerts approximately every five minutes while
   running. Notifications use ordinary file-access checks, not VIP bypasses.
   Private auto-delete still applies to notification messages; status lists persist.
+
+## VIP Welcome Card and Smart Cache
+
+- After a confirmed Stars purchase (including gifts), legacy approved payment,
+  redeemed VIP code, free trial, earned referral reward, or admin grant,
+  the recipient gets a compact VIP Welcome Card with the actual membership
+  expiry in IST and a coloured My VIP button. Direct grants show the member's
+  known first name when available; other notifications use their Telegram ID.
+  The card is a styled Telegram text message, not a separate generated photo.
+  Grants, payment validation, deduplication, prices and existing access policies
+  are unchanged; a blocked recipient DM never undoes a committed grant.
+- Smart Cache is on automatically: up to 256 named search-result pages are
+  kept in process memory for 30 seconds. Search mode, filters, page and
+  strict/spelling-suggestion options are part of the key. Catalogue mutations
+  through the bot (including channel/history indexing) invalidate cached
+  results after commit. Deploys start with an empty cache; external database
+  edits may take up to the TTL to appear. No user data, access decisions,
+  verification, subscription, file grants or payment decisions are cached.
+  The result-link setting is read live on every search. Admin /speed shows
+  entry, hit and miss counts for the current process. No new variables needed.
