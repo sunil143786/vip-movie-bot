@@ -12,6 +12,7 @@ import force_subscribe
 import clone_setup
 import vip_features
 import vip_reactions
+import media_spoilers
 import movie_posts
 import extras
 import help_catalog
@@ -132,6 +133,7 @@ STARS_PLANS = price_settings.DEFAULT_STARS
 
 def setup():
     vip_reactions.setup(sql)
+    media_spoilers.setup(sql)
     sql("CREATE TABLE IF NOT EXISTS support_rate (uid BIGINT PRIMARY KEY,last_sent BIGINT NOT NULL,day BIGINT NOT NULL,daily_count INTEGER NOT NULL)")
     sql("CREATE TABLE IF NOT EXISTS stream_settings (id INTEGER PRIMARY KEY, enabled BOOLEAN NOT NULL DEFAULT TRUE)")
     sql("INSERT INTO stream_settings VALUES (1,TRUE) ON CONFLICT(id) DO NOTHING")
@@ -546,7 +548,7 @@ async def start(u,c):
     photo=os.getenv("WELCOME_PHOTO_ID","").strip()
     if photo:
         try:
-            await u.effective_message.reply_photo(photo,caption=caption,parse_mode="HTML",reply_markup=home(c.bot.username,lang))
+            await u.effective_message.reply_photo(photo,caption=caption,parse_mode="HTML",reply_markup=home(c.bot.username,lang),**media_spoilers.send_kwargs(c,"photo"))
             return
         except Exception:
             logging.warning("Welcome photo unavailable")
@@ -945,6 +947,10 @@ async def buttons(u,c):
             await ops_admin_action(u,c,action[4:])
             return
         if action=="extras":
+            await extras.admin_page(q.message,db_query,c)
+            return
+        if action=="spoilertoggle":
+            await media_spoilers.toggle(db_query,c.bot_data)
             await extras.admin_page(q.message,db_query,c)
             return
         if action=="reacttoggle":
@@ -1466,7 +1472,7 @@ async def deliver_file(u,c,movie_id,batch_key=None):
             if media_stream.video_candidate(n,kind):
                 caption+=("\n🔒 Browser access disabled by file protection." if protected else "\n🔗 Private browser links expire; do not share them.")
             caption=extras.add_caption(caption,c)
-            sent=await send(fid,caption=caption,protect_content=protected,reply_markup=InlineKeyboardMarkup(keys))
+            sent=await send(fid,caption=caption,protect_content=protected,reply_markup=InlineKeyboardMarkup(keys),**media_spoilers.send_kwargs(c,kind))
             if not batch_key:
                 vip_reactions.for_update(u,c,"delivery",db_query,is_premium,confirmation=sent)
             if media_stream.video_candidate(n,kind) and not media_stream.eligible(n,kind,file_size):
@@ -3131,6 +3137,7 @@ async def startup(app):
     import asyncio
     await extras.load_settings(db_query,app.bot_data)
     await vip_reactions.load_settings(db_query,app.bot_data)
+    await media_spoilers.load_settings(db_query,app.bot_data)
     await operations.load_settings(db_query,app.bot_data)
     try:
         await asyncio.wait_for(help_catalog.sync_menus(app.bot,ADMIN,admin_ids()[1:]),timeout=10)
