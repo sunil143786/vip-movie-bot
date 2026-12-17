@@ -351,6 +351,7 @@ async def run_webhook_and_media(ptb,sql,admin_id,startup,shutdown):
     try:
         await ptb.initialize()
         initialized=True
+        ptb.bot_data["media_service"]=service
         ptb.bot_data["stream_server"]=True
         await startup(ptb)
         await ptb.start()

@@ -442,6 +442,7 @@ The compact /start menu has one **⚡ Advanced Features** button for Smart Searc
   with two concurrent transfers per instance. Koyeb network bandwidth, request
   timeouts and Telegram limits determine actual performance. If browser access
   fails, normal Telegram delivery remains available.
+- **Premium Audio Info:** video delivery shows Audio Info to everyone, with a lock for free members; only active VIP members can inspect files. Uses existing API_ID/API_HASH and FFprobe to inspect actual MP4/MKV/WebM headers, shows tagged languages, audio codecs/channel layouts and embedded subtitle tracks. Untagged languages are unspecified, not guessed. Reads are bounded and successful results cached in memory for one hour. No full movie download or screenshots.
 - /backup — send admin a private compressed database snapshot; keep it secure.
 - Existing force-subscribe, membership, broadcast, UTR approval/rejection, delete,
   request, maintenance and ban commands remain.

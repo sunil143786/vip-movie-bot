@@ -11,6 +11,7 @@ import json
 from functools import partial
 from types import SimpleNamespace
 import media_stream
+import audio_info
 import force_subscribe
 import clone_setup
 import vip_features
@@ -1357,6 +1358,10 @@ async def buttons(u,c):
         parts=d.split(":")
         if len(parts)==3 and parts[1] in ("watch","download") and parts[2].isascii() and parts[2].isdecimal() and len(parts[2])<=18 and int(parts[2])>0:
             await browser_request(u,c,int(parts[2]),parts[1])
+    elif d.startswith("audioinfo:"):
+        value=d.split(":",1)[1]
+        if value.isascii() and value.isdecimal() and 0<int(value)<=9223372036854775807:
+            await audio_info_request(u,c,int(value))
     elif d.startswith("movie:"):
         await deliver_file(u,c,int(d.split(":")[1]))
 
@@ -1436,6 +1441,8 @@ async def file_action_keys(c,uid,movie_id,name,fid,kind,size,protected,enabled,m
         # callback controls (never URLs); browser_request rechecks current settings.
         keys=[[InlineKeyboardButton("🔒 Streaming" if protected else "▶️ Streaming",callback_data=f"browser:watch:{movie_id}"),
                InlineKeyboardButton("🔒 Download" if protected else "⬇️ Download",callback_data=f"browser:download:{movie_id}")]]
+    if media_stream.video_candidate(name,kind):
+        keys.append([InlineKeyboardButton("🎧 Audio Info" if is_premium else "🔒 Audio Info • VIP",callback_data=f"audioinfo:{movie_id}",style="primary")])
     keys.append(vip_features.delivery_keys(movie_id))
     keys.append(member_plus.file_buttons(movie_id,name))
     if media_stream.video_candidate(name,kind):
@@ -1494,6 +1501,69 @@ async def browser_request(u,c,movie_id,action):
         return
     button=keys[0][0 if action=="watch" else 1]
     await m.reply_text("Open or copy your browser link. If permanent sharing is ON, anyone with the link can use it until the admin revokes access.",reply_markup=InlineKeyboardMarkup([[button]]))
+
+
+async def audio_info_request(u,c,movie_id):
+    if not u.effective_user or u.effective_chat.type!="private":
+        return
+    uid=u.effective_user.id
+    m=u.effective_message
+    if not await asyncio.to_thread(active,uid):
+        await m.reply_text("💎 Audio Info is available only to active Premium members.",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("💎 Get VIP",callback_data="plans")]]))
+        return
+    if not await subscription_ok(u,c,movie_id):
+        return
+    service=c.bot_data.get("audio_info_service")
+    if not service or not service.available:
+        await m.reply_text(unavailable_media_message(uid,"Audio Info",require_web=False))
+        return
+    rows=await db_query("SELECT name,file_id,kind,file_size,unique_file_id FROM catalogue WHERE id=%s",(movie_id,))
+    if not rows or not rows[0][1] or not media_stream.video_candidate(rows[0][0],rows[0][2]):
+        await m.reply_text("Audio Info unavailable for this file.")
+        return
+    row=rows[0]
+    delivered=matching_delivery(u,row)
+    if delivered is None:
+        await m.reply_text("Request this file again and tap Audio Info below its delivery.")
+        return
+    size=await recover_callback_size(u,movie_id,row)
+    if not size:
+        await m.reply_text("File size unavailable. Request the file again.")
+        return
+    if service.busy:
+        await m.reply_text("Another audio check is running. Try again shortly.")
+        return
+    service.busy=True
+    try:
+        if service.cached(row[1],size) is None:
+            await m.reply_text("🎧 Checking actual audio and subtitle tracks…")
+        c.application.create_task(audio_info_worker(u,c,movie_id,tuple(row[:3])+(size,),service,delivered),update=u)
+    except BaseException:
+        service.busy=False
+        raise
+
+
+async def audio_info_worker(u,c,movie_id,media,service,delivered):
+    uid=u.effective_user.id
+    m=u.effective_message
+    try:
+        name,fid,kind,size=media
+        info=await service.inspect(name,fid,kind,size,fresh_id=getattr(delivered,"file_id",None))
+        gate=await db_query("SELECT EXISTS(SELECT 1 FROM members WHERE id=%s AND expiry>%s),EXISTS(SELECT 1 FROM banned_users WHERE uid=%s),maintenance FROM bot_preferences WHERE id=1",(uid,int(time.time()),uid))
+        current=await db_query("SELECT file_id FROM catalogue WHERE id=%s",(movie_id,))
+        if (not gate or not gate[0][0] or (not is_admin(uid) and (gate[0][1] or gate[0][2])) or not current or current[0][0]!=fid):
+            await m.reply_text("Audio Info cancelled: access changed.")
+            return
+        if not await subscription_ok(u,c,movie_id):
+            return
+        await m.reply_text(audio_info.format_info(info),protect_content=True)
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        logging.warning("Audio metadata inspection unavailable")
+        await m.reply_text("🎧 Audio metadata could not be read from this file. Try again later. No language has been guessed.")
+    finally:
+        service.busy=False
 
 
 async def deliver_file(u,c,movie_id,batch_key=None):
@@ -3329,6 +3399,9 @@ async def backup_command(u,c):
         await u.effective_message.reply_text("Backup failed. Check deployment logs.")
 
 async def shutdown_delete(app):
+    audio_stream=app.bot_data.pop("audio_mt_service",None)
+    if audio_stream:
+        await audio_stream.close()
     for key in ("maintenance_task","auto_resume_task","resume_task","schedule_task","fsub_task"):
         task=app.bot_data.get(key)
         if task:
@@ -3392,6 +3465,12 @@ async def startup(app):
         await asyncio.wait_for(help_catalog.sync_menus(app.bot,ADMIN,admin_ids()[1:]),timeout=10)
     except Exception:
         logging.warning("Telegram command menu sync unavailable; /commands remains available")
+    if media_stream.mtproto_configured():
+        stream=app.bot_data.get("media_service")
+        if stream is None:
+            stream=media_stream.StreamService(app.bot,db_query,admin_ids())
+            app.bot_data["audio_mt_service"]=stream
+        app.bot_data["audio_info_service"]=audio_info.AudioInfoService(stream)
     try:
         app.bot_data["fsub_env_status"]=await asyncio.wait_for(
             force_subscribe.sync_environment(app.bot,db_query),timeout=25)

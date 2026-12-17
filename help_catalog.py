@@ -225,6 +225,7 @@ def features_text():
         "✅ Auto-delete messages, searches & files\n"
         "✅ Browser Streaming (media server setup required)\n"
         "✅ Browser Download (requires unprotected delivery)\n"
+        "✅ Premium Audio Info (actual audio / subtitle tracks)\n"
         "✅ Custom Caption\n"
         "✅ File protection controls\n\n"
         "💎 VIP & FREE ACCESS\n"
