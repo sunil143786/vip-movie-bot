@@ -189,8 +189,6 @@ OPTIONAL_TEXT = (
     "  Private log channel mein bot ko post karne ki permission dein. "
     "Previous BharatPe receipt review ke liye bhi chahiye. New VIP purchases Telegram Stars se hote hain.\n\n"
     "🎨 <b>EXTRA TOOLS</b>\n"
-    "• <b>OMDB_API_KEY</b>\n  Value: <code>YOUR_OMDB_API_KEY</code>\n"
-    "  Optional movie details / poster metadata.\n"
     "• <b>WELCOME_PHOTO_ID</b>\n  Value: <code>NEW_BOT_PHOTO_FILE_ID</code>\n"
     "  Naye bot ko photo bhejein, caption: <code>/welcomephoto</code>. "
     "Wahi bot jo file ID de, use rakhein.\n"

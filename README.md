@@ -53,7 +53,6 @@ service's exposed HTTP port to this value.
 | `VERIFY_VIDEO_ID` | Optional Telegram video file ID for How to Verify. Admin can instead send the tutorial as a video with caption `/verifyvideo` in private chat to save/replace it persistently. The saved video overrides the variable; text instructions are fallback. |
 | `VERIFY_HOURS` | Initial verification validity, default `12`; valid range 1–168 hours. Existing saved settings are retained on redeploy; /setverify updates them. |
 | `WELCOME_PHOTO_ID` | A Telegram photo file ID obtained by sending a photo with caption /welcomephoto to this bot as owner. Leave unset for text welcome. |
-| `OMDB_API_KEY` | Optional OMDb API key for movie/series details, posters and metadata. Secret. Not needed for official trailer search links; manual poster posts can use a fallback. |
 | `AUTO_BACKUP` | Set to `on` for daily private database backups to the owner while the bot is running. Default `off`. |
 | `CLONE_ADMIN_ID` | Optional for an independent clone only. Recipient Telegram numeric ID; both this member and primary `ADMIN_ID` can manage that clone. Ignored on the original bot. Legacy configurations only. |
 | `CLONE_MODE` | Legacy independent deployments only. Leave omitted or `0` on the main bot. Existing independent bots must keep their separate token and database. |
@@ -139,11 +138,10 @@ welcome photo, user-defined welcome message, verification, payment and file acti
 are retained. File delivery has Save and Details alongside the existing buttons.
 - **Smart Search:** bounded on-device fuzzy matching and spelling suggestions; no paid
   LLM API or automatic claim that an uncertain match is correct.
-- **Movie Details:** optional `OMDB_API_KEY` (set securely in Koyeb). A title/year
-  lookup can return a poster, release year and IMDb rating via OMDb. If no verified
-  result exists, the bot reports that; IMDb and a clearly labelled official-trailer
-  search link stay available. A trailer search is not a guaranteed verified trailer.
-  The existing original file delivery is independent of this lookup.
+- **Movie Details:** local catalogue title, year/season/episode tags, languages,
+  quality and formats when present in the indexed filenames. Unavailable tags are
+  omitted. No external metadata API is required. The official-trailer search button
+  is a search link, not a verified direct trailer.
 - **Watchlist / History:** save up to 100 file entries, reopen through normal access
   checks and remove entries. History records successful deliveries, keeps up to 50 for
   30 days, and can be disabled or cleared. Private history is never shown to other users.
@@ -171,7 +169,7 @@ The home menu's **⚡ Advanced Features** submenu exposes **Free Trial**, **Refe
 - **Refer & Earn:** private invite deep link; only a new registered account can be attributed, and only once. The invitee must successfully receive an authorized file through the normal subscription/access flow at least 10 minutes after joining. Three qualifying invites grant one day VIP automatically, extending an existing membership. Self-referrals and duplicate claims are rejected. Reward time is not money; account uniqueness beyond Telegram account IDs cannot be guaranteed.
 - **Custom Caption:** owner-only text (up to 240 characters) appended to new file delivery messages, preserving required notices and Telegram's caption length. Reset restores default captions. The caption applies to future deliveries, not old messages.
 - **Live Bot Status:** process uptime, current index state, IST check time, catalogue count and measured catalogue database response; database status is cached for up to 20 seconds. Existing admin /speed still tests Telegram API response.
-- **Trailer:** new video deliveries have a public YouTube search button for the cleaned title and year plus “official trailer”. This is a search, not a verified direct video link; no IMDb/OMDb API key is needed. No media-protection or access checks are bypassed.
+- **Trailer:** new video deliveries have a public YouTube search button for the cleaned title and year plus “official trailer”. This is a search, not a verified direct video link; no metadata API key is needed. No media-protection or access checks are bypassed.
 
 The optional commands /trial, /refer and /status open the same member pages. Database setup automatically adds the new tables at startup; backups include the settings, trial claims and referral progress.
 
@@ -244,11 +242,12 @@ The compact /start menu has one **⚡ Advanced Features** button for Smart Searc
 ## Manual movie poster posts (admin only)
 
 - In the private bot chat, use `/post Movie Name` or `/post Movie Name (2026)`.
-  `/post` alone prompts for the title. The bot sends a shareable photo message with
-  title, year, IMDb score and votes, genre and short plot when the OMDb title/year
-  matches. `OMDB_API_KEY` is the existing optional movie-info variable; no new
-  deployment variable is required. If metadata or its poster is unavailable, the
-  bot uses an original VIP Cinema Collection title card with a prominent movie title and explicitly labels missing information. The caption includes the matching file count at creation.
+  `/post` alone prompts for the title. The bot creates an original VIP Cinema
+  Collection title card and a clean caption with the title, matching file count,
+  and available year, season, episode, language, quality and format tags. Tags are
+  taken from the latest 200 matching catalogue filenames (when more files exist);
+  they are filename labels, not independently verified media attributes.
+  Missing tags are omitted; no external metadata lookup or API key is required.
 - A **GET FILE** URL button and a caption link open the same bot using a persistent
   post key. They show currently matching video/document catalogue entries, not
   a substitute fuzzy title. Existing verification, force-subscribe, ban and premium
@@ -410,7 +409,7 @@ Run `python -m unittest discover -s tests -v` and `python -m py_compile bot.py h
 Tests use local doubles for Telegram and PostgreSQL when dependencies are not available;
 they do not confirm live Telegram, payment, shortlink, or Neon connectivity.
 The update does not include every upstream feature (such as AI TTS, referrals, separate
-shortener provider credentials or IMDb integrations). No upstream credentials,
+shortener provider credentials or external metadata integrations). No upstream credentials,
 external channel IDs, or promotional branding have been copied.
 
 

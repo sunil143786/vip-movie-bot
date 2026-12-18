@@ -139,15 +139,20 @@ class VIPTests(unittest.IsolatedAsyncioTestCase):
         db=AsyncMock(side_effect=[[],[],[(202,1,'en')],[(5,)],[('Example',)],[]]);api.send_message.reset_mock()
         await vf.alert_worker_once(api,db,100000);api.send_message.assert_not_awaited()
 
-    async def test_metadata_no_fake_rating_or_trailer(self):
+    async def test_movie_details_local_only(self):
         u=self.update();m=u.effective_message
-        with patch.dict(os.environ,{'OMDB_API_KEY':''}):
-            await vf.movie_details(m,'Example.Movie.2024.1080p.mkv','en',42)
-        self.assertIn('2024',m.reply_text.await_args.args[0]);self.assertIn('unavailable',m.reply_text.await_args.args[0]);m.reply_photo.assert_not_awaited()
-        mock={'Title':'Example','Year':'2024','imdbRating':'7.5','imdbID':'tt1234567','Poster':'https://m.media-amazon.com/image.jpg'}
-        with patch.object(vf,'metadata',AsyncMock(return_value=mock)):
-            await vf.movie_details(m,'Example.Movie.2024.1080p.mkv','en')
-        self.assertIn('IMDb rating: 7.5',m.reply_photo.await_args.kwargs['caption'])
+        await vf.movie_details(m,'Example.Movie.2024.S04E02.Hindi.1080p.mkv','en',42)
+        content=m.reply_text.await_args.args[0]
+        self.assertIn('2024',content);self.assertIn('1080p',content)
+        self.assertIn('Hindi',content);self.assertIn('Season tags: 4',content)
+        self.assertNotIn('IMDb',content);m.reply_photo.assert_not_awaited()
+        self.assertEqual(m.reply_text.await_args.kwargs['reply_markup'].inline_keyboard[0][0].callback_data,'movie:42')
+        db=AsyncMock(side_effect=[[(2,)],[('Example Film Hindi 720p.mp4',),('Example Film English 1080p.mkv',)]])
+        await vf.movie_details(m,'Example Film','en',db=db)
+        content=m.reply_text.await_args.args[0]
+        self.assertIn('EXAMPLE FILM',content);self.assertIn('Available files: 2',content)
+        self.assertIn('Hindi • English',content)
+        self.assertIn('official+trailer',m.reply_text.await_args.kwargs['reply_markup'].inline_keyboard[0][0].url)
 
     async def test_language_and_alert_preferences_persist(self):
         u=self.update();db=AsyncMock(side_effect=[[],[]]);await vf.route(u,NS(user_data={}),db,'vf:lang:hi',bot.STARS_PLANS)

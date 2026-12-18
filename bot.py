@@ -3513,7 +3513,7 @@ async def vip_user_command(u,c):
             success=await vip_features.redeem(u.effective_message,db_query,uid,value,lang)
             vip_reactions.for_update(u,c,"premium" if success else "invalid",db_query,True if success else None)
         elif cmd=="coupon": await vip_features.apply_coupon(u,c,db_query,value)
-        else: await vip_features.movie_details(u.effective_message,value[:150],lang)
+        else: await vip_features.movie_details(u.effective_message,value[:150],lang,db=db_query)
         return
     await vip_features.route(u,c,db_query,"vf:"+("search" if cmd=="smartsearch" else cmd),STARS_PLANS,owner=is_admin(uid))
 

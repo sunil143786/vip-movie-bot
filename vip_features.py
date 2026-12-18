@@ -1,15 +1,12 @@
 """Private user features for an authorized media catalogue, independent per bot DB."""
-import asyncio
 import hashlib
-import os
 import re
 import secrets
 import time
-from collections import OrderedDict
 from datetime import datetime, timezone
-from urllib.parse import urlencode, urlparse
+from urllib.parse import urlencode
 
-import httpx
+import catalogue_details
 import usage_examples
 import price_settings
 import locale_ui
@@ -38,8 +35,6 @@ SCHEMA = (
 BACKUP_TABLES=("vip_user_settings","vip_watchlist","vip_history","vip_codes","vip_code_claims","vip_release_events","vip_search_counts","vip_upcoming","vip_discount_codes","vip_discount_claims")
 STATE_TTL=600
 MAX_ID=9223372036854775807
-META_CACHE=OrderedDict()
-META_LIMIT=asyncio.Semaphore(3)
 
 
 def setup(sql):
@@ -201,47 +196,33 @@ def clean_title(value):
     return re.sub(r"\s+"," ",v).strip(" -()[]")[:100] or value[:100],year
 
 
-async def metadata(title,year):
-    key=os.getenv("OMDB_API_KEY","").strip()
-    if not key: return None
-    cache_key=(title.casefold(),year)
-    saved=META_CACHE.get(cache_key)
-    if saved and saved[0]>time.monotonic():return saved[1]
-    params={"apikey":key,"t":title,"plot":"short","r":"json"}
-    if year: params["y"]=year
-    try:
-        async with asyncio.timeout(10):
-            async with META_LIMIT:
-                async with httpx.AsyncClient(timeout=8,follow_redirects=False) as client:
-                    response=await client.get("https://www.omdbapi.com/",params=params)
-                    response.raise_for_status(); result=response.json()
-        if not isinstance(result,dict) or result.get("Response")!="True": return None
-        if not re.fullmatch(r"tt\d{5,12}",str(result.get("imdbID",""))):return None
-        META_CACHE[cache_key]=(time.monotonic()+3600,result)
-        while len(META_CACHE)>128:META_CACHE.popitem(last=False)
-        return result
-    except Exception:
-        return None
-
-
-async def movie_details(m,title,lang,mid=None):
-    title,year=clean_title(title)
-    result=await metadata(title,year)
+async def movie_details(m,title,lang,mid=None,db=None):
+    original=" ".join(str(title).split())[:(1000 if mid else 150)] or "Video"
     keyrows=[]
-    if mid: keyrows.append([B(tr(lang,"Get file","फ़ाइल लें"),callback_data=f"movie:{mid}")])
-    if result:
-        fields=[("Year","Year"),("IMDb rating","imdbRating"),("Genre","Genre"),("Runtime","Runtime")]
-        text="🎬 "+str(result.get("Title",title))[:140]+"\n"+"\n".join(f"{label}: {str(result.get(field,'N/A'))[:100]}" for label,field in fields)+"\n\n"+str(result.get("Plot",""))[:400]+"\nSource: OMDb • Title match, check before relying on it."
-        keyrows.append([B("IMDb • Details / trailers",url="https://www.imdb.com/title/"+result["imdbID"]+"/")])
+    if mid:
+        clean,year=clean_title(original)
+        names=[original]
+        total=None
+        keyrows.append([B(tr(lang,"Get file","फ़ाइल लें"),callback_data=f"movie:{mid}")])
     else:
-        text="🎬 "+title+(f" ({year})" if year else "")+"\n"+tr(lang,"Live movie details unavailable. Search IMDb for confirmed information.","लाइव जानकारी उपलब्ध नहीं है। IMDb पर जाँचें।")
-        keyrows.append([B("IMDb search",url="https://www.imdb.com/find/?"+urlencode({"q":title}))])
-    keyrows.append([B("🔎 Find official trailer",url="https://www.youtube.com/results?"+urlencode({"search_query":title+" "+(year or "")+" official trailer"}))])
-    poster=str(result.get("Poster","")) if result else ""
-    if poster.startswith("https://") and urlparse(poster).hostname in ("m.media-amazon.com","ia.media-imdb.com"):
-        try:
-            await m.reply_photo(poster,caption=text[:1000],reply_markup=M(keyrows));return
-        except Exception:pass
+        year_match=re.search(r"\s+[\[(]?(19\d{2}|20\d{2})[\])]?$",original)
+        year=year_match.group(1) if year_match else None
+        clean=original[:year_match.start()].strip() if year_match else original
+        query=clean+(" "+year if year else "")
+        if not re.search(r"[^\W_]",query):
+            await m.reply_text("Send a movie or series title. Example: Example Film 2026.")
+            return
+        total,names=await catalogue_details.matching_names(db,query) if db else (None,[])
+    main,details=catalogue_details.fields(clean,year,names)
+    text="🎬 MOVIE / SERIES DETAILS\n\n"+"🎬 Title: "+main.upper()
+    text+="".join(f"\n{label}: {value}" for label,value in details)
+    if total is not None:
+        text+=f"\n📂 Available files: {total}"
+        if not total:text+="\nNo matching files in the catalogue yet."
+    if names:
+        text+="\n\nFile details from catalogue filenames."
+        if total and total>catalogue_details.SAMPLE_LIMIT:text+=f" Latest {catalogue_details.SAMPLE_LIMIT} matches."
+    keyrows.append([B("🔎 Find official trailer",url="https://www.youtube.com/results?"+urlencode({"search_query":main+" "+(year or "")+" official trailer"}))])
     await m.reply_text(text,reply_markup=M(keyrows))
 
 
@@ -376,7 +357,7 @@ async def input_text(u,c,db,value,plans):
         success=await redeem(m,db,uid,value,lang)
         vip_reactions.for_update(u,c,"premium" if success else "invalid",db,True if success else None)
     elif state["kind"]=="coupon":await apply_coupon(u,c,db,value)
-    elif state["kind"]=="details":await movie_details(m,value[:150],lang)
+    elif state["kind"]=="details":await movie_details(m,value[:150],lang,db=db)
     else:return False
     return True
 

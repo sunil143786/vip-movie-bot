@@ -5,12 +5,10 @@ import re
 import secrets
 import time
 from html import escape
-from urllib.parse import urlparse
 
 from PIL import Image, ImageDraw, ImageFont
 from telegram import InlineKeyboardButton as B, InlineKeyboardMarkup as M
-from search_filters import build_where
-from vip_features import metadata
+from catalogue_details import fields, matching_names, SAMPLE_LIMIT
 
 TOKEN_RE=re.compile(r"[a-f0-9]{24}")
 BACKUP_TABLES=("movie_posts",)
@@ -32,49 +30,18 @@ def normalize_title(value):
     return title,year,title+(" "+year if year else "")
 
 
-def comparable(value):
-    return "".join(re.findall(r"[^\W_]+",str(value).casefold()))
-
-
-def verified_match(result,title,year):
-    if not result or comparable(result.get("Title",""))!=comparable(title): return False
-    if year and not str(result.get("Year","")).startswith(year): return False
-    return True
-
-
-def safe_poster(result):
-    if not result: return None
-    url=str(result.get("Poster",""))
-    try:
-        p=urlparse(url)
-        if p.scheme=="https" and not p.username and not p.password and p.hostname in ("m.media-amazon.com","ia.media-imdb.com") and p.port in (None,443): return url
-    except ValueError: pass
-    return None
-
-
-def present_field(value,limit):
-    value=" ".join(str(value or "").split())[:limit]
-    return value if value and value.upper()!="N/A" else "Not available"
-
-
-def caption(title,year,result,matches):
-    display=present_field(result.get("Title") if result else title,130).upper()[:130]
-    release=present_field(result.get("Year") if result else year,20)
-    heading=f"🎬 <b>{escape(display)}</b>"+(f" <b>({escape(release)})</b>" if release!="Not available" else "")
+def caption(title,year,names,matches):
+    main,details=fields(title,year,names)
+    heading=f"🎬 <b>Title:</b> <b>{escape(main.upper()[:150])}</b>"
     lines=["<b>💎 VIP CINEMA COLLECTION</b>",heading]
-    if result:
-        rating=present_field(result.get("imdbRating"),12)
-        votes=present_field(result.get("imdbVotes"),22)
-        rate=rating+("/10" if re.fullmatch(r"\d(?:\.\d)?|10(?:\.0)?",rating) else "")
-        if votes!="Not available" and rating!="Not available": rate+=f" ({votes} votes)"
-        genres=present_field(result.get("Genre"),75)
-        plot=present_field(result.get("Plot"),350)
-        lines.extend([f"⭐ <b>IMDb rating:</b> {escape(rate)}",f"🎭 <b>Genres:</b> {escape(genres)}",f"📖 <b>Story:</b> {escape(plot)}","<i>Source: OMDb • confirm title/year before sharing.</i>"])
-    else:
-        lines.append("<i>Movie details unavailable • Original title card, not an official poster.</i>")
-    lines.append(f"📂 <b>Available files:</b> {matches} matching file(s) when posted." if matches else "📂 <b>Catalogue:</b> not indexed yet. Get File checks current availability.")
-    # Every interpolated string is escaped and bounded (Telegram caption limit 1024 chars).
-    return "\n\n".join(lines)
+    lines.extend(f"{label}: <b>{escape(str(value))}</b>" for label,value in details)
+    lines.append(f"📂 <b>Available files:</b> {matches}")
+    if not matches:lines.append("No matching files in the catalogue yet.")
+    elif names:
+        source="File details from catalogue filenames"
+        if matches>SAMPLE_LIMIT:source+=f" (latest {SAMPLE_LIMIT} matches)"
+        lines.append(f"<i>{source}.</i>")
+    return lines[0]+"\n\n"+"\n".join(lines[1:])
 
 
 def font(size,bold=True):
@@ -137,31 +104,19 @@ def buttons(username,token):
 async def create_post(m,c,db,value):
     try:title,year,query=normalize_title(value)
     except ValueError as exc:await m.reply_text(str(exc)+"\nExample: /post Example Film 2026");return
-    where,args=build_where("all",query,{})
-    matches=(await db("SELECT COUNT(*) FROM catalogue WHERE "+where+" AND file_id IS NOT NULL AND file_id<>'' AND kind IN ('video','document')",args))[0][0]
-    result=await metadata(title,year)
-    if not verified_match(result,title,year):result=None
-    text=caption(title,year,result,matches)
+    matches,names=await matching_names(db,query)
+    text=caption(title,year,names,matches)
     token=secrets.token_hex(12)
     # A caption link survives sharing even if the client drops the inline keyboard.
     text+=f'\n\n<a href="{escape(post_url(c.bot.username,token),quote=True)}">📥 Get File</a>'
     await db("INSERT INTO movie_posts(token,query,created) VALUES (%s,%s,%s)",(token,query,int(time.time())))
     keys=buttons(c.bot.username,token)
-    poster=safe_poster(result)
-    sent=None
-    if poster:
-        try:sent=await m.reply_photo(poster,caption=text,parse_mode="HTML",reply_markup=keys)
-        except Exception:pass
-    if sent is None:
-        # Reuse verified text metadata if available; clearly identify fallback art.
-        if result:text+="\n\n<i>Original catalogue title card; official poster unavailable.</i>"
-        try:
-            card=await asyncio.to_thread(title_card,title,year)
-            sent=await m.reply_photo(card,caption=text,parse_mode="HTML",reply_markup=keys)
-        except Exception:
-            await db("DELETE FROM movie_posts WHERE token=%s",(token,))
-            await m.reply_text("Could not make the post image. Please retry.")
-            return
+    try:
+        card=await asyncio.to_thread(title_card,title,year)
+        await m.reply_photo(card,caption=text,parse_mode="HTML",reply_markup=keys)
+    except Exception:
+        await db("DELETE FROM movie_posts WHERE token=%s",(token,))
+        await m.reply_text("Could not make the post image. Please retry.")
 
 
 async def lookup(db,token):

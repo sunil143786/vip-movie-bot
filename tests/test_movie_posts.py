@@ -7,7 +7,7 @@ from test_compat import bot
 import movie_posts as posts
 
 TOKEN='a'*24
-META={'Title':'Example Film','Year':'2026','imdbRating':'7.2','imdbVotes':'500','Genre':'Crime, Drama','Plot':'A short original example.','Poster':'https://m.media-amazon.com/poster.jpg','imdbID':'tt1234567'}
+NAMES=["Example.Film.2026.Hindi.720p.WEB-DL.mkv","Example.Film.2026.English.1080p.WEB-DL.mkv","Example.Film.2026.Hindi.480p.mkv"]
 
 class PostTests(unittest.IsolatedAsyncioTestCase):
     def context(self,uid=101,chat='private',args=None):
@@ -19,23 +19,32 @@ class PostTests(unittest.IsolatedAsyncioTestCase):
     def test_normalize_year_and_escape_metadata(self):
         self.assertEqual(posts.normalize_title('Example Film [2026]'),('Example Film','2026','Example Film 2026'))
         self.assertEqual(posts.normalize_title('1917'),('1917',None,'1917'))
-        self.assertFalse(posts.verified_match(META,'Example Film','2025'))
-        self.assertFalse(posts.verified_match(META,'Different Film','2026'))
-        self.assertTrue(posts.verified_match(META,'Example.Film','2026'))
-        self.assertIsNone(posts.safe_poster({'Poster':'https://evil.example/poster.jpg'}))
-        txt=posts.caption('Example Film','2026',{**META,'Plot':'<b>fake markup</b>'},2)
-        self.assertIn('&lt;b&gt;',txt);self.assertIn('7.2/10 (500 votes)',txt)
-        self.assertIn('Crime, Drama',txt)
+        txt=posts.caption('Example <Film>','2026',NAMES,3)
+        self.assertIn('EXAMPLE &lt;FILM&gt;',txt)
+        self.assertIn('Hindi • English',txt)
+        self.assertIn('480p • 720p • 1080p',txt)
+        self.assertIn('WEB-DL',txt)
+        self.assertNotIn('IMDb',txt)
 
     def test_vip_caption_highlights_title_and_keeps_details_honest(self):
-        text=posts.caption('rrr','2022',None,61)
+        text=posts.caption('rrr','2022',[],61)
         self.assertIn('VIP CINEMA COLLECTION',text)
-        self.assertIn('<b>RRR</b> <b>(2022)</b>',text)
-        self.assertIn('Available files:</b> 61 matching file',text)
-        self.assertIn('not an official poster',text)
-        self.assertNotIn('IMDb rating:',text)
-        self.assertIn('&lt;EXAMPLE&gt;',posts.caption('<example>',None,None,0))
-        self.assertNotIn('(2022)',posts.caption('rrr',None,None,61))
+        self.assertIn('<b>Title:</b> <b>RRR</b>',text)
+        self.assertIn('Year: <b>2022</b>',text)
+        self.assertIn('Available files:</b> 61',text)
+        self.assertNotIn('details unavailable',text)
+        self.assertNotIn('IMDb',text)
+        self.assertIn('&lt;EXAMPLE&gt;',posts.caption('<example>',None,[],0))
+        self.assertNotIn('2022',posts.caption('rrr',None,[],61))
+
+    def test_season_and_episode_metadata(self):
+        text=posts.caption('Example Show Season 4',None,['Example Show S04E01 Hindi 720p.mkv','Example Show S04E02 1080p.mkv'],2)
+        self.assertIn('<b>EXAMPLE SHOW</b>',text)
+        self.assertIn('Season: <b>4</b>',text)
+        self.assertIn('Episode tags: <b>1 • 2</b>',text)
+        self.assertIn('Language: <b>Hindi</b>',text)
+        self.assertNotIn('Year',text)
+        self.assertIn('latest 200 matches',posts.caption('Example',None,NAMES,250))
 
     def test_title_card_is_valid_jpeg(self):
         img=posts.title_card('Extraordinary Long Example Movie Title', '2026')
@@ -60,12 +69,16 @@ class PostTests(unittest.IsolatedAsyncioTestCase):
             await bot.text_search(u,c)
         create.assert_awaited_once();self.assertNotIn('vip_input',c.user_data)
 
-    async def test_real_metadata_and_stable_get_file_url(self):
-        u,c,m=self.context();db=AsyncMock(side_effect=[[(3,)],[]])
-        with patch.object(posts,'metadata',AsyncMock(return_value=META)):
-            await posts.create_post(m,c,db,'Example Film (2026)')
-        kw=m.reply_photo.await_args.kwargs;self.assertEqual(m.reply_photo.await_args.args[0],META['Poster'])
-        self.assertIn('7.2/10',kw['caption']);self.assertIn('3 matching file',kw['caption'])
+    async def test_catalogue_metadata_and_stable_get_file_url(self):
+        u,c,m=self.context();db=AsyncMock(side_effect=[[(3,)],[(n,) for n in NAMES],[]])
+        await posts.create_post(m,c,db,'Example Film (2026)')
+        kw=m.reply_photo.await_args.kwargs
+        self.assertEqual(m.reply_photo.await_args.args[0].read(2),b'\xff\xd8')
+        self.assertIn('Available files:</b> 3',kw['caption'])
+        self.assertIn('Hindi • English',kw['caption'])
+        self.assertIn('480p • 720p • 1080p',kw['caption'])
+        self.assertIn("kind IN ('video','document')",db.await_args_list[1].args[0])
+        self.assertEqual(db.await_args_list[0].args[1],db.await_args_list[1].args[1])
         button=kw['reply_markup'].inline_keyboard[0][0]
         self.assertEqual(button.text,'📥 GET FILE')
         self.assertRegex(button.url,r'\?start=post_[a-f0-9]{24}$')
@@ -73,20 +86,21 @@ class PostTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(db.await_args.args[1][:2],(token,'Example Film 2026'))
         self.assertIn(button.url,kw['caption']);c.bot.send_photo.assert_not_awaited()
 
-    async def test_unavailable_poster_and_no_indexed_file(self):
+    async def test_no_indexed_file(self):
         u,c,m=self.context();db=AsyncMock(side_effect=[[(0,)],[]])
-        with patch.object(posts,'metadata',AsyncMock(return_value=None)):
-            await posts.create_post(m,c,db,'Unknown Movie')
+        await posts.create_post(m,c,db,'Unknown Movie')
         kw=m.reply_photo.await_args.kwargs
-        self.assertIn('not indexed yet',kw['caption']);self.assertIn('not an official poster',kw['caption'])
-        self.assertNotIn('IMDb rating:',kw['caption']);self.assertTrue(m.reply_photo.await_args.args[0].read(2)==b'\xff\xd8')
+        self.assertIn('No matching files',kw['caption'])
+        self.assertNotIn('details unavailable',kw['caption'])
+        self.assertNotIn('IMDb',kw['caption']);self.assertTrue(m.reply_photo.await_args.args[0].read(2)==b'\xff\xd8')
 
-    async def test_failed_remote_poster_falls_back_to_card(self):
-        u,c,m=self.context();m.reply_photo.side_effect=[RuntimeError(),NS(message_id=1)]
-        db=AsyncMock(side_effect=[[(1,)],[]])
-        with patch.object(posts,'metadata',AsyncMock(return_value=META)):
-            await posts.create_post(m,c,db,'Example Film 2026')
-        self.assertEqual(m.reply_photo.await_count,2);self.assertIn('official poster unavailable',m.reply_photo.await_args.kwargs['caption'])
+    async def test_failed_card_removes_post_key(self):
+        u,c,m=self.context();m.reply_photo.side_effect=RuntimeError()
+        db=AsyncMock(side_effect=[[(1,)],[(NAMES[0],)],[],[]])
+        await posts.create_post(m,c,db,'Example Film 2026')
+        self.assertEqual(m.reply_photo.await_count,1)
+        self.assertIn('DELETE FROM movie_posts',db.await_args.args[0])
+        self.assertIn('Please retry',m.reply_text.await_args.args[0])
 
     async def test_post_deep_link_preserves_private_search_and_strict_matching(self):
         for enabled in (True,False):

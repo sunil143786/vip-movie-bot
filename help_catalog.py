@@ -17,7 +17,7 @@ MEMBER_SECTIONS = (
         ("search", "TITLE", "Search the catalogue"),
         ("movies", "[TITLE]", "Browse or search catalogue files"),
         ("smartsearch", "", "Smart search and spelling suggestions"),
-        ("details", "[TITLE]", "Movie information and trailer search"),
+        ("details", "[TITLE]", "Catalogue title, file details and trailer search"),
         ("request", "TITLE", "Request a title and get a matching-file alert"),
         ("myid", "", "Show your Telegram user ID"),
     )),
@@ -223,7 +223,7 @@ def features_text():
         "✅ Group smart auto-filter & activity reports\n"
         "✅ Group administrator protection, warn, mute & ban\n"
         "✅ Group movie title & clickable requester mention\n"
-        "✅ Movie Details / optional poster & IMDb metadata\n"
+        "✅ Movie Details • title, available file quality & language\n"
         "✅ Official trailer search\n\n"
         "📂 FILE DELIVERY\n"
         "✅ Telegram file delivery\n"
@@ -276,7 +276,7 @@ def features_text():
         "✅ Users & file statistics\n"
         "✅ Channel indexing (pause, resume, cancel)\n"
         "✅ Duplicate File Manager (report only)\n"
-        "✅ Manual poster post with Get File (not automatic)\n"
+        "✅ Manual poster post • original title card, details & Get File\n"
         "✅ Private database backup\n"
         "✅ Error logs & speed check\n"
         "✅ Custom Welcome message\n"
