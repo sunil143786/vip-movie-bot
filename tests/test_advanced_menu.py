@@ -13,7 +13,7 @@ MOVED = {"vf:search","vf:details","vf:watchlist","vf:history","vf:redeem",
          "vf:alerts","vf:language","vf:vip","vf:coupon","vf:coming","vf:surprise",
          "extra:trial","extra:refer","extra:status","ops:last","ops:recommend",
          "ops:leaderboard","ops:feedback","ops:tickets","ops:announcements","support",
-         "mp:requests","mp:episodes","mp:actors","mp:reports","font","voice","requestmovie","trending"}
+         "mp:requests","mp:episodes","mp:actors","mp:reports","font","voice","requestmovie","trending","postnew"}
 
 
 class AdvancedMenuTests(unittest.IsolatedAsyncioTestCase):

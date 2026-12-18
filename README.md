@@ -239,10 +239,11 @@ The compact /start menu has one **⚡ Advanced Features** button for Smart Searc
   Because Telegram limits its in-app owner command menu to 100, some aliases and less-used
   commands are accessible through /commands rather than the picker.
 
-## Manual movie poster posts (admin only)
+## Manual movie poster posts (members and admins)
 
 - In the private bot chat, use `/post Movie Name` or `/post Movie Name (2026)`.
-  `/post` alone prompts for the title. The bot creates an original VIP Cinema
+  `/post` alone or Advanced Features → Create Post prompts for the title. Members
+  can use this when private catalogue search is enabled. The bot creates an original VIP Cinema
   Collection title card and a clean caption with the title, matching file count,
   and available year, season, episode, language, quality and format tags. Tags are
   taken from the latest 200 matching catalogue filenames (when more files exist);
@@ -253,8 +254,14 @@ The compact /start menu has one **⚡ Advanced Features** button for Smart Searc
   a substitute fuzzy title. Existing verification, force-subscribe, ban and premium
   gates still apply to file delivery. If no files are indexed yet, the post says so;
   the link will check the current catalogue again each time. A year in the command
-  narrows the search. This is a manual draft only: no new channel messages are sent
-  automatically. Share only posts and media you are authorized to distribute.
+  narrows the search. After creating the draft, tap **POST TO CHANNEL** in the private bot chat,
+  enter the target channel ID (e.g. `-1001234567890`) or public username, and tap
+  **CONFIRM POST**. Both the bot and the requesting member need administrator permission to post
+  in that channel. The bot copies the existing draft with its original caption
+  and explicitly attaches the public GET FILE button; the private draft-only publish
+  button is omitted. Complete this within five minutes, before the draft is
+  auto-deleted. No additional environment variables or automatic posting.
+  Share only posts and media you are authorized to distribute.
 
 ## Users
 

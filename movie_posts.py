@@ -1,4 +1,4 @@
-"""Admin-created, shareable catalogue posts; no external movie downloads."""
+"""Member-created, shareable catalogue posts; no external movie downloads."""
 import asyncio
 import io
 import re
@@ -12,6 +12,7 @@ from catalogue_details import fields, matching_names, year_tags, SAMPLE_LIMIT
 
 TOKEN_RE=re.compile(r"[a-f0-9]{24}")
 BACKUP_TABLES=("movie_posts",)
+PUBLISH_TTL=300
 
 
 def setup(sql):
@@ -99,8 +100,10 @@ def post_url(username,token):
     return f"https://t.me/{username}?start=post_{token}"
 
 
-def buttons(username,token):
-    return M([[B("📥 GET FILE",url=post_url(username,token))]])
+def buttons(username,token,draft=False):
+    rows=[[B("📥 GET FILE",url=post_url(username,token))]]
+    if draft:rows.append([B("📢 POST TO CHANNEL",callback_data=f"postpub:{token}")])
+    return M(rows)
 
 
 async def create_post(m,c,db,value):
@@ -112,7 +115,7 @@ async def create_post(m,c,db,value):
     # A caption link survives sharing even if the client drops the inline keyboard.
     text+=f'\n\n<a href="{escape(post_url(c.bot.username,token),quote=True)}">📥 Get File</a>'
     await db("INSERT INTO movie_posts(token,query,created) VALUES (%s,%s,%s)",(token,query,int(time.time())))
-    keys=buttons(c.bot.username,token)
+    keys=buttons(c.bot.username,token,draft=True)
     try:
         years=year_tags(names)
         card_year=year or (years[0] if len(years)==1 else None)
@@ -128,3 +131,108 @@ async def lookup(db,token):
     rows=await db("SELECT query FROM movie_posts WHERE token=%s",(token,))
     return rows[0][0] if rows else None
 
+
+
+
+def channel_reference(value):
+    value=value.strip()
+    if re.fullmatch(r"-100[0-9]{5,15}",value):
+        channel_id=int(value)
+        if abs(channel_id)<2**52:return channel_id
+    value=re.sub(r"^https://t\.me/","@",value,flags=re.I).rstrip("/")
+    if re.fullmatch(r"@[A-Za-z][A-Za-z0-9_]{3,31}",value):return value
+    raise ValueError("Send a channel ID (-100…) or public @channelusername. Private invite links are not channel IDs.")
+
+
+def may_post(member):
+    status=getattr(member,"status",None)
+    return status=="creator" or (status=="administrator" and getattr(member,"can_post_messages",False) is True)
+
+
+async def checked_channel(bot,target,uid):
+    chat=await bot.get_chat(target)
+    if getattr(chat,"type",None)!="channel":
+        raise ValueError("Choose a Telegram channel, not a group or a private chat.")
+    bot_member=await bot.get_chat_member(chat.id,bot.id)
+    if not may_post(bot_member):
+        raise ValueError("Add the bot as a channel admin with Post Messages permission.")
+    user_member=await bot.get_chat_member(chat.id,uid)
+    if not may_post(user_member):
+        raise ValueError("You must be allowed to post in this channel as an administrator.")
+    return chat
+
+
+async def begin_publish(m,c,db,uid,token):
+    if not TOKEN_RE.fullmatch(token or "") or not await lookup(db,token):
+        await m.reply_text("This draft is not available. Create a new /post.");return
+    # A draft can only be copied from its creator’s own private bot chat.
+    source=getattr(m,"message_id",None)
+    if getattr(m.chat,"type",None)!="private" or getattr(m.chat,"id",None)!=uid or not isinstance(source,int) or source<=0:
+        return
+    rows=getattr(getattr(m,"reply_markup",None),"inline_keyboard",())
+    if (getattr(getattr(m,"from_user",None),"id",None)!=c.bot.id or not getattr(m,"photo",None)
+          or not any(getattr(b,"callback_data",None)==f"postpub:{token}" for row in rows for b in row)
+          or not any(getattr(b,"url",None)==post_url(c.bot.username,token) for row in rows for b in row)):
+        await m.reply_text("Tap POST TO CHANNEL on your own original /post draft.");return
+    c.user_data["vip_input"]={"kind":"post_publish","until":time.time()+PUBLISH_TTL,
+        "uid":uid,"source":source,"token":token,"nonce":secrets.token_hex(8)}
+    await m.reply_text("📢 POST TO CHANNEL\n\nSend the channel ID or public username.\n"
+        "Example: -1001234567890 or @ExampleChannel\n\n"
+        "Add the bot as an admin with Post Messages permission. The original draft will be copied with its GET FILE button.",
+        reply_markup=M([[B("Cancel",callback_data="postcancel:"+c.user_data["vip_input"]["nonce"])]]))
+
+
+def publish_state(c,uid):
+    state=c.user_data.get("vip_input")
+    if not state or state.get("kind") not in ("post_publish","post_publish_confirm") or state.get("uid")!=uid:
+        return None
+    if state.get("until",0)<=time.time():
+        c.user_data.pop("vip_input",None)
+        return None
+    return state
+
+
+async def choose_channel(m,c,uid,value):
+    state=publish_state(c,uid)
+    if not state:
+        await m.reply_text("Publishing request expired. Tap POST TO CHANNEL again.");return
+    if state["kind"]=="post_publish_confirm":
+        await m.reply_text("Tap Confirm Post or Cancel on the channel confirmation.");return
+    try:
+        chat=await checked_channel(c.bot,channel_reference(value),uid)
+    except ValueError as exc:
+        await m.reply_text(str(exc));return
+    except Exception:
+        await m.reply_text("Channel unavailable. Check the ID or username and admin permissions, then retry.");return
+    state.update(kind="post_publish_confirm",target=chat.id,title=str(chat.title or chat.id)[:160])
+    await m.reply_text(f"📢 Confirm channel post\n\nChannel: {state['title']}\nID: {chat.id}\n\nThe original title card, caption and GET FILE button will be posted. "
+        "Only confirm if you are authorized to share this post.",
+        reply_markup=M([[B("✅ CONFIRM POST",callback_data="postconfirm:"+state["nonce"])],
+                        [B("Cancel",callback_data="postcancel:"+state["nonce"])]]))
+
+
+async def finish_publish(m,c,uid,action,nonce):
+    state=publish_state(c,uid)
+    if not state or state.get("nonce")!=nonce:
+        await m.reply_text("Publishing request expired or already handled. Tap POST TO CHANNEL again.");return
+    if action=="postcancel":
+        c.user_data.pop("vip_input",None)
+        await m.reply_text("Channel posting cancelled.");return
+    if action!="postconfirm" or state["kind"]!="post_publish_confirm":return
+    # Consume confirmation before making network calls to prevent duplicate sends.
+    c.user_data.pop("vip_input",None)
+    try:
+        chat=await checked_channel(c.bot,state["target"],uid)
+    except ValueError as exc:
+        await m.reply_text(str(exc));return
+    except Exception:
+        await m.reply_text("Channel unavailable. Check permissions and try again.");return
+    try:
+        # Telegram copies the same media and original caption; the public
+        # keyboard is explicitly replaced so the admin control stays private.
+        sent=await c.bot.copy_message(chat_id=chat.id,from_chat_id=uid,
+            message_id=state["source"],reply_markup=buttons(c.bot.username,state["token"]))
+    except Exception:
+        await m.reply_text("Could not confirm publication. Check the channel first. If no post appeared, create a fresh /post and retry before the draft auto-deletes.")
+        return
+    await m.reply_text(f"✅ Posted to {state['title']} with the GET FILE button.\nMessage ID: {sent.message_id}")

@@ -31,7 +31,7 @@ EXAMPLES = {
     "addmovie": ("NAME | DESCRIPTION | free", "/addmovie Example Film | Short description | free", "Use free or vip; creates a text catalogue entry."),
     "deletemovie": ("ID", "/deletemovie 42", "Replace 42 with the intended catalogue item ID."),
     "index": ("[FIRST_ID LAST_ID]", "/index 1 500", "Numeric range uses the configured channel. Use /index alone for the forward/link wizard."),
-    "post": ("[TITLE]", "/post Example Film 2026", "Use a title and optional year/season to create an original title-card draft with catalogue details. Example: /post Example Show Season 4."),
+    "post": ("[TITLE]", "/post Example Film 2026", "Use a title and optional year/season to create an original title-card draft with catalogue details. Example: /post Example Show Season 4. Tap POST TO CHANNEL, enter @ExampleChannel or the -100 channel ID, then confirm."),
     "comingadd": ("YYYY-MM-DD TITLE", "", "India date; today through the next 365 days."),
     "comingremove": ("ID", "/comingremove 3", "Replace 3 with the ID of the upcoming announcement."),
     "addvip": ("USER_ID PLAN", "/addvip 123456789 month", "Replace the sample ID. Plans: week, month, 2month, quarter, 6month, year."),

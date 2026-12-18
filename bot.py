@@ -330,6 +330,7 @@ def advanced_menu(lang="en"):
         [InlineKeyboardButton(t("📮 REQUEST","📮 अनुरोध"),callback_data="requestmovie",style="success"),
          InlineKeyboardButton(t("🔥 TRENDING","🔥 लोकप्रिय"),callback_data="trending",style="primary")],
         *vip_features.menu_labels(lang),
+        [InlineKeyboardButton(t("🎬 CREATE POST","🎬 पोस्ट बनाएँ"),callback_data="postnew")],
         *extras.menu(lang),
         *operations.menu(lang),
         *member_plus.menu(lang),
@@ -1133,7 +1134,26 @@ async def buttons(u,c):
     await q.answer()
     uid=u.effective_user.id
     d=q.data
+    if d.startswith(("postpub:","postconfirm:","postcancel:")):
+        if q.message.chat.type!="private" or q.message.chat.id!=uid:
+            return
+        action,value=d.split(":",1)
+        if action=="postpub":
+            if index_wizard_state(c):
+                await q.message.reply_text("Finish the index request or use /indexcancel first.")
+                return
+            reset_support(c)
+            vip_features.clear_state(c)
+            for key in ("font_until","voice_until","voice_lang"):
+                c.user_data.pop(key,None)
+            await movie_posts.begin_publish(q.message,c,db_query,uid,value)
+        else:
+            await movie_posts.finish_publish(q.message,c,uid,action,value)
+        return
     vip_features.clear_state(c)
+    if d=="postnew":
+        await post_command(u,c,args=[])
+        return
     # Older Telegram messages can still contain a retired button. Never
     # reactivate the removed tools or contact any media/image API.
     if d=="aiphoto" or d.startswith(("aiphoto:","quality:")):
@@ -2269,9 +2289,15 @@ async def text_search(u,c):
         if is_admin(u.effective_user.id) and u.effective_chat.type=="private" and state.get("until",0)>time.time():
             await extras.save_caption(u.effective_message,db_query,c,value)
         return
+    if state and state.get("kind") in ("post_publish","post_publish_confirm"):
+        if u.effective_chat.type=="private" and u.effective_chat.id==u.effective_user.id:
+            await movie_posts.choose_channel(u.effective_message,c,u.effective_user.id,value)
+        else:
+            vip_features.clear_state(c)
+        return
     if state and state.get("kind")=="post":
         vip_features.clear_state(c)
-        if is_admin(u.effective_user.id) and u.effective_chat.type=="private" and state.get("until",0)>time.time():
+        if state.get("until",0)>time.time() and await post_draft_access(u):
             await movie_posts.create_post(u.effective_message,c,db_query,value)
         return
     if await member_plus.input_text(u,c,db_query,value,request_submit):
@@ -2941,6 +2967,29 @@ async def makecode_command(u,c):
         await m.reply_text("Could not confirm redeem code generation. Check /logs or the deployment runtime logs, then try again.")
 
 
+async def post_draft_access(u):
+    if not u.effective_user or not u.effective_chat or u.effective_chat.type!="private" or u.effective_chat.id!=u.effective_user.id:
+        return False
+    if not is_admin(u.effective_user.id) and not (await db_query("SELECT private_enabled FROM search_preferences WHERE id=1"))[0][0]:
+        await u.effective_message.reply_text("Private catalogue searching is disabled.")
+        return False
+    return True
+
+
+async def post_command(u,c,args=None):
+    if not await post_draft_access(u):return
+    if index_wizard_state(c):
+        await u.effective_message.reply_text("Finish the index request or use /indexcancel first.")
+        return
+    reset_support(c)
+    vip_features.clear_state(c)
+    args=c.args if args is None else args
+    if args:await movie_posts.create_post(u.effective_message,c,db_query," ".join(args))
+    else:
+        vip_features.set_state(c,"post")
+        await u.effective_message.reply_text("🎬 Send the movie or series title (optionally year). Example: Example Film (2026). Use /start to cancel.")
+
+
 async def admin(u,c):
     if not u.effective_user or not is_admin(u.effective_user.id):
         return
@@ -3135,16 +3184,6 @@ async def admin(u,c):
                 raise ValueError()
             sql("UPDATE verification_settings SET hours=%s WHERE id=1",(hours,))
             await m.reply_text(f"New verifications last {hours} hours.")
-            return
-        if cmd=="/post":
-            if m.chat.type!="private": return
-            if index_wizard_state(c):
-                await m.reply_text("Finish the index request or use /indexcancel first.")
-                return
-            if a: await movie_posts.create_post(m,c,db_query," ".join(a))
-            else:
-                vip_features.set_state(c,"post")
-                await m.reply_text("🎬 Send the movie or series title (optionally year). Example: Example Film (2026). Use /start to cancel.")
             return
         if cmd=="/dashboard":
             if m.chat.type=="private": await vip_features.admin_dashboard(m,db_query)
@@ -3697,6 +3736,7 @@ def run_bot():
     app.add_handler(CommandHandler("paysupport",paysupport),group=-2)
     app.add_handler(MessageHandler(filters.ChatType.PRIVATE | filters.ChatType.GROUPS,access_guard),group=-1)
     app.add_handler(CallbackQueryHandler(access_guard),group=-1)
+    app.add_handler(CommandHandler("post",post_command))
     app.add_handler(CommandHandler("request",request_movie))
     app.add_handler(CommandHandler(["myrequests","episodes","favourite","myreports","filereports","requestdone","setcast"],member_plus_command))
     app.add_handler(CommandHandler("support",support_begin))
@@ -3724,7 +3764,7 @@ def run_bot():
     app.add_handler(CommandHandler("voicecancel",voice_cancel))
     app.add_handler(CommandHandler("search",search))
     app.add_handler(CommandHandler("movies",search))
-    app.add_handler(CommandHandler(["ban","unban","maintenanceon","maintenanceoff","setwelcome","requests","admin","addmovie","deletemovie","addvip","removevip","setprice","setplans","setstars","members","users","broadcast","verifyon","verifyoff","setverify","indexstatus","logtest","index","indexstop","indexpause","indexresume","indexcancel","channel","setskip","fsubadd","fsubremove","fsubon","fsuboff","fsublist","deleteon","deleteoff","setdelete","verifystages","verifystatus","verifyresetme","pmsearchon","pmsearchoff","protecton","protectoff","streamon","streamoff","streamstatus","dashboard","post"],admin))
+    app.add_handler(CommandHandler(["ban","unban","maintenanceon","maintenanceoff","setwelcome","requests","admin","addmovie","deletemovie","addvip","removevip","setprice","setplans","setstars","members","users","broadcast","verifyon","verifyoff","setverify","indexstatus","logtest","index","indexstop","indexpause","indexresume","indexcancel","channel","setskip","fsubadd","fsubremove","fsubon","fsuboff","fsublist","deleteon","deleteoff","setdelete","verifystages","verifystatus","verifyresetme","pmsearchon","pmsearchoff","protecton","protectoff","streamon","streamoff","streamstatus","dashboard"],admin))
     app.add_handler(MessageHandler(filters.ChatType.GROUPS & filters.StatusUpdate.NEW_CHAT_MEMBERS,group_join_message))
     app.add_handler(ChatJoinRequestHandler(join_request))
     app.add_handler(ChatMemberHandler(membership_changed,ChatMemberHandler.CHAT_MEMBER))

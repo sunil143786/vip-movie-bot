@@ -18,6 +18,7 @@ MEMBER_SECTIONS = (
         ("movies", "[TITLE]", "Browse or search catalogue files"),
         ("smartsearch", "", "Smart search and spelling suggestions"),
         ("details", "[TITLE]", "Catalogue title, file details and trailer search"),
+        ("post", "[TITLE]", "Create a poster and manually publish to your authorized channel"),
         ("request", "TITLE", "Request a title and get a matching-file alert"),
         ("myid", "", "Show your Telegram user ID"),
     )),
@@ -101,7 +102,6 @@ ADMIN_SECTIONS = (
         ("indexcancel", "", "Cancel an index request or job"),
         ("channel", "", "List indexing channels"),
         ("setskip", "", "Show the index wizard skip instructions"),
-        ("post", "[TITLE]", "Create a manual poster draft"),
         ("comingadd", "YYYY-MM-DD TITLE", "Announce an upcoming title (IST date)"),
         ("comingremove", "ID", "Remove an upcoming title"),
     )),
@@ -268,6 +268,8 @@ def features_text():
         "✅ Favourite Actors\n"
         "✅ Report File (quality, audio, wrong file, playback)\n"
         "✅ Live Bot Status\n"
+        "✅ Manual poster • title, year, details & Get File (all members)\n"
+        "✅ Post to Channel (authorized channel admin; Get File button retained)\n"
         "✅ Private Support\n\n"
         "🛡️ ADMIN & BOT MANAGEMENT\n"
         "✅ Anti-spam cooldown\n"
@@ -276,7 +278,6 @@ def features_text():
         "✅ Users & file statistics\n"
         "✅ Channel indexing (pause, resume, cancel)\n"
         "✅ Duplicate File Manager (report only)\n"
-        "✅ Manual poster post • title, year, catalogue details & Get File\n"
         "✅ Private database backup\n"
         "✅ Error logs & speed check\n"
         "✅ Custom Welcome message\n"
