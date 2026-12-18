@@ -1,12 +1,9 @@
 """Member-created, shareable catalogue posts; no external movie downloads."""
-import asyncio
-import io
 import re
 import secrets
 import time
 from html import escape
 
-from PIL import Image, ImageDraw, ImageFont
 from telegram import InlineKeyboardButton as B, InlineKeyboardMarkup as M
 from catalogue_details import fields, matching_names, year_tags, SAMPLE_LIMIT
 
@@ -47,55 +44,6 @@ def caption(title,year,names,matches):
     return lines[0]+"\n\n"+"\n".join(lines[1:])
 
 
-def font(size,bold=True):
-    for name in (("DejaVuSans-Bold.ttf","/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf") if bold else ("DejaVuSans.ttf","/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf")):
-        try:return ImageFont.truetype(name,size)
-        except OSError:pass
-    return ImageFont.load_default(size=size)
-
-
-def wrap_lines(draw,text,f,max_width):
-    lines=[];line=""
-    for word in text.split():
-        trial=(line+" "+word).strip()
-        if draw.textlength(trial,font=f)<=max_width:line=trial;continue
-        if line:lines.append(line);line=""
-        # Split a long unspaced title without overflowing the image.
-        for ch in word:
-            if line and draw.textlength(line+ch,font=f)>max_width:lines.append(line);line=""
-            line+=ch
-    if line:lines.append(line)
-    return lines
-
-
-def title_card(title,year):
-    """Original graphic fallback (never passes off synthetic art as a real poster)."""
-    w,h=900,1200
-    image=Image.new("RGB",(w,h));d=ImageDraw.Draw(image)
-    for y in range(h):
-        ratio=y/h
-        d.line((0,y,w,y),fill=(int(14+17*ratio),int(22+4*ratio),int(42-20*ratio)))
-    gold=(226,184,102);cream=(246,244,236)
-    d.rounded_rectangle((34,34,w-34,h-34),radius=32,outline=gold,width=3)
-    d.line((90,210,w-90,210),fill=gold,width=2)
-    d.text((w/2,130),"VIP CINEMA COLLECTION",font=font(40),fill=gold,anchor="mm")
-    d.text((w/2,250),"ORIGINAL TITLE CARD",font=font(24,False),fill=(183,188,200),anchor="mm")
-    display=title.upper()[:150]
-    for size in range(100,29,-5):
-        f=font(size);lines=wrap_lines(d,display,f,w-170)
-        if len(lines)<=6 and len(lines)*(size+15)<640:break
-    lines=lines[:6]
-    if len(lines)==6 and " ".join(lines)!=display:lines[-1]=lines[-1][:22]+"…"
-    line_h=size+18;y=600-(len(lines)-1)*line_h/2
-    for line in lines:
-        d.text((w/2,y),line,font=f,fill=cream,anchor="mm");y+=line_h
-    if year:d.text((w/2,min(975,y+24)),str(year),font=font(50,False),fill=gold,anchor="mm")
-    d.line((90,1050,w-90,1050),fill=gold,width=2)
-    d.text((w/2,1100),"MOVIE & SERIES CATALOGUE",font=font(30),fill=cream,anchor="mm")
-    buffer=io.BytesIO();image.save(buffer,"JPEG",quality=90,optimize=True);buffer.seek(0);buffer.name="vip-title-card.jpg"
-    return buffer
-
-
 def post_url(username,token):
     return f"https://t.me/{username}?start=post_{token}"
 
@@ -112,18 +60,15 @@ async def create_post(m,c,db,value):
     matches,names=await matching_names(db,query)
     text=caption(title,year,names,matches)
     token=secrets.token_hex(12)
-    # A caption link survives sharing even if the client drops the inline keyboard.
+    # A text link survives sharing even if the client drops the inline keyboard.
     text+=f'\n\n<a href="{escape(post_url(c.bot.username,token),quote=True)}">📥 Get File</a>'
     await db("INSERT INTO movie_posts(token,query,created) VALUES (%s,%s,%s)",(token,query,int(time.time())))
     keys=buttons(c.bot.username,token,draft=True)
     try:
-        years=year_tags(names)
-        card_year=year or (years[0] if len(years)==1 else None)
-        card=await asyncio.to_thread(title_card,title,card_year)
-        await m.reply_photo(card,caption=text,parse_mode="HTML",reply_markup=keys)
+        await m.reply_text(text,parse_mode="HTML",reply_markup=keys,disable_web_page_preview=True)
     except Exception:
         await db("DELETE FROM movie_posts WHERE token=%s",(token,))
-        await m.reply_text("Could not make the post image. Please retry.")
+        await m.reply_text("Could not create the post. Please retry.")
 
 
 async def lookup(db,token):
@@ -165,20 +110,23 @@ async def checked_channel(bot,target,uid):
 async def begin_publish(m,c,db,uid,token):
     if not TOKEN_RE.fullmatch(token or "") or not await lookup(db,token):
         await m.reply_text("This draft is not available. Create a new /post.");return
-    # A draft can only be copied from its creator’s own private bot chat.
+    # A draft can only be published from its creator’s own private bot chat.
     source=getattr(m,"message_id",None)
     if getattr(m.chat,"type",None)!="private" or getattr(m.chat,"id",None)!=uid or not isinstance(source,int) or source<=0:
         return
     rows=getattr(getattr(m,"reply_markup",None),"inline_keyboard",())
-    if (getattr(getattr(m,"from_user",None),"id",None)!=c.bot.id or not getattr(m,"photo",None)
+    original_text=getattr(m,"text",None)
+    if (getattr(getattr(m,"from_user",None),"id",None)!=c.bot.id
+          or not isinstance(original_text,str) or not original_text.startswith("💎 VIP CINEMA COLLECTION")
           or not any(getattr(b,"callback_data",None)==f"postpub:{token}" for row in rows for b in row)
           or not any(getattr(b,"url",None)==post_url(c.bot.username,token) for row in rows for b in row)):
-        await m.reply_text("Tap POST TO CHANNEL on your own original /post draft.");return
+        await m.reply_text("Tap POST TO CHANNEL on your own original /post draft. For an old photo draft, create a new text post.");return
     c.user_data["vip_input"]={"kind":"post_publish","until":time.time()+PUBLISH_TTL,
-        "uid":uid,"source":source,"token":token,"nonce":secrets.token_hex(8)}
+        "uid":uid,"text":original_text,"entities":tuple(getattr(m,"entities",()) or ()),
+        "token":token,"nonce":secrets.token_hex(8)}
     await m.reply_text("📢 POST TO CHANNEL\n\nSend the channel ID or public username.\n"
         "Example: -1001234567890 or @ExampleChannel\n\n"
-        "Add the bot as an admin with Post Messages permission. The original draft will be copied with its GET FILE button.",
+        "Add the bot as an admin with Post Messages permission. The original text post will be sent with its GET FILE button.",
         reply_markup=M([[B("Cancel",callback_data="postcancel:"+c.user_data["vip_input"]["nonce"])]]))
 
 
@@ -205,7 +153,7 @@ async def choose_channel(m,c,uid,value):
     except Exception:
         await m.reply_text("Channel unavailable. Check the ID or username and admin permissions, then retry.");return
     state.update(kind="post_publish_confirm",target=chat.id,title=str(chat.title or chat.id)[:160])
-    await m.reply_text(f"📢 Confirm channel post\n\nChannel: {state['title']}\nID: {chat.id}\n\nThe original title card, caption and GET FILE button will be posted. "
+    await m.reply_text(f"📢 Confirm channel post\n\nChannel: {state['title']}\nID: {chat.id}\n\nThe original text, details and GET FILE button will be posted (no photo). "
         "Only confirm if you are authorized to share this post.",
         reply_markup=M([[B("✅ CONFIRM POST",callback_data="postconfirm:"+state["nonce"])],
                         [B("Cancel",callback_data="postcancel:"+state["nonce"])]]))
@@ -228,11 +176,11 @@ async def finish_publish(m,c,uid,action,nonce):
     except Exception:
         await m.reply_text("Channel unavailable. Check permissions and try again.");return
     try:
-        # Telegram copies the same media and original caption; the public
-        # keyboard is explicitly replaced so the admin control stays private.
-        sent=await c.bot.copy_message(chat_id=chat.id,from_chat_id=uid,
-            message_id=state["source"],reply_markup=buttons(c.bot.username,state["token"]))
+        # Preserve original text and formatting, with no photo or link preview.
+        # The public keyboard omits the private publishing control.
+        sent=await c.bot.send_message(chat_id=chat.id,text=state["text"],entities=state["entities"],
+            parse_mode=None,disable_web_page_preview=True,reply_markup=buttons(c.bot.username,state["token"]))
     except Exception:
-        await m.reply_text("Could not confirm publication. Check the channel first. If no post appeared, create a fresh /post and retry before the draft auto-deletes.")
+        await m.reply_text("Could not confirm publication. Check the channel first. If no post appeared, create a fresh /post and retry.")
         return
     await m.reply_text(f"✅ Posted to {state['title']} with the GET FILE button.\nMessage ID: {sent.message_id}")

@@ -239,17 +239,17 @@ The compact /start menu has one **⚡ Advanced Features** button for Smart Searc
   Because Telegram limits its in-app owner command menu to 100, some aliases and less-used
   commands are accessible through /commands rather than the picker.
 
-## Manual movie poster posts (members and admins)
+## Manual movie text posts (members and admins)
 
 - In the private bot chat, use `/post Movie Name` or `/post Movie Name (2026)`.
   `/post` alone or Advanced Features → Create Post prompts for the title. Members
-  can use this when private catalogue search is enabled. The bot creates an original VIP Cinema
-  Collection title card and a clean caption with the title, matching file count,
+  can use this when private catalogue search is enabled. The bot creates a text-only VIP Cinema
+  Collection post with the title, matching file count,
   and available year, season, episode, language, quality and format tags. Tags are
   taken from the latest 200 matching catalogue filenames (when more files exist);
   they are filename labels, not independently verified media attributes.
   The year line is always shown: the admin-supplied year takes priority, otherwise filename year tags are displayed; if none are found, it says Not specified. Other missing tags are omitted. No external metadata lookup or API key is required.
-- A **GET FILE** URL button and a caption link open the same bot using a persistent
+- A **GET FILE** URL button and a text link open the same bot using a persistent
   post key. They show currently matching video/document catalogue entries, not
   a substitute fuzzy title. Existing verification, force-subscribe, ban and premium
   gates still apply to file delivery. If no files are indexed yet, the post says so;
@@ -257,10 +257,10 @@ The compact /start menu has one **⚡ Advanced Features** button for Smart Searc
   narrows the search. After creating the draft, tap **POST TO CHANNEL** in the private bot chat,
   enter the target channel ID (e.g. `-1001234567890`) or public username, and tap
   **CONFIRM POST**. Both the bot and the requesting member need administrator permission to post
-  in that channel. The bot copies the existing draft with its original caption
+  in that channel. The bot sends the original text and formatting without a photo or link preview
   and explicitly attaches the public GET FILE button; the private draft-only publish
-  button is omitted. Complete this within five minutes, before the draft is
-  auto-deleted. No additional environment variables or automatic posting.
+  button is omitted. Complete confirmation within five minutes. An older photo
+  draft needs to be recreated as a text post. No additional environment variables or automatic posting.
   Share only posts and media you are authorized to distribute.
 
 ## Users

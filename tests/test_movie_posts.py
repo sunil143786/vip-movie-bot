@@ -2,7 +2,6 @@ import re
 import unittest
 from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock, patch
-from PIL import Image
 from test_compat import bot
 import movie_posts as posts
 
@@ -51,16 +50,12 @@ class PostTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('Years: <b>2024 • 2026</b>',posts.caption('Example',None,NAMES+['Example.2024.1080p.mkv'],4))
         self.assertIn('Year: <b>2025</b>',posts.caption('Example','2025',NAMES,3))
 
-    async def test_inferred_year_on_title_card(self):
+    async def test_inferred_year_in_text_only_post(self):
         u,c,m=self.context();db=AsyncMock(side_effect=[[(3,)],[(n,) for n in NAMES],[]])
-        with patch.object(posts,'title_card',return_value=object()) as card:
-            await posts.create_post(m,c,db,'Example Film')
-        card.assert_called_once_with('Example Film','2026')
-
-    def test_title_card_is_valid_jpeg(self):
-        img=posts.title_card('Extraordinary Long Example Movie Title', '2026')
-        with Image.open(img) as poster:
-            self.assertEqual(poster.size,(900,1200));self.assertEqual(poster.format,'JPEG')
+        await posts.create_post(m,c,db,'Example Film')
+        self.assertIn('Year: <b>2026</b>',m.reply_text.await_args.args[0])
+        m.reply_photo.assert_not_awaited()
+        self.assertTrue(m.reply_text.await_args.kwargs['disable_web_page_preview'])
 
     async def test_manual_post_available_to_members_and_admins(self):
         for uid,chat,allowed in ((bot.ADMIN,'private',True),(202,'private',True),(bot.ADMIN,'supergroup',False),(202,'supergroup',False)):
@@ -91,11 +86,13 @@ class PostTests(unittest.IsolatedAsyncioTestCase):
     async def test_catalogue_metadata_and_stable_get_file_url(self):
         u,c,m=self.context();db=AsyncMock(side_effect=[[(3,)],[(n,) for n in NAMES],[]])
         await posts.create_post(m,c,db,'Example Film (2026)')
-        kw=m.reply_photo.await_args.kwargs
-        self.assertEqual(m.reply_photo.await_args.args[0].read(2),b'\xff\xd8')
-        self.assertIn('Available files:</b> 3',kw['caption'])
-        self.assertIn('Hindi • English',kw['caption'])
-        self.assertIn('480p • 720p • 1080p',kw['caption'])
+        kw=m.reply_text.await_args.kwargs
+        text=m.reply_text.await_args.args[0]
+        m.reply_photo.assert_not_awaited()
+        self.assertTrue(kw['disable_web_page_preview'])
+        self.assertIn('Available files:</b> 3',text)
+        self.assertIn('Hindi • English',text)
+        self.assertIn('480p • 720p • 1080p',text)
         self.assertIn("kind IN ('video','document')",db.await_args_list[1].args[0])
         self.assertEqual(db.await_args_list[0].args[1],db.await_args_list[1].args[1])
         button=kw['reply_markup'].inline_keyboard[0][0]
@@ -104,21 +101,22 @@ class PostTests(unittest.IsolatedAsyncioTestCase):
         self.assertRegex(button.url,r'\?start=post_[a-f0-9]{24}$')
         token=button.url.split('post_')[-1]
         self.assertEqual(db.await_args.args[1][:2],(token,'Example Film 2026'))
-        self.assertIn(button.url,kw['caption']);c.bot.send_photo.assert_not_awaited()
+        self.assertIn(button.url,text);c.bot.send_photo.assert_not_awaited()
 
     async def test_no_indexed_file(self):
         u,c,m=self.context();db=AsyncMock(side_effect=[[(0,)],[]])
         await posts.create_post(m,c,db,'Unknown Movie')
-        kw=m.reply_photo.await_args.kwargs
-        self.assertIn('No matching files',kw['caption'])
-        self.assertNotIn('details unavailable',kw['caption'])
-        self.assertNotIn('IMDb',kw['caption']);self.assertTrue(m.reply_photo.await_args.args[0].read(2)==b'\xff\xd8')
+        text=m.reply_text.await_args.args[0]
+        self.assertIn('No matching files',text)
+        self.assertNotIn('details unavailable',text)
+        self.assertNotIn('IMDb',text);m.reply_photo.assert_not_awaited()
 
-    async def test_failed_card_removes_post_key(self):
-        u,c,m=self.context();m.reply_photo.side_effect=RuntimeError()
+    async def test_failed_text_post_removes_post_key(self):
+        u,c,m=self.context();m.reply_text.side_effect=[RuntimeError(),None]
         db=AsyncMock(side_effect=[[(1,)],[(NAMES[0],)],[],[]])
         await posts.create_post(m,c,db,'Example Film 2026')
-        self.assertEqual(m.reply_photo.await_count,1)
+        self.assertEqual(m.reply_text.await_count,2)
+        m.reply_photo.assert_not_awaited()
         self.assertIn('DELETE FROM movie_posts',db.await_args.args[0])
         self.assertIn('Please retry',m.reply_text.await_args.args[0])
 
@@ -130,38 +128,42 @@ class PostTests(unittest.IsolatedAsyncioTestCase):
         target=NS(id=-1001234567890,title='Cinema Example',type='channel')
         c.bot.id=123
         m.from_user=NS(id=123,is_bot=True)
-        m.photo=[NS(file_id="example")]
+        m.text="💎 VIP CINEMA COLLECTION\n\n🎬 Title: EXAMPLE FILM\n📥 Get File"
+        m.entities=(NS(type="bold",offset=0,length=22),)
         m.reply_markup=posts.buttons(c.bot.username,TOKEN,draft=True)
         c.bot.get_chat=AsyncMock(return_value=target)
         c.bot.get_chat_member=AsyncMock(return_value=NS(status='administrator',can_post_messages=True))
+        c.bot.send_message=AsyncMock(return_value=NS(message_id=75))
         c.bot.copy_message=AsyncMock(return_value=NS(message_id=75))
         return u,c,m
 
-    async def test_manual_channel_publish_copies_original_with_only_public_button(self):
+    async def test_manual_channel_publish_sends_original_text_with_only_public_button(self):
         u,c,m=self.publish_context(uid=202)
         with patch.object(bot,'db_query',AsyncMock(return_value=[('Example Film',)])):
             await bot.buttons(u,c)
-        c.bot.copy_message.assert_not_awaited()
-        state=c.user_data['vip_input'];nonce=state['nonce']
+        c.bot.send_message.assert_not_awaited()
+        state=c.user_data['vip_input'];nonce=state['nonce'];original=m.text;entities=m.entities
         m.text='@ExampleChannel'
         await bot.text_search(u,c)
-        c.bot.copy_message.assert_not_awaited()
+        c.bot.send_message.assert_not_awaited()
         self.assertIn('Confirm channel post',m.reply_text.await_args.args[0])
         self.assertEqual(c.user_data['vip_input']['kind'],'post_publish_confirm')
         u.callback_query.data='postconfirm:'+nonce
         await bot.buttons(u,c)
-        kw=c.bot.copy_message.await_args.kwargs
+        kw=c.bot.send_message.await_args.kwargs
         self.assertEqual(kw['chat_id'],-1001234567890)
-        self.assertEqual(kw['from_chat_id'],202)
-        self.assertEqual(kw['message_id'],42)
-        self.assertNotIn('caption',kw) # keep original text and caption entities
+        self.assertEqual(kw['text'],original)
+        self.assertEqual(kw['entities'],entities)
+        self.assertTrue(kw['disable_web_page_preview'])
+        self.assertNotIn('photo',kw)
+        c.bot.copy_message.assert_not_awaited()
         keys=kw['reply_markup'].inline_keyboard
         self.assertEqual(len(keys),1)
         self.assertEqual(keys[0][0].text,'📥 GET FILE')
         self.assertTrue(keys[0][0].url.endswith('post_'+TOKEN))
         self.assertEqual(c.bot.get_chat_member.await_count,4)
         await bot.buttons(u,c)
-        c.bot.copy_message.assert_awaited_once()
+        c.bot.send_message.assert_awaited_once()
 
     async def test_publish_requires_private_draft_and_channel_rights(self):
         for uid,chat in ((202,'supergroup'),(bot.ADMIN,'supergroup')):
@@ -169,7 +171,7 @@ class PostTests(unittest.IsolatedAsyncioTestCase):
             with patch.object(bot,'db_query',AsyncMock()) as db:
                 await bot.buttons(u,c)
             db.assert_not_awaited()
-            c.bot.copy_message.assert_not_awaited()
+            c.bot.send_message.assert_not_awaited()
         u,c,m=self.publish_context()
         with patch.object(bot,'db_query',AsyncMock(return_value=[('Example',)])):
             await bot.buttons(u,c)
@@ -178,7 +180,7 @@ class PostTests(unittest.IsolatedAsyncioTestCase):
         await bot.text_search(u,c)
         self.assertIn('Post Messages permission',m.reply_text.await_args.args[0])
         self.assertEqual(c.user_data['vip_input']['kind'],'post_publish')
-        c.bot.copy_message.assert_not_awaited()
+        c.bot.send_message.assert_not_awaited()
 
     async def test_forged_publish_callback_rejected(self):
         u,c,m=self.publish_context(uid=202)
@@ -186,30 +188,43 @@ class PostTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(bot,'db_query',AsyncMock(return_value=[('Example',)])):
             await bot.buttons(u,c)
         self.assertNotIn('vip_input',c.user_data)
-        c.bot.copy_message.assert_not_awaited()
+        c.bot.send_message.assert_not_awaited()
         self.assertIn('original /post draft',m.reply_text.await_args.args[0])
+
+    async def test_old_photo_draft_requires_recreation(self):
+        u,c,m=self.publish_context(uid=202)
+        m.text=None
+        m.photo=[NS(file_id="old-card")]
+        with patch.object(bot,'db_query',AsyncMock(return_value=[('Example',)])):
+            await bot.buttons(u,c)
+        self.assertNotIn('vip_input',c.user_data)
+        self.assertIn('create a new text post',m.reply_text.await_args.args[0])
+        c.bot.send_message.assert_not_awaited()
 
     async def test_cancel_and_recheck_channel_permission_on_confirmation(self):
         u,c,m=self.publish_context()
         with patch.object(bot,'db_query',AsyncMock(return_value=[('Example',)])):
             await bot.buttons(u,c)
         nonce=c.user_data['vip_input']['nonce']
+        original=m.text
         m.text='https://t.me/ExampleChannel'
         await bot.text_search(u,c)
         u.callback_query.data='postcancel:'+nonce
         await bot.buttons(u,c)
         self.assertNotIn('vip_input',c.user_data)
-        c.bot.copy_message.assert_not_awaited()
+        c.bot.send_message.assert_not_awaited()
         u.callback_query.data='postpub:'+TOKEN
+        m.text=original
         with patch.object(bot,'db_query',AsyncMock(return_value=[('Example',)])):
             await bot.buttons(u,c)
         nonce=c.user_data['vip_input']['nonce']
+        m.text='https://t.me/ExampleChannel'
         await bot.text_search(u,c)
         c.bot.get_chat_member.side_effect=[NS(status='administrator',can_post_messages=True),NS(status='member')]
         u.callback_query.data='postconfirm:'+nonce
         await bot.buttons(u,c)
         self.assertIn('You must be allowed',m.reply_text.await_args.args[0])
-        c.bot.copy_message.assert_not_awaited()
+        c.bot.send_message.assert_not_awaited()
 
     async def test_post_deep_link_preserves_private_search_and_strict_matching(self):
         for enabled in (True,False):

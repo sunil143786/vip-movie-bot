@@ -41,7 +41,7 @@ class TestHelpCatalogue(unittest.IsolatedAsyncioTestCase):
         content=m.reply_text.await_args.args[0]
         for term in ("Anti-spam","Custom Caption","Bot Status","Refer & Earn","Free Trial","trailer",
                      "indexing","Streaming","Download","Stars","BharatPe",
-                     "Stylish Fonts","voice generation","Force Subscribe","Manual poster",
+                     "Stylish Fonts","voice generation","Force Subscribe","Manual text post",
                      "Watchlist","History","Alerts","Redeem"):
             self.assertIn(term,content)
         self.assertNotIn("Gift VIP",content)

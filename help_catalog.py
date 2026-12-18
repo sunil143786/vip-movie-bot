@@ -18,7 +18,7 @@ MEMBER_SECTIONS = (
         ("movies", "[TITLE]", "Browse or search catalogue files"),
         ("smartsearch", "", "Smart search and spelling suggestions"),
         ("details", "[TITLE]", "Catalogue title, file details and trailer search"),
-        ("post", "[TITLE]", "Create a poster and manually publish to your authorized channel"),
+        ("post", "[TITLE]", "Create a text post and manually publish to your authorized channel"),
         ("request", "TITLE", "Request a title and get a matching-file alert"),
         ("myid", "", "Show your Telegram user ID"),
     )),
@@ -269,7 +269,7 @@ def features_text():
         "✅ Favourite Actors\n"
         "✅ Report File (quality, audio, wrong file, playback)\n"
         "✅ Live Bot Status\n"
-        "✅ Manual poster • title, year, details & Get File (all members)\n"
+        "✅ Manual text post • title, year, details & Get File (all members)\n"
         "✅ Post to Channel (authorized channel admin; Get File button retained)\n"
         "✅ Private Support\n\n"
         "🛡️ ADMIN & BOT MANAGEMENT\n"
