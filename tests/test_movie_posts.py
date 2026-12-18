@@ -97,7 +97,9 @@ class PostTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(db.await_args_list[0].args[1],db.await_args_list[1].args[1])
         button=kw['reply_markup'].inline_keyboard[0][0]
         self.assertEqual(button.text,'📥 GET FILE')
-        self.assertEqual(kw['reply_markup'].inline_keyboard[1][0].text,'📢 POST TO CHANNEL')
+        self.assertEqual(kw['reply_markup'].inline_keyboard[1][0].text,'💎 GET PREMIUM')
+        self.assertTrue(kw['reply_markup'].inline_keyboard[1][0].url.endswith('?start=premium'))
+        self.assertEqual(kw['reply_markup'].inline_keyboard[2][0].text,'📢 POST TO CHANNEL')
         self.assertRegex(button.url,r'\?start=post_[a-f0-9]{24}$')
         token=button.url.split('post_')[-1]
         self.assertEqual(db.await_args.args[1][:2],(token,'Example Film 2026'))
@@ -137,14 +139,17 @@ class PostTests(unittest.IsolatedAsyncioTestCase):
         c.bot.copy_message=AsyncMock(return_value=NS(message_id=75))
         return u,c,m
 
-    async def test_manual_channel_publish_sends_original_text_with_only_public_button(self):
+    async def test_manual_channel_publish_sends_original_text_with_public_buttons(self):
         u,c,m=self.publish_context(uid=202)
-        with patch.object(bot,'db_query',AsyncMock(return_value=[('Example Film',)])):
+        with patch.object(bot,'db_query',AsyncMock(side_effect=[[('Example Film',)],[]])):
             await bot.buttons(u,c)
         c.bot.send_message.assert_not_awaited()
         state=c.user_data['vip_input'];nonce=state['nonce'];original=m.text;entities=m.entities
         m.text='@ExampleChannel'
-        await bot.text_search(u,c)
+        with patch.object(bot,'db_query',AsyncMock()) as db:
+            await bot.text_search(u,c)
+        self.assertIn('INSERT INTO movie_post_channels',db.await_args.args[0])
+        self.assertEqual(db.await_args.args[1],(202,-1001234567890,'Cinema Example'))
         c.bot.send_message.assert_not_awaited()
         self.assertIn('Confirm channel post',m.reply_text.await_args.args[0])
         self.assertEqual(c.user_data['vip_input']['kind'],'post_publish_confirm')
@@ -158,7 +163,9 @@ class PostTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('photo',kw)
         c.bot.copy_message.assert_not_awaited()
         keys=kw['reply_markup'].inline_keyboard
-        self.assertEqual(len(keys),1)
+        self.assertEqual(len(keys),2)
+        self.assertEqual(keys[1][0].text,'💎 GET PREMIUM')
+        self.assertTrue(keys[1][0].url.endswith('?start=premium'))
         self.assertEqual(keys[0][0].text,'📥 GET FILE')
         self.assertTrue(keys[0][0].url.endswith('post_'+TOKEN))
         self.assertEqual(c.bot.get_chat_member.await_count,4)
@@ -173,7 +180,7 @@ class PostTests(unittest.IsolatedAsyncioTestCase):
             db.assert_not_awaited()
             c.bot.send_message.assert_not_awaited()
         u,c,m=self.publish_context()
-        with patch.object(bot,'db_query',AsyncMock(return_value=[('Example',)])):
+        with patch.object(bot,'db_query',AsyncMock(side_effect=[[('Example',)],[]])):
             await bot.buttons(u,c)
         c.bot.get_chat_member.return_value=NS(status='administrator',can_post_messages=False)
         m.text='-1001234567890'
@@ -185,7 +192,7 @@ class PostTests(unittest.IsolatedAsyncioTestCase):
     async def test_forged_publish_callback_rejected(self):
         u,c,m=self.publish_context(uid=202)
         m.reply_markup=posts.buttons(c.bot.username,TOKEN,draft=False)
-        with patch.object(bot,'db_query',AsyncMock(return_value=[('Example',)])):
+        with patch.object(bot,'db_query',AsyncMock(side_effect=[[('Example',)],[]])):
             await bot.buttons(u,c)
         self.assertNotIn('vip_input',c.user_data)
         c.bot.send_message.assert_not_awaited()
@@ -195,7 +202,7 @@ class PostTests(unittest.IsolatedAsyncioTestCase):
         u,c,m=self.publish_context(uid=202)
         m.text=None
         m.photo=[NS(file_id="old-card")]
-        with patch.object(bot,'db_query',AsyncMock(return_value=[('Example',)])):
+        with patch.object(bot,'db_query',AsyncMock(side_effect=[[('Example',)],[]])):
             await bot.buttons(u,c)
         self.assertNotIn('vip_input',c.user_data)
         self.assertIn('create a new text post',m.reply_text.await_args.args[0])
@@ -203,23 +210,25 @@ class PostTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_cancel_and_recheck_channel_permission_on_confirmation(self):
         u,c,m=self.publish_context()
-        with patch.object(bot,'db_query',AsyncMock(return_value=[('Example',)])):
+        with patch.object(bot,'db_query',AsyncMock(side_effect=[[('Example',)],[]])):
             await bot.buttons(u,c)
         nonce=c.user_data['vip_input']['nonce']
         original=m.text
         m.text='https://t.me/ExampleChannel'
-        await bot.text_search(u,c)
+        with patch.object(bot,'db_query',AsyncMock()):
+            await bot.text_search(u,c)
         u.callback_query.data='postcancel:'+nonce
         await bot.buttons(u,c)
         self.assertNotIn('vip_input',c.user_data)
         c.bot.send_message.assert_not_awaited()
         u.callback_query.data='postpub:'+TOKEN
         m.text=original
-        with patch.object(bot,'db_query',AsyncMock(return_value=[('Example',)])):
+        with patch.object(bot,'db_query',AsyncMock(side_effect=[[('Example',)],[]])):
             await bot.buttons(u,c)
         nonce=c.user_data['vip_input']['nonce']
         m.text='https://t.me/ExampleChannel'
-        await bot.text_search(u,c)
+        with patch.object(bot,'db_query',AsyncMock()):
+            await bot.text_search(u,c)
         c.bot.get_chat_member.side_effect=[NS(status='administrator',can_post_messages=True),NS(status='member')]
         u.callback_query.data='postconfirm:'+nonce
         await bot.buttons(u,c)
@@ -235,6 +244,87 @@ class PostTests(unittest.IsolatedAsyncioTestCase):
             if enabled:listing.assert_awaited_once();self.assertTrue(listing.await_args.kwargs['strict']);self.assertEqual(listing.await_args.kwargs['name'],'Example Film 2026')
             else:listing.assert_not_awaited();self.assertIn('disabled',m.reply_text.await_args.args[0])
             delivery.assert_not_awaited()
+
+    async def test_premium_deep_link_opens_existing_plan_menu(self):
+        u,c,m=self.context(202,args=['premium']);m.text='/start'
+        with patch.object(bot,'db_query',AsyncMock(return_value=[])),patch.object(bot,'plans_command',AsyncMock()) as plans:
+            await bot.start(u,c)
+        plans.assert_awaited_once_with(u,c)
+        m.reply_text.assert_not_awaited()
+
+    async def test_saved_channel_is_per_user_and_reused_in_new_context(self):
+        stored={}
+        async def db(query,args=()):
+            if query.startswith('SELECT query FROM movie_posts'):
+                return [('Example Film',)]
+            if query.startswith('SELECT channel_id,title'):
+                return [stored[args[0]]] if args[0] in stored else []
+            if query.startswith('INSERT INTO movie_post_channels'):
+                stored[args[0]]=args[1:]
+                return []
+            raise AssertionError(query)
+        with patch.object(bot,'db_query',db):
+            u,c,m=self.publish_context(202)
+            await bot.buttons(u,c)
+            self.assertIn('once',m.reply_text.await_args.args[0])
+            m.text='@ExampleChannel'
+            await bot.text_search(u,c)
+            self.assertEqual(stored[202],(-1001234567890,'Cinema Example'))
+            c.bot.send_message.assert_not_awaited()
+            # Fresh context simulates a later draft, even after restart.
+            u,c,m=self.publish_context(202)
+            await bot.buttons(u,c)
+            self.assertIn('Saved channel',m.reply_text.await_args.args[0])
+            self.assertEqual(c.user_data['vip_input']['kind'],'post_publish_confirm')
+            c.bot.get_chat.assert_not_awaited()
+            u.callback_query.data='postconfirm:'+c.user_data['vip_input']['nonce']
+            await bot.buttons(u,c)
+            c.bot.send_message.assert_awaited_once()
+            self.assertEqual(c.bot.get_chat_member.await_count,2)
+            # Another member has no saved channel and cannot use the first member's default.
+            u,c,m=self.publish_context(303)
+            await bot.buttons(u,c)
+            self.assertEqual(c.user_data['vip_input']['kind'],'post_publish')
+            self.assertNotIn(303,stored)
+
+    async def test_change_saved_channel_invalidates_old_confirmation(self):
+        u,c,m=self.publish_context(202)
+        db=AsyncMock(side_effect=[[('Example Film',)],[(-1001234567890,'First Channel')],[]])
+        with patch.object(bot,'db_query',db):
+            await bot.buttons(u,c)
+            old=c.user_data['vip_input']['nonce']
+            u.callback_query.data='postchange:'+old
+            await bot.buttons(u,c)
+            new=c.user_data['vip_input']['nonce']
+            self.assertNotEqual(old,new)
+            self.assertEqual(c.user_data['vip_input']['kind'],'post_publish')
+            c.bot.get_chat.return_value=NS(id=-1009876543210,title='New Channel',type='channel')
+            m.text='@NewChannel'
+            await bot.text_search(u,c)
+            self.assertEqual(db.await_args.args[1],(202,-1009876543210,'New Channel'))
+            u.callback_query.data='postconfirm:'+old
+            await bot.buttons(u,c)
+            c.bot.send_message.assert_not_awaited()
+            u.callback_query.data='postconfirm:'+new
+            await bot.buttons(u,c)
+            self.assertEqual(c.bot.send_message.await_args.kwargs['chat_id'],-1009876543210)
+
+    async def test_revoked_saved_channel_permission_prevents_post(self):
+        u,c,m=self.publish_context(202)
+        with patch.object(bot,'db_query',AsyncMock(side_effect=[[('Example Film',)],[(-1001234567890,'Cinema Example')]])):
+            await bot.buttons(u,c)
+        c.bot.get_chat_member.side_effect=[NS(status='administrator',can_post_messages=True),NS(status='member')]
+        u.callback_query.data='postconfirm:'+c.user_data['vip_input']['nonce']
+        await bot.buttons(u,c)
+        c.bot.send_message.assert_not_awaited()
+        self.assertIn('You must be allowed',m.reply_text.await_args.args[0])
+
+    def test_saved_channel_schema_is_created_and_backed_up(self):
+        from unittest.mock import Mock
+        sql=Mock()
+        posts.setup(sql)
+        self.assertIn('uid BIGINT PRIMARY KEY',sql.call_args.args[0])
+        self.assertIn('movie_post_channels',posts.BACKUP_TABLES)
 
     def test_strict_post_does_not_fuzzy_replace_title(self):
         from unittest.mock import Mock

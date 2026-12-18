@@ -255,10 +255,13 @@ The compact /start menu has one **⚡ Advanced Features** button for Smart Searc
   gates still apply to file delivery. If no files are indexed yet, the post says so;
   the link will check the current catalogue again each time. A year in the command
   narrows the search. After creating the draft, tap **POST TO CHANNEL** in the private bot chat,
-  enter the target channel ID (e.g. `-1001234567890`) or public username, and tap
-  **CONFIRM POST**. Both the bot and the requesting member need administrator permission to post
-  in that channel. The bot sends the original text and formatting without a photo or link preview
-  and explicitly attaches the public GET FILE button; the private draft-only publish
+  enter the target channel ID (e.g. `-1001234567890`) or public username once, and tap
+  **CONFIRM POST**. Each member's verified default channel is saved in the database;
+  later drafts offer confirmation directly, with **CHANGE CHANNEL** to replace it.
+  Both the bot and the requesting member need administrator permission to post
+  in that channel, checked again before every publication. The bot sends the original text
+  and formatting without a photo or link preview and attaches GET FILE and GET PREMIUM.
+  GET PREMIUM opens the bot's existing private VIP plan menu; the private draft-only publish
   button is omitted. Complete confirmation within five minutes. An older photo
   draft needs to be recreated as a text post. No additional environment variables or automatic posting.
   Share only posts and media you are authorized to distribute.

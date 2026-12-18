@@ -8,12 +8,13 @@ from telegram import InlineKeyboardButton as B, InlineKeyboardMarkup as M
 from catalogue_details import fields, matching_names, year_tags, SAMPLE_LIMIT
 
 TOKEN_RE=re.compile(r"[a-f0-9]{24}")
-BACKUP_TABLES=("movie_posts",)
+BACKUP_TABLES=("movie_posts","movie_post_channels")
 PUBLISH_TTL=300
 
 
 def setup(sql):
     sql("CREATE TABLE IF NOT EXISTS movie_posts (token TEXT PRIMARY KEY, query TEXT NOT NULL, created BIGINT NOT NULL)")
+    sql("CREATE TABLE IF NOT EXISTS movie_post_channels (uid BIGINT PRIMARY KEY, channel_id BIGINT NOT NULL, title TEXT NOT NULL)")
 
 
 def normalize_title(value):
@@ -49,7 +50,8 @@ def post_url(username,token):
 
 
 def buttons(username,token,draft=False):
-    rows=[[B("📥 GET FILE",url=post_url(username,token))]]
+    rows=[[B("📥 GET FILE",url=post_url(username,token))],
+          [B("💎 GET PREMIUM",url=f"https://t.me/{username}?start=premium")]]
     if draft:rows.append([B("📢 POST TO CHANNEL",callback_data=f"postpub:{token}")])
     return M(rows)
 
@@ -124,10 +126,30 @@ async def begin_publish(m,c,db,uid,token):
     c.user_data["vip_input"]={"kind":"post_publish","until":time.time()+PUBLISH_TTL,
         "uid":uid,"text":original_text,"entities":tuple(getattr(m,"entities",()) or ()),
         "token":token,"nonce":secrets.token_hex(8)}
-    await m.reply_text("📢 POST TO CHANNEL\n\nSend the channel ID or public username.\n"
+    state=c.user_data["vip_input"]
+    saved=await db("SELECT channel_id,title FROM movie_post_channels WHERE uid=%s",(uid,))
+    if saved:
+        state.update(kind="post_publish_confirm",target=int(saved[0][0]),title=str(saved[0][1])[:160])
+        await confirm_prompt(m,state,saved=True)
+    else:
+        await channel_prompt(m,state)
+
+
+async def channel_prompt(m,state):
+    await m.reply_text("📢 POST TO CHANNEL\n\nSend the channel ID or public username once.\n"
         "Example: -1001234567890 or @ExampleChannel\n\n"
-        "Add the bot as an admin with Post Messages permission. The original text post will be sent with its GET FILE button.",
-        reply_markup=M([[B("Cancel",callback_data="postcancel:"+c.user_data["vip_input"]["nonce"])]]))
+        "Add the bot as an admin with Post Messages permission. Your verified channel will be saved for future posts.",
+        reply_markup=M([[B("Cancel",callback_data="postcancel:"+state["nonce"])]]))
+
+
+async def confirm_prompt(m,state,saved=False):
+    await m.reply_text(f"📢 Confirm channel post\n\nChannel: {state['title']}\nID: {state['target']}\n\n"
+        + ("✅ Saved channel • no need to enter the ID again.\n\n" if saved else "")
+        + "The original text and both GET FILE and GET PREMIUM buttons will be posted (no photo). "
+        "Only confirm if you are authorized to share this post.",
+        reply_markup=M([[B("✅ CONFIRM POST",callback_data="postconfirm:"+state["nonce"])],
+                        [B("✏️ CHANGE CHANNEL",callback_data="postchange:"+state["nonce"])],
+                        [B("Cancel",callback_data="postcancel:"+state["nonce"])]]))
 
 
 def publish_state(c,uid):
@@ -140,23 +162,26 @@ def publish_state(c,uid):
     return state
 
 
-async def choose_channel(m,c,uid,value):
+async def choose_channel(m,c,db,uid,value):
     state=publish_state(c,uid)
     if not state:
         await m.reply_text("Publishing request expired. Tap POST TO CHANNEL again.");return
     if state["kind"]=="post_publish_confirm":
-        await m.reply_text("Tap Confirm Post or Cancel on the channel confirmation.");return
+        await m.reply_text("Tap Confirm Post, Change Channel or Cancel on the channel confirmation.");return
     try:
         chat=await checked_channel(c.bot,channel_reference(value),uid)
     except ValueError as exc:
         await m.reply_text(str(exc));return
     except Exception:
         await m.reply_text("Channel unavailable. Check the ID or username and admin permissions, then retry.");return
-    state.update(kind="post_publish_confirm",target=chat.id,title=str(chat.title or chat.id)[:160])
-    await m.reply_text(f"📢 Confirm channel post\n\nChannel: {state['title']}\nID: {chat.id}\n\nThe original text, details and GET FILE button will be posted (no photo). "
-        "Only confirm if you are authorized to share this post.",
-        reply_markup=M([[B("✅ CONFIRM POST",callback_data="postconfirm:"+state["nonce"])],
-                        [B("Cancel",callback_data="postcancel:"+state["nonce"])]]))
+    title=str(chat.title or chat.id)[:160]
+    try:
+        await db("INSERT INTO movie_post_channels(uid,channel_id,title) VALUES (%s,%s,%s) "
+                 "ON CONFLICT(uid) DO UPDATE SET channel_id=EXCLUDED.channel_id,title=EXCLUDED.title",(uid,chat.id,title))
+    except Exception:
+        await m.reply_text("Could not save your channel. Please send the channel ID again.");return
+    state.update(kind="post_publish_confirm",target=chat.id,title=title)
+    await confirm_prompt(m,state,saved=True)
 
 
 async def finish_publish(m,c,uid,action,nonce):
@@ -166,15 +191,21 @@ async def finish_publish(m,c,uid,action,nonce):
     if action=="postcancel":
         c.user_data.pop("vip_input",None)
         await m.reply_text("Channel posting cancelled.");return
+    if action=="postchange" and state["kind"]=="post_publish_confirm":
+        # Invalidate previous confirmation controls when switching destinations.
+        state.update(kind="post_publish",nonce=secrets.token_hex(8))
+        state.pop("target",None)
+        state.pop("title",None)
+        await channel_prompt(m,state);return
     if action!="postconfirm" or state["kind"]!="post_publish_confirm":return
     # Consume confirmation before making network calls to prevent duplicate sends.
     c.user_data.pop("vip_input",None)
     try:
         chat=await checked_channel(c.bot,state["target"],uid)
     except ValueError as exc:
-        await m.reply_text(str(exc));return
+        await m.reply_text(str(exc)+"\nTap POST TO CHANNEL → CHANGE CHANNEL to choose another channel.");return
     except Exception:
-        await m.reply_text("Channel unavailable. Check permissions and try again.");return
+        await m.reply_text("Channel unavailable. Check permissions or tap POST TO CHANNEL → CHANGE CHANNEL.");return
     try:
         # Preserve original text and formatting, with no photo or link preview.
         # The public keyboard omits the private publishing control.
@@ -183,4 +214,4 @@ async def finish_publish(m,c,uid,action,nonce):
     except Exception:
         await m.reply_text("Could not confirm publication. Check the channel first. If no post appeared, create a fresh /post and retry.")
         return
-    await m.reply_text(f"✅ Posted to {state['title']} with the GET FILE button.\nMessage ID: {sent.message_id}")
+    await m.reply_text(f"✅ Posted to {chat.title or state['title']} with GET FILE and GET PREMIUM buttons.\nMessage ID: {sent.message_id}")

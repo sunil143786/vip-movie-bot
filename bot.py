@@ -616,6 +616,9 @@ async def start(u,c):
     if new:
         await log_member_event(c,u.effective_user,"new",joined_at,referred=ref is not None)
         await operations.notify_registration(c,ADMIN,uid)
+    if u.message and c.args and c.args[0]=="premium":
+        await plans_command(u,c)
+        return
     if u.message and c.args and c.args[0].startswith("post_"):
         query=await movie_posts.lookup(db_query,c.args[0][5:])
         if not query:
@@ -1138,7 +1141,7 @@ async def buttons(u,c):
     await q.answer()
     uid=u.effective_user.id
     d=q.data
-    if d.startswith(("postpub:","postconfirm:","postcancel:")):
+    if d.startswith(("postpub:","postconfirm:","postcancel:","postchange:")):
         if q.message.chat.type!="private" or q.message.chat.id!=uid:
             return
         action,value=d.split(":",1)
@@ -2295,7 +2298,7 @@ async def text_search(u,c):
         return
     if state and state.get("kind") in ("post_publish","post_publish_confirm"):
         if u.effective_chat.type=="private" and u.effective_chat.id==u.effective_user.id:
-            await movie_posts.choose_channel(u.effective_message,c,u.effective_user.id,value)
+            await movie_posts.choose_channel(u.effective_message,c,db_query,u.effective_user.id,value)
         else:
             vip_features.clear_state(c)
         return
