@@ -816,7 +816,7 @@ async def listing(m,c,mode="all",name="",page=0,edit=False,quality="all",languag
     nav=[]
     if page>0:
         nav.append(InlineKeyboardButton("⪻ ʙᴀᴄᴋ",callback_data=f"pg:{key}:{page-1}"))
-    nav.append(InlineKeyboardButton(f"ᴘᴀɢᴇ {page+1}/{pages}",callback_data=f"jump:{key}:0" if pages>1 else "noop"))
+    nav.append(InlineKeyboardButton(f"JUMP PAGE {page+1}/{pages}",callback_data=f"jump:{key}:0" if pages>1 else "noop"))
     if page+1<pages:
         nav.append(InlineKeyboardButton("ɴᴇxᴛ ⪼",callback_data=f"pg:{key}:{page+1}"))
     keys.append(nav)

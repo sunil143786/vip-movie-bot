@@ -43,8 +43,19 @@ class PostTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('Season: <b>4</b>',text)
         self.assertIn('Episode tags: <b>1 • 2</b>',text)
         self.assertIn('Language: <b>Hindi</b>',text)
-        self.assertNotIn('Year',text)
+        self.assertIn('Year: <b>Not specified</b>',text)
         self.assertIn('latest 200 matches',posts.caption('Example',None,NAMES,250))
+
+    def test_year_from_filenames_and_explicit_year_priority(self):
+        self.assertIn('Year: <b>2026</b>',posts.caption('Example Film',None,NAMES,3))
+        self.assertIn('Years: <b>2024 • 2026</b>',posts.caption('Example',None,NAMES+['Example.2024.1080p.mkv'],4))
+        self.assertIn('Year: <b>2025</b>',posts.caption('Example','2025',NAMES,3))
+
+    async def test_inferred_year_on_title_card(self):
+        u,c,m=self.context();db=AsyncMock(side_effect=[[(3,)],[(n,) for n in NAMES],[]])
+        with patch.object(posts,'title_card',return_value=object()) as card:
+            await posts.create_post(m,c,db,'Example Film')
+        card.assert_called_once_with('Example Film','2026')
 
     def test_title_card_is_valid_jpeg(self):
         img=posts.title_card('Extraordinary Long Example Movie Title', '2026')

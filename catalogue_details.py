@@ -28,6 +28,9 @@ def _joined(values, limit=6):
     seq=list(values)
     return " • ".join(str(v) for v in seq[:limit]) + (f" • +{len(seq)-limit} more" if len(seq)>limit else "")
 
+def year_tags(names):
+    return sorted({match.group() for name in names for match in YEAR_RE.finditer(str(name or "")[:1000])})
+
 def fields(title, year, names):
     """Return only labels supported by the requested title or actual filename tags."""
     main, requested_season = display_title(title)
@@ -37,8 +40,8 @@ def fields(title, year, names):
     detail = []
     if year: detail.append(("📅 Year", year))
     else:
-        years=sorted({match.group() for name in values for match in YEAR_RE.finditer(name)})
-        if years: detail.append(("📅 Year tags", _joined(years)))
+        years=year_tags(values)
+        if years: detail.append(("📅 Year" if len(years)==1 else "📅 Years", _joined(years)))
     seasons=sorted({int(match.group(1)) for name in values for match in SEASON_RE.finditer(name)})
     if requested_season: detail.append(("📺 Season", str(int(requested_season))))
     elif seasons: detail.append(("📺 Season tags", _joined(seasons)))

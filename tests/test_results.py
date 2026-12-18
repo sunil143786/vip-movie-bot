@@ -200,7 +200,7 @@ class TestPageJump(unittest.IsolatedAsyncioTestCase):
             key=next(iter(c.user_data["search_pages"]))
             pages=c.user_data["search_pages"][key]["pages"]
             buttons=[b for row in m.reply_text.await_args.kwargs["reply_markup"].inline_keyboard for b in row]
-            self.assertTrue(any(b.callback_data==f"jump:{key}:0" for b in buttons if hasattr(b,"callback_data")))
+            self.assertTrue(any(b.text==f"JUMP PAGE 1/{pages}" and b.callback_data==f"jump:{key}:0" for b in buttons if hasattr(b,"callback_data")))
             u.callback_query=NS(message=m)
             await bot.search_callback(u,c,f"jump:{key}:0")
             grid=m.edit_text.await_args.kwargs["reply_markup"].inline_keyboard

@@ -8,7 +8,7 @@ from html import escape
 
 from PIL import Image, ImageDraw, ImageFont
 from telegram import InlineKeyboardButton as B, InlineKeyboardMarkup as M
-from catalogue_details import fields, matching_names, SAMPLE_LIMIT
+from catalogue_details import fields, matching_names, year_tags, SAMPLE_LIMIT
 
 TOKEN_RE=re.compile(r"[a-f0-9]{24}")
 BACKUP_TABLES=("movie_posts",)
@@ -32,6 +32,8 @@ def normalize_title(value):
 
 def caption(title,year,names,matches):
     main,details=fields(title,year,names)
+    if not year and not year_tags(names):
+        details.insert(0,("📅 Year","Not specified"))
     heading=f"🎬 <b>Title:</b> <b>{escape(main.upper()[:150])}</b>"
     lines=["<b>💎 VIP CINEMA COLLECTION</b>",heading]
     lines.extend(f"{label}: <b>{escape(str(value))}</b>" for label,value in details)
@@ -112,7 +114,9 @@ async def create_post(m,c,db,value):
     await db("INSERT INTO movie_posts(token,query,created) VALUES (%s,%s,%s)",(token,query,int(time.time())))
     keys=buttons(c.bot.username,token)
     try:
-        card=await asyncio.to_thread(title_card,title,year)
+        years=year_tags(names)
+        card_year=year or (years[0] if len(years)==1 else None)
+        card=await asyncio.to_thread(title_card,title,card_year)
         await m.reply_photo(card,caption=text,parse_mode="HTML",reply_markup=keys)
     except Exception:
         await db("DELETE FROM movie_posts WHERE token=%s",(token,))
