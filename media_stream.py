@@ -68,12 +68,6 @@ def configured():
     return not configuration_issue()
 
 
-def sync_secret():
-    """Separate, opt-in credential for trusted membership status readers."""
-    value=os.getenv("VIP_SYNC_SECRET","").strip()
-    return value if re.fullmatch(r"[A-Za-z0-9_-]{32,128}",value) else ""
-
-
 def media_type(name,kind):
     suffix=os.path.splitext((name or "").strip())[1].casefold()
     return VIDEO_TYPES.get(suffix) or ("video/mp4" if kind=="video" else None)
@@ -319,32 +313,6 @@ def create_web_app(ptb,service,secret):
         await ptb.update_queue.put(update)
         return web.Response(text="OK")
 
-    async def membership_status(request):
-        # Read only: never expose credentials, payments, names, or access tokens.
-        key=sync_secret()
-        if not key:
-            raise web.HTTPNotFound()
-        auth=request.headers.get("Authorization","")
-        if not hmac.compare_digest(("Bearer "+key).encode(),auth.encode()):
-            raise web.HTTPForbidden()
-        try:
-            payload=await request.json()
-            uid=payload["uid"]
-            if type(uid) is not int or not 0<uid<2**52:
-                raise ValueError()
-        except Exception:
-            raise web.HTTPBadRequest() from None
-        rows=await service.sql(
-            "SELECT COALESCE((SELECT expiry FROM members WHERE id=%s),0),"
-            "COALESCE((SELECT expiry FROM verified_users WHERE uid=%s),0),"
-            "EXISTS(SELECT 1 FROM banned_users WHERE uid=%s)",(uid,uid,uid))
-        premium,verification,banned=rows[0]
-        now=int(time.time())
-        return web.json_response({"uid":uid,
-            "premium_until":int(premium or 0) if not banned and (premium or 0)>now else 0,
-            "verified_until":int(verification or 0) if not banned and (verification or 0)>now else 0},
-            headers={"Cache-Control":"private, no-store","Referrer-Policy":"no-referrer","X-Robots-Tag":"noindex, nofollow"})
-
     @web.middleware
     async def safe_errors(request,handler):
         try:
@@ -363,7 +331,6 @@ def create_web_app(ptb,service,secret):
     application.router.add_get("/",health)
     application.router.add_get("/healthz",health)
     application.router.add_post("/telegram",telegram_webhook)
-    application.router.add_post("/internal/vip-sync/v1/status",membership_status)
     application.router.add_get("/watch/{token}",service.watch)
     application.router.add_get("/media/{token}",service.transfer)
     application.router.add_get("/download/{token}",service.transfer)
@@ -385,7 +352,7 @@ async def run_webhook_and_media(ptb,sql,admin_id,startup,shutdown):
         await ptb.initialize()
         initialized=True
         ptb.bot_data["media_service"]=service
-        ptb.bot_data["stream_server"]=configured()
+        ptb.bot_data["stream_server"]=True
         await startup(ptb)
         await ptb.start()
         await runner.setup()
