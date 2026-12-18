@@ -1,4 +1,5 @@
 import unittest
+import asyncio
 from pathlib import Path
 from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock, patch
@@ -71,6 +72,46 @@ class TestChatCleanup(unittest.IsolatedAsyncioTestCase):
         await bot.send_invoice(202)
         await bot.send_document(202,"backup",filename="vip-backup-1.json.gz")
         self.assertEqual(db.await_count,3)
+
+    async def test_welcome_text_photo_not_queued_but_other_sends_are(self):
+        db=AsyncMock()
+        bot=cleanup.make_bot("token",db,base_class=FakeBot)
+        with cleanup.keep_welcome():
+            self.assertEqual((await bot.send_message(202,"welcome")).message_id,10)
+            self.assertEqual((await bot.send_photo(202,"welcome photo")).message_id,11)
+            db.assert_not_awaited()
+            await bot.send_message(-1005,"group")
+            db.assert_awaited_once()
+        await bot.send_message(202,"search result")
+        await bot.send_document(202,"file")
+        self.assertEqual(db.await_count,3)
+
+    async def test_welcome_exception_scope_does_not_leak(self):
+        db=AsyncMock()
+        bot=cleanup.make_bot("token",db,base_class=FakeBot)
+        with self.assertRaises(RuntimeError):
+            with cleanup.keep_welcome():
+                raise RuntimeError("send failed")
+        await bot.send_message(202,"normal")
+        db.assert_awaited_once()
+
+    async def test_welcome_scope_isolated_from_concurrent_request(self):
+        db=AsyncMock()
+        bot=cleanup.make_bot("token",db,base_class=FakeBot)
+        ready=asyncio.Event()
+        done=asyncio.Event()
+        async def entry():
+            with cleanup.keep_welcome():
+                ready.set()
+                await done.wait()
+                await bot.send_message(202,"welcome")
+        task=asyncio.create_task(entry())
+        await ready.wait()
+        await bot.send_message(303,"search result")
+        done.set()
+        await task
+        db.assert_awaited_once()
+        self.assertEqual(db.await_args.args[1][0],303)
 
     async def test_failed_schedule_does_not_repeat_or_block_send(self):
         db=AsyncMock(side_effect=RuntimeError("database unavailable"))

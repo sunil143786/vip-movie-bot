@@ -1,6 +1,20 @@
 """Persistent, opt-in group and private-chat message cleanup."""
 import logging
 import time
+from contextlib import contextmanager
+from contextvars import ContextVar
+
+# Scope the exception to the current welcome send, not other requests.
+_KEEP_WELCOME = ContextVar("keep_welcome", default=False)
+
+
+@contextmanager
+def keep_welcome():
+    token = _KEEP_WELCOME.set(True)
+    try:
+        yield
+    finally:
+        _KEEP_WELCOME.reset(token)
 
 QUEUE_SQL = (
     "INSERT INTO pending_deletes(chat,message,due) "
@@ -121,6 +135,9 @@ def make_bot(token, db, excluded=frozenset(), admin_id=None, base_class=None):
                 filename = kwargs.get("filename")
                 if isinstance(filename, str) and filename.startswith("vip-backup-"):
                     return message
+            if (_KEEP_WELCOME.get() and method in ("send_message","send_photo")
+                    and getattr(getattr(message,"chat",None),"type",None)=="private"):
+                return message
             await queue_message(db, message, excluded)
             return message
         return send

@@ -228,6 +228,7 @@ def features_text():
         "📂 FILE DELIVERY\n"
         "✅ Telegram file delivery\n"
         "✅ Auto-delete messages, searches & files\n"
+        "✅ Permanent /start welcome & main menu\n"
         "✅ Group search message + result auto-delete (10 minutes)\n"
         "✅ Browser Streaming (media server setup required)\n"
         "✅ Browser Download (requires unprotected delivery)\n"

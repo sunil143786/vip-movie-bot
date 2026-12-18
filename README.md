@@ -334,7 +334,7 @@ The compact /start menu has one **⚡ Advanced Features** button for Smart Searc
   Only the group's administrators can change its settings with /groupfilteroff or /groupfilteron. OFF persists and cancels queued group cleanup. Database/log/storage and indexed chats are excluded from automatic searches.
   Files are delivered in private chat under existing subscription, verification and Premium checks; Send All is still bound to the original searcher. No extra deployment variable is needed.
 - **Chat auto-delete:** automatically ON for 10 minutes on first deployment of
-  this update. Both ordinary member/admin messages and bot replies/files expire in private chats.
+  this update. Both ordinary member/admin messages and bot replies/files expire in private chats, except the bot’s private `/start` and Home welcome message (with or without a photo), which stays available. Earlier welcome messages already queued by an older version are not retroactively exempted.
   Every new group search result and the human search message are scheduled together for deletion after 10 minutes, including explicit search commands. The group-search policy defaults ON independently of existing private settings. Pagination keeps the original expiry. In newly auto-enabled groups, ordinary unrelated group messages are not deleted. Previously explicitly enabled
   groups preserve their existing cleanup preference. Group-member deletion requires Telegram
   Delete Messages permission. It only applies to new messages; channel posts, database/log/storage

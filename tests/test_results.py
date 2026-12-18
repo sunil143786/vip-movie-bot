@@ -87,7 +87,8 @@ class TestResultMenus(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Jai Shree Krishna",kwargs["caption"])
         self.assertIn("A &amp; B",kwargs["caption"])
         self.assertIn("Welcome custom!",kwargs["caption"])
-        self.assertIn("Chat messages auto-delete after 10 minutes",kwargs["caption"])
+        self.assertIn("Other chat messages auto-delete after 10 minutes",kwargs["caption"])
+        self.assertIn("Welcome menu stays available",kwargs["caption"])
         markup=kwargs["reply_markup"]
         self.assertTrue(markup.inline_keyboard[0][0].url.endswith("?startgroup=start"))
         actions={getattr(b,"callback_data",None) for row in markup.inline_keyboard for b in row}

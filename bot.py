@@ -659,19 +659,23 @@ async def start(u,c):
     )
     cleanup_enabled,cleanup_minutes=(await db_query("SELECT enabled,minutes FROM delete_settings WHERE id=1"))[0]
     if cleanup_enabled:
-        caption+="\n\n"+vip_features.tr(lang,f"🕒 Chat messages auto-delete after {cleanup_minutes} minutes.",f"🕒 चैट संदेश {cleanup_minutes} मिनट बाद हट जाएंगे।")
+        caption+="\n\n"+vip_features.tr(lang,f"🕒 Other chat messages auto-delete after {cleanup_minutes} minutes.",f"🕒 बाकी चैट संदेश {cleanup_minutes} मिनट बाद हट जाएंगे।")
+    caption+="\n"+vip_features.tr(lang,"📌 Welcome menu stays available.","📌 स्वागत मेनू हमेशा उपलब्ध रहेगा।")
     import re
     welcome=re.sub(r"\bVJ\b","JK",welcome,flags=re.IGNORECASE)
     if welcome.strip() and welcome.strip()!="✦ JK • SMART FILTER\n\nSend a movie name to search the catalogue.":
         caption+="\n\n"+escape(welcome[:220])
-    photo=os.getenv("WELCOME_PHOTO_ID","").strip()
-    if photo:
-        try:
-            await u.effective_message.reply_photo(photo,caption=caption,parse_mode="HTML",reply_markup=home(c.bot.username,lang),**media_spoilers.send_kwargs(c,"photo"))
-            return
-        except Exception:
-            logging.warning("Welcome photo unavailable")
-    await u.effective_message.reply_text(caption,parse_mode="HTML",reply_markup=home(c.bot.username,lang))
+    # Only the private /start (and Home) menu is permanent. Deep-link
+    # deliveries, group replies and all other responses retain normal cleanup.
+    with chat_cleanup.keep_welcome():
+        photo=os.getenv("WELCOME_PHOTO_ID","").strip()
+        if photo:
+            try:
+                await u.effective_message.reply_photo(photo,caption=caption,parse_mode="HTML",reply_markup=home(c.bot.username,lang),**media_spoilers.send_kwargs(c,"photo"))
+                return
+            except Exception:
+                logging.warning("Welcome photo unavailable")
+        await u.effective_message.reply_text(caption,parse_mode="HTML",reply_markup=home(c.bot.username,lang))
 
 def size_label(size):
     if size is None:
