@@ -3729,7 +3729,9 @@ def run_bot():
     with connection as db:
         clone_setup.claim_database(db,bot_id,is_clone)
     setup()
-    use_stream=media_stream.configured()
+    # The same HTTPS listener can serve the optional private membership API
+    # even when browser streaming's MTProto credentials are not configured.
+    use_stream=media_stream.configured() or bool(media_stream.sync_secret() and media_stream.browser_base())
     builder=Application.builder().bot(chat_cleanup.make_bot(token,db_query,CLEANUP_EXCLUDED,ADMIN)).concurrent_updates(UserUpdateProcessor()).post_init(startup).post_stop(shutdown_delete)
     app=(builder.updater(None) if use_stream else builder).build()
     app.add_handler(MessageHandler(filters.UpdateType.MESSAGE & (filters.ChatType.PRIVATE | filters.ChatType.GROUPS),chat_cleanup.incoming_handler(db_query,CLEANUP_EXCLUDED)),group=-5)

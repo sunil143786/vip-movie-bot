@@ -80,6 +80,30 @@ or include them in deploy links or screenshots. Use Koyeb secrets/private
 environment settings for credentials. Rotate any tokens or passwords previously
 exposed. Docker installs the required dependencies automatically.
 
+## Optional linked membership (VIP Movie → Movie Provider)
+
+The `2step` branch of `SF-Pay-Bot` can read this bot's current Premium and
+completed verification expiry for the same Telegram numeric user ID.
+The databases, files, payment records, and bot tokens remain separate.
+Only link bots you administer, and only use this feature with authorized content.
+
+1. Generate a fresh random secret (at least 32 URL-safe characters), e.g.
+   `python -c "import secrets; print(secrets.token_urlsafe(32))"`.
+2. Set `VIP_SYNC_SECRET` privately in this bot's Koyeb environment. Redeploy.
+3. In the authorized receiving bot's environment, set the **same**
+   `VIP_SYNC_SECRET` and `VIP_SYNC_URL` to this bot's public HTTPS base domain
+   (e.g. `https://your-vip-service.koyeb.app`). Redeploy its `2step` branch.
+4. A user with a current membership or completed verification can open the
+   receiving bot with the same Telegram account. Expired/reset or banned
+   source status is not granted. The source is read live for requested access;
+   a source outage falls back to the receiving bot's own local access rules.
+
+The optional, secret-protected POST API only returns the two current entitlement
+expiries for one requested user ID. The sync is one-way, does not extend either
+expiry, and does not change independently purchased memberships on the receiving
+bot. Remove the secret to disable the API or rotate it on both services if exposed.
+Never place it in a public repo or deploy URL.
+
 ## Retired features
 
 Gift VIP and Clone Bot are no longer offered in the bot menus or command lists.
