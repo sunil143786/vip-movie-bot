@@ -78,6 +78,27 @@ class TestChatCleanup(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await bot.send_message(202,"reply")).message_id,10)
         db.assert_awaited_once()
 
+    async def test_group_search_pair_is_atomic_fixed_10_minutes(self):
+        db=AsyncMock()
+        query=message(-1005,"supergroup",10,text="Sample Film")
+        result=message(-1005,"supergroup",11)
+        with patch.object(cleanup.time,"time",return_value=1000):
+            await cleanup.queue_group_search(db,query,result)
+        self.assertEqual(db.await_args.args[1],(-1005,1600,[11,10],-1005,-1005))
+        sql=db.await_args.args[0]
+        self.assertIn("group_search_enabled",sql)
+        self.assertIn("ON CONFLICT(chat,message) DO UPDATE",sql)
+        self.assertIn("index_channels",sql)
+
+    async def test_group_search_rejects_other_chat_and_preserves_anonymous_messages(self):
+        db=AsyncMock()
+        query=message(-1005,"supergroup",10,text="Sample",sender_chat=NS())
+        await cleanup.queue_group_search(db,query,message(-1006,"supergroup",11))
+        await cleanup.queue_group_search(db,query,message(-1005,"supergroup",11),{-1005})
+        db.assert_not_awaited()
+        await cleanup.queue_group_search(db,query,message(-1005,"supergroup",11))
+        self.assertEqual(db.await_args.args[1][2],[11])
+
     async def test_worker_groups_and_excludes(self):
         db=AsyncMock(side_effect=[[(1,10,True),(1,11,True),(-1001,12,True),(-1002,13,False)],[]])
         bot=NS(delete_messages=AsyncMock(),delete_message=AsyncMock())

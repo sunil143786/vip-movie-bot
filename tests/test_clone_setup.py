@@ -170,7 +170,7 @@ class TestAssignedClone(unittest.IsolatedAsyncioTestCase):
                 await bot.backup_command(u,c)
                 backup.assert_not_awaited()
             u,c,m=self.update(202,"/admin")
-            with patch.object(bot,"db_query",AsyncMock(return_value=[(0,0,0,0,False,False,True,True,False,True,True,True)])):
+            with patch.object(bot,"db_query",AsyncMock(return_value=[(0,0,0,0,False,False,True,True,True,False,True,True,True)])):
                 await bot.admin(u,c)
             buttons=[getattr(b,"callback_data",None) for row in m.reply_text.await_args.kwargs["reply_markup"].inline_keyboard for b in row]
             self.assertIn("adm:dashboard",buttons)
@@ -194,7 +194,7 @@ class TestAssignedClone(unittest.IsolatedAsyncioTestCase):
 
     async def test_primary_admin_menu_has_no_clone_button(self):
         u,c,m=self.update(bot.ADMIN,"/admin")
-        with patch.object(bot,"db_query",AsyncMock(return_value=[(0,0,0,0,False,False,True,True,False,True,True,True)])):
+        with patch.object(bot,"db_query",AsyncMock(return_value=[(0,0,0,0,False,False,True,True,True,False,True,True,True)])):
             await bot.admin(u,c)
         buttons=[b.callback_data for row in m.reply_text.await_args.kwargs["reply_markup"].inline_keyboard for b in row]
         self.assertIn("adm:dashboard",buttons)

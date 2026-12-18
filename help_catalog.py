@@ -140,7 +140,7 @@ ADMIN_SECTIONS = (
     ("🎬 File settings", (
         ("deleteon", "", "Enable auto-delete of new private and enabled-group messages"),
         ("deleteoff", "", "Disable auto-delete and cancel pending deletions"),
-        ("setdelete", "MINUTES", "Set auto-delete timeout"),
+        ("setdelete", "MINUTES", "Set general auto-delete timeout (group searches stay 10 minutes)"),
         ("protecton", "", "Enable file protection and lock browser access"),
         ("protectoff", "", "Disable bot delivery protection"),
         ("streamon", "", "Enable browser streaming and downloads"),
@@ -228,6 +228,7 @@ def features_text():
         "📂 FILE DELIVERY\n"
         "✅ Telegram file delivery\n"
         "✅ Auto-delete messages, searches & files\n"
+        "✅ Group search message + result auto-delete (10 minutes)\n"
         "✅ Browser Streaming (media server setup required)\n"
         "✅ Browser Download (requires unprotected delivery)\n"
         "✅ Premium Audio Info (actual audio / subtitle tracks)\n"
@@ -280,6 +281,7 @@ def features_text():
         "✅ Error logs & speed check\n"
         "✅ Custom Welcome message\n"
         "✅ Rate-limited new-member admin notification\n"
+        "✅ Private log channel: new members, verified users & Premium activations\n"
         "✅ Advanced Analytics\n"
         "✅ Database Health Monitor\n"
         "✅ Admin ticket inbox, reply & close\n"

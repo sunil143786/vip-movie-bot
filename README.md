@@ -127,6 +127,10 @@ The Features button (also /help or /features) lists each member and admin featur
 
 At startup the bot attempts to publish scope-specific Telegram command menus: basic group commands, full private member commands, and the 100 highest-priority commands in the configured owner's private chat (Telegram's limit). All 119 registered commands remain listed in /commands, including aliases and less-used commands. These menus do not grant privileges; the existing handler authorization checks still apply. If menu registration fails, /commands remains usable and the error is logged. No additional deployment variables are needed.
 
+## Private log channel events
+
+Set the existing `LOG_CHANNEL_ID` to an administrator-only channel and give the bot permission to post. First-time private bot registrations, successfully consumed shortlink verifications, successful Stars payments, approved BharatPe receipts and administrator VIP grants each send a structured event: member name, Telegram username (if set), numeric user ID, bot and event timestamp in IST; verification/Premium expiry and applicable paid amount/plan are included. Replayed registration, verification or payment events do not produce duplicate success logs. Profile lookup on manually approved payments/grants is best-effort; the ID is retained even if details are unavailable. Do not expose this channel publicly. No new secrets or deployment variables needed.
+
 ## VIP Club features
 
 The welcome screen now adds the active VIP badge, Smart Search, Movie Details,
@@ -325,13 +329,12 @@ The compact /start menu has one **⚡ Advanced Features** button for Smart Searc
   Files are delivered in private chat under existing subscription, verification and Premium checks; Send All is still bound to the original searcher. No extra deployment variable is needed.
 - **Chat auto-delete:** automatically ON for 10 minutes on first deployment of
   this update. Both ordinary member/admin messages and bot replies/files expire in private chats.
-  In newly auto-enabled groups, only matched title searches, explicit search commands and bot replies
-  are scheduled; ordinary unrelated group messages are not deleted. Previously explicitly enabled
+  Every new group search result and the human search message are scheduled together for deletion after 10 minutes, including explicit search commands. The group-search policy defaults ON independently of existing private settings. Pagination keeps the original expiry. In newly auto-enabled groups, ordinary unrelated group messages are not deleted. Previously explicitly enabled
   groups preserve their existing cleanup preference. Group-member deletion requires Telegram
   Delete Messages permission. It only applies to new messages; channel posts, database/log/storage
   channels, service/payment messages and private backup files are excluded.
-  /deleteon enables cleanup, /deleteoff disables it and cancels queued deletions,
-  and /setdelete 10 sets the delay for new messages. No extra variable needed.
+  /deleteon enables both cleanup policies, /deleteoff disables both and cancels queued deletions,
+  and /setdelete 10 sets general cleanup delay; group search pairs always use 10 minutes. No extra variable needed.
   Pending deletions survive restarts; deletion may be delayed during downtime or
   Telegram rate limits. Subsequent deployments preserve the configured settings.
 - /pmsearchon and /pmsearchoff — private text search toggle

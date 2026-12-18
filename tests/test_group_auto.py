@@ -56,13 +56,19 @@ class TestAutoGroup(unittest.IsolatedAsyncioTestCase):
                 else:
                     db.assert_not_awaited()
 
-    async def test_matching_group_search_only_schedules_matched_input(self):
+    async def test_matching_group_search_schedules_both_actual_messages(self):
         u,c,m=self.context()
+        m.from_user=u.effective_user
+        result=NS(chat=m.chat,message_id=8)
+        m.reply_text.return_value=result
         for matched in (True,False):
-            with patch.object(bot,"group_filter_enabled",return_value=True),patch.object(bot.extras,"spam_check",return_value=(True,False)),patch.object(bot,"db_query",AsyncMock(return_value=[(False,False)])),patch.object(bot,"listing",AsyncMock(return_value=matched)) as listing,patch.object(chat_cleanup,"queue_message",AsyncMock()) as queue:
+            rows=[(1,"Example Film",123)] if matched else []
+            with patch.object(bot,"group_filter_enabled",return_value=True),patch.object(bot.extras,"spam_check",return_value=(True,False)),patch.object(bot,"db_query",AsyncMock(return_value=[(False,False)])),patch.object(bot,"search_result_data",return_value=(len(rows),1,0,rows,"",[],True)),patch.object(chat_cleanup,"queue_group_search",AsyncMock()) as queue:
                 await bot.group_search(u,c)
-                listing.assert_awaited_once_with(m,c,name="Example Film",quiet=True,requester=(202,"Member"))
-                self.assertEqual(queue.await_count,int(matched))
+                if matched:
+                    queue.assert_awaited_once_with(bot.db_query,m,result,bot.CLEANUP_EXCLUDED)
+                else:
+                    queue.assert_not_awaited()
 
     async def test_quiet_no_match_no_reply_no_state(self):
         u,c,m=self.context()

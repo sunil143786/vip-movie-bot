@@ -93,7 +93,7 @@ class WelcomeTests(unittest.IsolatedAsyncioTestCase):
         m=NS(successful_payment=NS(currency="XTR",invoice_payload="order",telegram_payment_charge_id="charge",total_amount=10),reply_text=AsyncMock())
         u=NS(effective_message=m,effective_user=NS(id=123,first_name="Jaynath"))
         c=NS(bot=NS(send_message=AsyncMock()))
-        with patch.object(bot,"db_query",AsyncMock(return_value=[(123,1797472800)])),patch.object(bot,"send_log",AsyncMock()),patch.object(bot.vip_reactions,"for_update"):
+        with patch.object(bot,"db_query",AsyncMock(return_value=[(123,1797472800,7)])),patch.object(bot,"send_log",AsyncMock()),patch.object(bot.vip_reactions,"for_update"):
             with self.assertRaises(bot.ApplicationHandlerStop):
                 await bot.stars_paid(u,c)
         self.assertIn("Jaynath",m.reply_text.await_args.args[0])

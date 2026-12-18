@@ -118,7 +118,7 @@ class PaymentClubTests(unittest.IsolatedAsyncioTestCase):
             await bot.buttons(u,c)
             sql.assert_not_called()
         u.effective_user.id=bot.ADMIN
-        with patch.object(bot,"LOG_CHANNEL","-100123"),patch.object(bot,"sql",return_value=[(202,1797472800)]) as sql:
+        with patch.object(bot,"LOG_CHANNEL","-100123"),patch.object(bot,"sql",return_value=[(202,1797472800,30,'month',89)]) as sql:
             await bot.buttons(u,c)
         self.assertIn("status='pending'",sql.call_args.args[0])
         self.assertIn("INSERT INTO members",sql.call_args.args[0])

@@ -84,6 +84,56 @@ async def send_log(c, message):
     except Exception:
         logging.warning("Log channel delivery failed")
 
+def member_log_text(user, bot_username, event, now, expiry=None, referred=False, method=None, amount=None, days=None, plan=None):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    def clean(value, default, limit=100):
+        return (" ".join(str(value or "").split())[:limit] or default)
+    def stamp(epoch):
+        return datetime.fromtimestamp(epoch,ZoneInfo("Asia/Kolkata")).strftime("%d-%m-%Y • %I:%M:%S %p IST")
+    name=clean(getattr(user,"full_name",None) or " ".join(filter(None,[getattr(user,"first_name",None),getattr(user,"last_name",None)])),"Member")
+    username=clean(getattr(user,"username",None),"",64)
+    botname=clean(bot_username,"Unknown",64)
+    header={"new":"👤 NEW MEMBER • #NewUser","verify":"✅ SHORTLINK VERIFIED • #Verification","premium":"💎 PREMIUM ACTIVATED • #Premium"}[event]
+    lines=[header,"━━━━━━━━━━━━━━━━",f"👤 Name: {name}",f"🔗 Username: {'@'+username if username else 'Not set'}",f"🆔 User ID: {user.id}",
+           f"🤖 Bot: @{botname}",f"🌐 Language: {clean(getattr(user,'language_code',None),'Not set',20)}"]
+    if event=="new":
+        lines.extend([f"📅 Joined: {stamp(now)}",f"📥 Entry: {'Referral link' if referred else 'Bot start / file link'}"])
+    elif event=="verify":
+        lines.extend([f"🕒 Verified: {stamp(now)}",f"⏳ Valid until: {stamp(expiry)}","🔓 Status: Verification successful"])
+    else:
+        lines.extend([f"💳 Method: {method}",f"📦 Plan: {plan or str(days)+' days'}"+(f" ({days} days)" if plan else ""),f"💰 Amount: {amount}" if amount is not None else "💰 Amount: No payment (admin grant)",f"🕒 Activated: {stamp(now)}",f"⌛ VIP expiry: {stamp(expiry)}","✅ Status: Active"])
+        if method=="Telegram Stars":
+            lines.append("#StarsPayment")
+    return "\n".join(lines)
+
+
+async def log_member_event(c,user,event,now,expiry=None,referred=False):
+    if not LOG_CHANNEL:
+        return
+    try:
+        await send_log(c,member_log_text(user,getattr(c.bot,"username",None),event,now,expiry,referred))
+    except Exception:
+        logging.warning("Member event log unavailable")
+
+
+async def log_premium_event(c,uid,now,expiry,method,amount=None,days=None,plan=None,user=None):
+    """Log only a committed activation; identity lookup is best effort."""
+    if not LOG_CHANNEL:
+        return
+    from types import SimpleNamespace
+    if user is None or getattr(user,"id",None)!=uid:
+        try:
+            user=await asyncio.wait_for(c.bot.get_chat(uid),timeout=5)
+        except Exception:
+            user=SimpleNamespace(id=uid)
+    try:
+        await send_log(c,member_log_text(user,getattr(c.bot,"username",None),"premium",now,expiry=expiry,
+                                       method=method,amount=amount,days=days,plan=plan))
+    except Exception:
+        logging.warning("Premium activation log unavailable")
+
+
 DB_POOL=None
 SEARCH_CACHE=SearchCache()
 
@@ -180,6 +230,8 @@ def setup():
     sql("UPDATE delete_settings SET enabled=TRUE,minutes=10,chat_cleanup_migrated=TRUE WHERE id=1 AND NOT chat_cleanup_migrated")
     sql("CREATE TABLE IF NOT EXISTS pending_deletes (chat BIGINT, message BIGINT, due BIGINT, PRIMARY KEY(chat,message))")
     sql("CREATE INDEX IF NOT EXISTS pending_deletes_due ON pending_deletes(due)")
+    sql("ALTER TABLE delete_settings ADD COLUMN IF NOT EXISTS group_search_enabled BOOLEAN NOT NULL DEFAULT TRUE")
+    sql("ALTER TABLE pending_deletes ADD COLUMN IF NOT EXISTS group_search BOOLEAN NOT NULL DEFAULT FALSE")
     sql("CREATE TABLE IF NOT EXISTS fsub_requests (channel BIGINT, uid BIGINT, PRIMARY KEY(channel,uid))")
     sql("CREATE TABLE IF NOT EXISTS fsub_pending (uid BIGINT PRIMARY KEY, token TEXT NOT NULL, movie_id BIGINT NOT NULL, batch_key TEXT, batch_state JSONB, expires BIGINT NOT NULL, checked BIGINT NOT NULL DEFAULT 0)")
     sql("CREATE INDEX IF NOT EXISTS fsub_pending_checked ON fsub_pending(checked)")
@@ -513,6 +565,7 @@ async def complete_verification(u,c,token):
     if not saved:
         await m.reply_text("Link already used. Open the original file again.",reply_markup=InlineKeyboardMarkup(keys))
         return
+    await log_member_event(c,u.effective_user,"verify",now,expiry=expiry)
     message="✅ Verification successful! "
     message+="Tap Get All Files to continue." if batch_key else "Tap Get File to continue." if movie_id else "Search for your file."
     await m.reply_text(message,reply_markup=InlineKeyboardMarkup(keys))
@@ -554,12 +607,13 @@ async def start(u,c):
         c.user_data.pop("ai_photo",None)
     uid=u.effective_user.id
     ref=extras.referrer_id(c.args[0],uid) if u.message and c.args else None
+    joined_at=int(time.time())
     if ref is not None:
-        new=await extras.register_referral(db_query,uid,ref)
+        new=await extras.register_referral(db_query,uid,ref,now=joined_at)
     else:
-        new=await db_query("INSERT INTO users(id,joined_at) VALUES (%s,%s) ON CONFLICT DO NOTHING RETURNING id",(uid,int(time.time())))
+        new=await db_query("INSERT INTO users(id,joined_at) VALUES (%s,%s) ON CONFLICT DO NOTHING RETURNING id",(uid,joined_at))
     if new:
-        await send_log(c,f"#NewUser\nBot: @{c.bot.username}\nNew registration")
+        await log_member_event(c,u.effective_user,"new",joined_at,referred=ref is not None)
         await operations.notify_registration(c,ADMIN,uid)
     if u.message and c.args and c.args[0].startswith("post_"):
         query=await movie_posts.lookup(db_query,c.args[0][5:])
@@ -781,7 +835,9 @@ async def listing(m,c,mode="all",name="",page=0,edit=False,quality="all",languag
     if edit:
         await m.edit_text(text,parse_mode="HTML",disable_web_page_preview=True,reply_markup=InlineKeyboardMarkup(keys))
     else:
-        await m.reply_text(text,parse_mode="HTML",disable_web_page_preview=True,reply_markup=InlineKeyboardMarkup(keys))
+        sent=await m.reply_text(text,parse_mode="HTML",disable_web_page_preview=True,reply_markup=InlineKeyboardMarkup(keys))
+        if group:
+            await chat_cleanup.queue_group_search(db_query,m,sent,CLEANUP_EXCLUDED)
         user=getattr(m,"from_user",None)
         if user and not getattr(user,"is_bot",False) and not getattr(m,"sender_chat",None):
             event=("found" if rows else "missing") if name else "search"
@@ -1215,7 +1271,7 @@ async def buttons(u,c):
                 await q.message.reply_text("Configure SOFTURL_API first.")
                 return
             if action=="delete":
-                sql("WITH switched AS (UPDATE delete_settings SET enabled=NOT enabled WHERE id=1 RETURNING enabled) DELETE FROM pending_deletes WHERE EXISTS (SELECT 1 FROM switched WHERE NOT enabled)")
+                sql("WITH switched AS (UPDATE delete_settings SET enabled=NOT (enabled OR group_search_enabled),group_search_enabled=NOT (enabled OR group_search_enabled) WHERE id=1 RETURNING enabled) DELETE FROM pending_deletes WHERE EXISTS (SELECT 1 FROM switched WHERE NOT enabled)")
             else:
                 sql("UPDATE "+table+" SET enabled=NOT enabled WHERE id=1")
         await admin_panel(q.message,edit=False)
@@ -1286,12 +1342,15 @@ async def buttons(u,c):
             return
         if action=="yes":
             now=int(time.time())
-            rows=sql("WITH approved AS (UPDATE payment_requests SET status='approved' WHERE id=%s AND status='pending' RETURNING uid,days), grant_vip AS (INSERT INTO members(id,expiry) SELECT uid,%s+days*86400::bigint FROM approved ON CONFLICT(id) DO UPDATE SET expiry=GREATEST(members.expiry,%s)+(EXCLUDED.expiry-%s) RETURNING id,expiry) SELECT id,expiry FROM grant_vip",(int(rid),now,now,now))
+            rows=sql("WITH approved AS (UPDATE payment_requests SET status='approved' WHERE id=%s AND status='pending' RETURNING uid,days,plan,price), grant_vip AS (INSERT INTO members(id,expiry) SELECT uid,%s+days*86400::bigint FROM approved ON CONFLICT(id) DO UPDATE SET expiry=GREATEST(members.expiry,%s)+(EXCLUDED.expiry-%s) RETURNING id,expiry) SELECT g.id,g.expiry,a.days,a.plan,a.price FROM grant_vip g JOIN approved a ON a.uid=g.id",(int(rid),now,now,now))
         else:
             rows=sql("UPDATE payment_requests SET status='rejected' WHERE id=%s AND status='pending' RETURNING uid",(int(rid),))
         if not rows:
             await q.message.reply_text("Already processed.")
             return
+        if action=="yes":
+            target,expiry,days,plan,price=rows[0]
+            await log_premium_event(c,target,now,expiry,"BharatPe (admin approved)",f"₹{price}",days,plan)
         await q.edit_message_reply_markup(reply_markup=None)
         await q.message.reply_text("Payment "+("approved" if action=="yes" else "rejected"))
         try:
@@ -1794,8 +1853,7 @@ async def group_search(u,c):
     if smart and name.casefold() in {"hello","thanks","thank you","good morning","good night","kaise ho","kya hua","good evening"}:
         smart=False
     opts={"smart":True} if smart else {}
-    if await listing(m,c,name=name,quiet=True,requester=result_requester(u.effective_user),**opts):
-        await chat_cleanup.queue_message(db_query,m,CLEANUP_EXCLUDED)
+    await listing(m,c,name=name,quiet=True,requester=result_requester(u.effective_user),**opts)
 
 
 async def plans_command(u,c):
@@ -1974,8 +2032,6 @@ async def search(u,c):
     group=u.effective_chat.type in ("group","supergroup")
     requester=result_requester(u.effective_user) if group and not getattr(u.effective_message,"sender_chat",None) else None
     await listing(u.effective_message,c,name=" ".join(c.args) if c.args else "",requester=requester)
-    if group:
-        await chat_cleanup.queue_message(db_query,u.effective_message,CLEANUP_EXCLUDED)
 
 async def submit_utr(u,c):
     reset_support(c)
@@ -2762,16 +2818,18 @@ async def admin_panel(m,edit=False):
         "(SELECT COUNT(*) FROM members WHERE expiry>%s),(SELECT COUNT(*) FROM catalogue),"
         "(SELECT enabled FROM fsub_settings WHERE id=1),(SELECT enabled FROM verification_settings WHERE id=1),"
         "(SELECT enabled FROM delete_settings WHERE id=1),"
+        "(SELECT group_search_enabled FROM delete_settings WHERE id=1),"
         "(SELECT private_enabled FROM search_preferences WHERE id=1),"
         "(SELECT protect FROM search_preferences WHERE id=1),"
         "(SELECT result_links FROM search_preferences WHERE id=1),"
         "(SELECT enabled FROM stream_settings WHERE id=1),(SELECT share_links FROM stream_settings WHERE id=1) FROM users",
         (now-86400,now)))[0]
     users=stats[:2]
-    members,files,fsub,verify,delete,private_enabled,protect,result_links,stream_enabled,share_links=stats[2:]
+    members,files,fsub,verify,delete,group_delete,private_enabled,protect,result_links,stream_enabled,share_links=stats[2:]
     keys=[]
-    for label,action,enabled in (("Force Subscribe","fsub",fsub),("Verification","verify",verify),("Auto Delete","delete",delete)):
+    for label,action,enabled in (("Force Subscribe","fsub",fsub),("Verification","verify",verify)):
         keys.append([InlineKeyboardButton(label+": "+("ON" if enabled else "OFF"),callback_data="adm:"+action)])
+    keys.append([InlineKeyboardButton("Auto Delete: "+("ON" if delete else "OFF")+" | Group Search: "+("10m" if group_delete else "OFF"),callback_data="adm:delete")])
     keys.append([InlineKeyboardButton("Private search: "+("ON" if private_enabled else "OFF"),callback_data="adm:pm"),InlineKeyboardButton("Protect files: "+("ON" if protect else "OFF"),callback_data="adm:protect")])
     keys.append([InlineKeyboardButton("Result mode: "+("LINKS" if result_links else "BUTTONS"),callback_data="adm:resultmode")])
     keys.append([InlineKeyboardButton("Verification details",callback_data="adm:verifystatus"),InlineKeyboardButton("Refresh Stats",callback_data="adm:refresh")])
@@ -2962,10 +3020,10 @@ async def admin(u,c):
                 if not 1<=minutes<=1440:
                     raise ValueError()
                 sql("UPDATE delete_settings SET minutes=%s WHERE id=1",(minutes,))
-                await m.reply_text(f"New chat messages and files expire after {minutes} minutes when Auto Delete is ON.")
+                await m.reply_text(f"New private chat messages and other scheduled replies expire after {minutes} minutes when Auto Delete is ON. Group search and result pairs expire after 10 minutes.")
             else:
-                sql("WITH switched AS (UPDATE delete_settings SET enabled=%s WHERE id=1 RETURNING enabled) DELETE FROM pending_deletes WHERE EXISTS (SELECT 1 FROM switched WHERE NOT enabled)",(cmd=="/deleteon",))
-                await m.reply_text("Auto-delete ON for new chat messages and files." if cmd=="/deleteon" else "Auto-delete OFF. Pending chat deletions cancelled.")
+                sql("WITH switched AS (UPDATE delete_settings SET enabled=%s,group_search_enabled=%s WHERE id=1 RETURNING enabled) DELETE FROM pending_deletes WHERE EXISTS (SELECT 1 FROM switched WHERE NOT enabled)",(cmd=="/deleteon",cmd=="/deleteon"))
+                await m.reply_text("Auto-delete ON. Group search and result pairs expire after 10 minutes." if cmd=="/deleteon" else "Auto-delete OFF. Pending chat deletions cancelled.")
             return
         if cmd=="/fsubadd":
             if m.chat.type!="private":
@@ -3116,6 +3174,7 @@ async def admin(u,c):
             rows=sql("INSERT INTO members VALUES (%s,%s) ON CONFLICT(id) DO UPDATE SET expiry=GREATEST(members.expiry,%s)+%s RETURNING expiry",(uid,now+days*86400,now,days*86400))
             await m.reply_text("VIP activated")
             if rows:
+                await log_premium_event(c,uid,now,rows[0][0],"Admin grant",days=days)
                 await vip_welcome.notify(c.bot,uid,rows[0][0],"admin")
         elif cmd=="/removevip":
             sql("DELETE FROM members WHERE id=%s",(int(a[0]),))
@@ -3423,16 +3482,16 @@ async def stars_paid(u,c):
     if p.currency!="XTR":
         return
     now=int(time.time())
-    rows=await db_query("WITH paid AS (UPDATE stars_orders SET charge=%s WHERE payload=%s AND uid=%s AND price=%s AND charge IS NULL RETURNING COALESCE(recipient,uid) AS target,days), grant_vip AS (INSERT INTO members(id,expiry) SELECT target,%s+days*86400::bigint FROM paid ON CONFLICT(id) DO UPDATE SET expiry=GREATEST(members.expiry,%s)+(EXCLUDED.expiry-%s) RETURNING id,expiry) SELECT id,expiry FROM grant_vip",(p.telegram_payment_charge_id,p.invoice_payload,uid,p.total_amount,now,now,now))
+    rows=await db_query("WITH paid AS (UPDATE stars_orders SET charge=%s WHERE payload=%s AND uid=%s AND price=%s AND charge IS NULL RETURNING COALESCE(recipient,uid) AS target,days), grant_vip AS (INSERT INTO members(id,expiry) SELECT target,%s+days*86400::bigint FROM paid ON CONFLICT(id) DO UPDATE SET expiry=GREATEST(members.expiry,%s)+(EXCLUDED.expiry-%s) RETURNING id,expiry) SELECT g.id,g.expiry,p.days FROM grant_vip g JOIN paid p ON p.target=g.id",(p.telegram_payment_charge_id,p.invoice_payload,uid,p.total_amount,now,now,now))
     if rows:
-        target=rows[0][0]
+        target,expiry,days=rows[0]
+        await log_premium_event(c,target,now,expiry,"Telegram Stars",f"{p.total_amount} XTR",days,user=u.effective_user if target==uid else None)
         if target==uid:
             confirmation=await vip_welcome.reply(u.effective_message,uid,rows[0][1],"payment",getattr(u.effective_user,"first_name",None))
         else:
             confirmation=await u.effective_message.reply_text(f"🎁 Gift payment successful! VIP was activated for Telegram ID {target}.")
             await vip_welcome.notify(c.bot,target,rows[0][1],"gift")
         vip_reactions.for_update(u,c,"payment",db_query,True if target==uid else None,confirmation=confirmation)
-        await send_log(c,f"#StarsPayment\\nUser: {uid}\\nStars: {p.total_amount}\\nVIP activated automatically")
     else:
         await u.effective_message.reply_text("Payment already processed or needs review. Use /paysupport if VIP is not active.")
     raise ApplicationHandlerStop

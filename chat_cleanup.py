@@ -9,6 +9,18 @@ QUEUE_SQL = (
     "AND NOT EXISTS (SELECT 1 FROM index_channels WHERE id=%s))) "
     "ON CONFLICT DO NOTHING"
 )
+# Group search cleanup is explicit, fixed at ten minutes and independent
+# of the private/general delay. The pair is saved atomically after a result.
+GROUP_SEARCH_SECONDS = 600
+GROUP_SEARCH_SQL = (
+    "INSERT INTO pending_deletes(chat,message,due,group_search) "
+    "SELECT %s,m.id,%s,TRUE FROM unnest(%s::bigint[]) AS m(id) "
+    "WHERE EXISTS (SELECT 1 FROM delete_settings WHERE id=1 AND group_search_enabled) "
+    "AND COALESCE((SELECT enabled FROM filter_groups WHERE id=%s),TRUE) "
+    "AND NOT EXISTS (SELECT 1 FROM index_channels WHERE id=%s) "
+    "ON CONFLICT(chat,message) DO UPDATE SET due=CASE WHEN pending_deletes.group_search "
+    "THEN LEAST(pending_deletes.due,EXCLUDED.due) ELSE EXCLUDED.due END,group_search=TRUE"
+)
 # Private input and legacy explicitly opted-in groups keep their prior cleanup
 # policy; automatically enabled groups schedule only actual matches and bot replies.
 MEMBER_QUEUE_SQL = QUEUE_SQL.replace(
@@ -47,6 +59,32 @@ async def queue_message(db, message, excluded=frozenset(), member_content=False)
     except Exception:
         # A cleanup database error must never cause a successful send to be retried.
         logging.warning("Chat auto-delete scheduling failed")
+
+
+async def queue_group_search(db, query, result, excluded=frozenset()):
+    """Queue only a sent group result and its actual, human search message."""
+    chat = getattr(query, "chat", None)
+    chat_id = getattr(chat, "id", None)
+    if getattr(chat, "type", None) not in ("group", "supergroup"):
+        return
+    if not isinstance(chat_id, int) or chat_id in excluded:
+        return
+    result_chat = getattr(getattr(result, "chat", None), "id", None)
+    result_id = getattr(result, "message_id", None)
+    if result_chat != chat_id or not isinstance(result_id, int) or result_id <= 0:
+        return
+    ids = [result_id]
+    author = getattr(query, "from_user", None)
+    query_id = getattr(query, "message_id", None)
+    if (author is not None and not getattr(author, "is_bot", False)
+            and not getattr(query, "sender_chat", None)
+            and not getattr(query, "is_automatic_forward", False)
+            and isinstance(query_id, int) and query_id > 0 and query_id != result_id):
+        ids.append(query_id)
+    try:
+        await db(GROUP_SEARCH_SQL, (chat_id, int(time.time()) + GROUP_SEARCH_SECONDS, ids, chat_id, chat_id))
+    except Exception:
+        logging.exception("Group search auto-delete scheduling failed")
 
 
 def incoming_handler(db, excluded=frozenset()):
@@ -97,7 +135,8 @@ def make_bot(token, db, excluded=frozenset(), admin_id=None, base_class=None):
 async def drain_due(db, bot, excluded, permanent_errors):
     """Consume a bounded batch, grouping Telegram deletions by chat."""
     rows = await db(
-        "SELECT p.chat,p.message,EXISTS(SELECT 1 FROM delete_settings WHERE id=1 AND enabled) "
+        "SELECT p.chat,p.message,EXISTS(SELECT 1 FROM delete_settings WHERE id=1 "
+        "AND CASE WHEN p.group_search THEN group_search_enabled ELSE enabled END) "
         "AND (p.chat>0 OR (COALESCE((SELECT enabled FROM filter_groups WHERE id=p.chat),TRUE) "
         "AND NOT EXISTS(SELECT 1 FROM index_channels WHERE id=p.chat))) "
         "FROM pending_deletes p WHERE p.due<=%s ORDER BY p.due LIMIT 100",
@@ -118,8 +157,8 @@ async def drain_due(db, bot, excluded, permanent_errors):
             for msg in ids:
                 try:
                     await bot.delete_message(chat_id=chat, message_id=msg)
-                except permanent_errors:
-                    pass
+                except permanent_errors as exc:
+                    logging.warning("Auto-delete rejected (%s); check Delete Messages permission in group %s", type(exc).__name__, chat)
                 except Exception:
                     continue
                 done.append((chat, msg))

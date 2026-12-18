@@ -66,7 +66,7 @@ class TestVideoButtons(unittest.IsolatedAsyncioTestCase):
 
     async def test_admin_has_both_toggles(self):
         m=NS(reply_text=AsyncMock())
-        with patch.object(bot,"db_query",AsyncMock(return_value=[(15,3,2,100,False,True,True,True,False,True,True,True)])):
+        with patch.object(bot,"db_query",AsyncMock(return_value=[(15,3,2,100,False,True,True,True,True,False,True,True,True)])):
             await bot.admin_panel(m)
         keys=m.reply_text.await_args.kwargs["reply_markup"].inline_keyboard
         labels={getattr(button,"callback_data",None):button.text for row in keys for button in row}

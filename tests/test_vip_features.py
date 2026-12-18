@@ -119,7 +119,7 @@ class VIPTests(unittest.IsolatedAsyncioTestCase):
     async def test_gift_payment_receives_vip_not_payer(self):
         u=self.update();u.effective_message.successful_payment=NS(currency='XTR',invoice_payload='gift-payload',telegram_payment_charge_id='charge-id',total_amount=10)
         c=NS(bot=NS(send_message=AsyncMock()))
-        with patch.object(bot,'db_query',AsyncMock(return_value=[(303,1234)])) as db,patch.object(bot,'send_log',AsyncMock()):
+        with patch.object(bot,'db_query',AsyncMock(return_value=[(303,1234,7)])) as db,patch.object(bot,'send_log',AsyncMock()):
             with self.assertRaises(bot.ApplicationHandlerStop):await bot.stars_paid(u,c)
         self.assertIn('COALESCE(recipient,uid)',db.await_args.args[0]);self.assertEqual(db.await_args.args[1][2],202)
         c.bot.send_message.assert_awaited_once();self.assertEqual(c.bot.send_message.await_args.args[0],303)
