@@ -18,7 +18,8 @@ class PaymentClubTests(unittest.IsolatedAsyncioTestCase):
             await bot.plans_command(u,c)
         keys=[b for r in m.reply_text.await_args.kwargs["reply_markup"].inline_keyboard for b in r]
         self.assertTrue(any(b.callback_data=="payplan:month" and "99" in b.text and b.style=="success" for b in keys))
-        self.assertTrue({"oldpayment","payhelp","vf:vip","vf:gift","vf:coupon","vf:redeem"}.issubset({b.callback_data for b in keys}))
+        self.assertTrue({"oldpayment","payhelp","vf:vip","vf:coupon","vf:redeem"}.issubset({b.callback_data for b in keys}))
+        self.assertNotIn("vf:gift",{b.callback_data for b in keys})
         m.reply_photo.assert_not_awaited()
         self.assertNotIn("example_file_id",m.reply_text.await_args.args[0])
 

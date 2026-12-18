@@ -83,7 +83,7 @@ async def welcome_status(db,uid):
 def menu_labels(lang):
     return [[B(tr(lang,"🔎 Smart Search","🔎 स्मार्ट सर्च"),callback_data="vf:search"),B(tr(lang,"🎬 Movie Details","🎬 फ़िल्म जानकारी"),callback_data="vf:details")],
             [B(tr(lang,"❤️ Favourites / Watchlist","❤️ पसंदीदा"),callback_data="vf:watchlist"),B(tr(lang,"📜 History","📜 हिस्ट्री"),callback_data="vf:history")],
-            [B(tr(lang,"🎟️ Redeem Code","🎟️ कूपन"),callback_data="vf:redeem"),B(tr(lang,"🎁 Gift VIP","🎁 VIP गिफ्ट"),callback_data="vf:gift")],
+            [B(tr(lang,"🎟️ Redeem Code","🎟️ कूपन"),callback_data="vf:redeem")],
             [B(tr(lang,"🔔 New Movie Alerts","🔔 नई फ़िल्म की सूचना"),callback_data="vf:alerts"),B(tr(lang,"🌐 Language","🌐 भाषा"),callback_data="vf:language")],
             [B(tr(lang,"👑 My VIP","👑 मेरा VIP"),callback_data="vf:vip"),B(tr(lang,"🎟️ Discount Coupon","🎟️ डिस्काउंट कूपन"),callback_data="vf:coupon")],
             [B(tr(lang,"📅 Coming Soon","📅 जल्द आ रहा है"),callback_data="vf:coming"),B(tr(lang,"🎲 Surprise Me","🎲 सरप्राइज़"),callback_data="vf:surprise")]]
@@ -188,28 +188,6 @@ async def redeem(m,db,uid,value,lang):
     return True
 
 
-async def gift_recipient(m,db,uid,value,lang,plans):
-    if not valid_id(value.strip()) or int(value)==uid:
-        await m.reply_text(tr(lang,"Enter another member's numeric Telegram ID. Example: 123456789 (replace with their /myid).","दूसरे सदस्य की Telegram ID भेजें। उदाहरण: 123456789 (उनकी /myid वाली असली ID भेजें)।"));return
-    recipient=int(value)
-    rows=await db("SELECT id FROM users WHERE id=%s AND NOT EXISTS(SELECT 1 FROM banned_users WHERE uid=%s)",(recipient,recipient))
-    if not rows:
-        await m.reply_text(tr(lang,"Recipient must start this bot first and be eligible.","सदस्य पहले इस बॉट में /start करे।"));return
-    keys=[[B(f"{days} days • ⭐ {price}",callback_data=f"vf:giftplan:{recipient}:{plan}")] for plan,(price,days) in plans.items()]
-    keys.append([B("Cancel",callback_data="home")])
-    await m.reply_text(tr(lang,f"🎁 Gift VIP to ID {recipient}\nSelect duration; you pay once with Telegram Stars. The other member receives VIP.",f"🎁 ID {recipient} को VIP गिफ्ट\nअवधि चुनें। भुगतान Stars से होगा।"),reply_markup=M(keys))
-
-
-async def gift_invoice(u,c,db,uid,recipient,plan,plans):
-    if recipient==uid or plan not in plans: return
-    if not await db("SELECT id FROM users WHERE id=%s AND NOT EXISTS(SELECT 1 FROM banned_users WHERE uid=%s)",(recipient,recipient)):
-        await u.effective_message.reply_text("Recipient is no longer eligible.");return
-    price,days=plans[plan]
-    payload=secrets.token_urlsafe(24)
-    await db("INSERT INTO stars_orders(payload,uid,price,days,recipient) VALUES (%s,%s,%s,%s,%s)",(payload,uid,price,days,recipient))
-    await c.bot.send_invoice(chat_id=uid,title=f"Gift VIP • {days} days",description=f"One-time gift for Telegram user ID {recipient}. No automatic renewal.",payload=payload,provider_token="",currency="XTR",prices=[LabeledPrice("Gift VIP",amount=price)])
-
-
 def clean_title(value):
     # Remove common release filename separators and technical suffixes, not title words.
     v=re.sub(r"\.(mkv|mp4|avi|webm|mov)$","",value.strip(),flags=re.I)
@@ -287,7 +265,7 @@ async def vip_card(m,db,uid,lang,now=None):
         text=f"👑 VIP MEMBER CARD\n\n💎 Status: ACTIVE\nValid until: {date}\nTime left: {days}d {hours}h {mins}m\n\nVerification-free access • Premium tools"
     else:
         text="🎫 MEMBER CARD\n\nStatus: "+("VIP expired" if expiry else "Free member")+"\nChoose a plan, use a coupon or claim an eligible free trial."
-    await m.reply_text(text,reply_markup=M([[B("💎 VIP Plans",callback_data="plans"),B("🎟️ Coupon",callback_data="vf:coupon")],[B("🎁 Gift VIP",callback_data="vf:gift"),B("🔄 Refresh",callback_data="vf:vip")]]))
+    await m.reply_text(text,reply_markup=M([[B("💎 VIP Plans",callback_data="plans"),B("🎟️ Coupon",callback_data="vf:coupon")],[B("🔄 Refresh",callback_data="vf:vip")]]))
 
 
 async def coming_page(m,db,owner=False,now=None):
@@ -389,13 +367,15 @@ async def input_text(u,c,db,value,plans):
     if not state: return False
     clear_state(c)
     if state.get("until",0)<time.time() or not private(u): return False
+    if state.get("kind")=="gift":
+        await u.effective_message.reply_text("Gift VIP is no longer available.")
+        return True
     uid=u.effective_user.id;m=u.effective_message;lang=await lang_for(db,uid)
     if state["kind"]=="redeem":
         import vip_reactions
         success=await redeem(m,db,uid,value,lang)
         vip_reactions.for_update(u,c,"premium" if success else "invalid",db,True if success else None)
     elif state["kind"]=="coupon":await apply_coupon(u,c,db,value)
-    elif state["kind"]=="gift":await gift_recipient(m,db,uid,value,lang,plans)
     elif state["kind"]=="details":await movie_details(m,value[:150],lang)
     else:return False
     return True
@@ -403,14 +383,19 @@ async def input_text(u,c,db,value,plans):
 
 async def route(u,c,db,data,plans,owner=False):
     if not private(u):return
-    uid=u.effective_user.id;m=u.effective_message;parts=data.split(":");action=parts[1];lang=await lang_for(db,uid)
+    uid=u.effective_user.id;m=u.effective_message;parts=data.split(":");action=parts[1]
+    if action in ("gift","giftplan"):
+        clear_state(c)
+        await m.reply_text("Gift VIP is no longer available. Open /plans for current options.")
+        return
+    lang=await lang_for(db,uid)
     if action=="vip":await vip_card(m,db,uid,lang)
     elif action=="coming":await coming_page(m,db,owner)
     elif action=="surprise":await surprise(m,db,uid,owner)
     elif action in ("watchlist","history"):await show_list(m,db,uid,action,lang)
-    elif action in ("redeem","gift","details","coupon"):
+    elif action in ("redeem","details","coupon"):
         set_state(c,action)
-        prompts={"coupon":("🎟️ Send a discount coupon (VC-…). Example: VC-0123456789ABCDEF (sample only). One use is reserved when an invoice is created; pay with Stars only if you want VIP.","🎟️ डिस्काउंट कूपन भेजें (VC-…). उदाहरण: VC-0123456789ABCDEF (सिर्फ उदाहरण)। भुगतान Stars से होगा।"),"redeem":("🎟️ Send your redeem code here or directly in the private bot chat. Example: JK-0123456789ABCDEF (sample only). Send your actual issued code; no command needed.","🎟️ अपना रिडीम कोड सीधे निजी चैट में भेजें। उदाहरण: JK-0123456789ABCDEF (सिर्फ उदाहरण)। कोई कमांड ज़रूरी नहीं है।"),"gift":("🎁 Send the recipient's Telegram numeric ID (they must have started the bot). Example: 123456789 (replace with their /myid).","🎁 दूसरे सदस्य की Telegram ID भेजें। उदाहरण: 123456789 (उनकी /myid वाली असली ID भेजें)।"),"details":("🎬 Send a movie or series title (optionally include year). Example: Example Film 2026.","🎬 फ़िल्म या सीरीज़ का नाम भेजें। उदाहरण: Example Film 2026.")}
+        prompts={"coupon":("🎟️ Send a discount coupon (VC-…). Example: VC-0123456789ABCDEF (sample only). One use is reserved when an invoice is created; pay with Stars only if you want VIP.","🎟️ डिस्काउंट कूपन भेजें (VC-…). उदाहरण: VC-0123456789ABCDEF (सिर्फ उदाहरण)। भुगतान Stars से होगा।"),"redeem":("🎟️ Send your redeem code here or directly in the private bot chat. Example: JK-0123456789ABCDEF (sample only). Send your actual issued code; no command needed.","🎟️ अपना रिडीम कोड सीधे निजी चैट में भेजें। उदाहरण: JK-0123456789ABCDEF (सिर्फ उदाहरण)। कोई कमांड ज़रूरी नहीं है।"),"details":("🎬 Send a movie or series title (optionally include year). Example: Example Film 2026.","🎬 फ़िल्म या सीरीज़ का नाम भेजें। उदाहरण: Example Film 2026.")}
         await m.reply_text(tr(lang,*prompts[action]),reply_markup=M([[B("Cancel",callback_data="vf:cancel")]]))
     elif action=="cancel":clear_state(c);await m.reply_text(tr(lang,"Cancelled.","रद्द किया गया।"))
     elif action=="search":clear_state(c);await m.reply_text(tr(lang,"🔎 Send a title, e.g. Example Film 2026. Smart Search automatically corrects likely spelling errors and suggests close matches.","🔎 नाम भेजें, उदाहरण: Example Film 2026। स्मार्ट सर्च वर्तनी सुधार और सुझाव देता है।"))
@@ -430,4 +415,3 @@ async def route(u,c,db,data,plans,owner=False):
             await db("INSERT INTO vip_watchlist(uid,movie_id,saved_at) SELECT %s,%s,%s WHERE (SELECT count(*) FROM vip_watchlist WHERE uid=%s)<100 ON CONFLICT DO NOTHING",(uid,mid,int(time.time()),uid));await m.reply_text(tr(lang,"Watchlist updated (maximum 100 items).","पसंदीदा सूची अपडेट हुई।"),reply_markup=M([[B("❤️ Watchlist",callback_data="vf:watchlist")]]))
         elif action=="remove":await db("DELETE FROM vip_watchlist WHERE uid=%s AND movie_id=%s",(uid,mid));await show_list(m,db,uid,"watchlist",lang)
         else:await movie_details(m,rows[0][0] or "Video",lang,mid)
-    elif action=="giftplan" and len(parts)==4 and valid_id(parts[2]):await gift_invoice(u,c,db,uid,int(parts[2]),parts[3],plans)

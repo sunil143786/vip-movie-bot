@@ -9,7 +9,7 @@ def actions(markup):
     return [getattr(b,"callback_data",None) for row in markup.inline_keyboard for b in row]
 
 
-MOVED = {"vf:search","vf:details","vf:watchlist","vf:history","vf:redeem","vf:gift",
+MOVED = {"vf:search","vf:details","vf:watchlist","vf:history","vf:redeem",
          "vf:alerts","vf:language","vf:vip","vf:coupon","vf:coming","vf:surprise",
          "extra:trial","extra:refer","extra:status","ops:last","ops:recommend",
          "ops:leaderboard","ops:feedback","ops:tickets","ops:announcements","support",

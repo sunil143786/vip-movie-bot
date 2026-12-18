@@ -84,29 +84,32 @@ class TestCloneSetup(unittest.IsolatedAsyncioTestCase):
             await clone.check_webhook(api,expected)
         api.set_webhook.assert_not_awaited()
 
-    async def test_clone_admin_menu_only(self):
+    async def test_retired_clone_callbacks_never_create_assignments(self):
         for uid,chat_type,allowed in ((bot.ADMIN,"private",True),(202,"private",False),(bot.ADMIN,"group",False)):
-            m=NS(chat=NS(type=chat_type),reply_text=AsyncMock())
-            q=NS(data="adm:clone",message=m,answer=AsyncMock())
-            u=NS(callback_query=q,effective_user=NS(id=uid))
-            await bot.buttons(u,NS(user_data={},bot_data={}))
-            if allowed:
-                self.assertIn("Do not send its token here",m.reply_text.await_args.args[0])
-                self.assertEqual(m.reply_text.await_args.kwargs["parse_mode"],"HTML")
-                markup=m.reply_text.await_args.kwargs["reply_markup"].inline_keyboard
-                self.assertEqual(markup[1][0].url,clone.deploy_url())
-                self.assertEqual(markup[2][0].callback_data,"adm:cloneopts")
-            else:
-                m.reply_text.assert_not_awaited()
+            for action in ("adm:clone","adm:cloneopts","adm:cloneassign","adm:give:44:examplebot"):
+                m=NS(chat=NS(type=chat_type),reply_text=AsyncMock())
+                q=NS(data=action,message=m,answer=AsyncMock())
+                u=NS(callback_query=q,effective_user=NS(id=uid))
+                api=NS(send_message=AsyncMock())
+                with patch.object(bot,"db_query",AsyncMock()) as db:
+                    await bot.buttons(u,NS(user_data={},bot_data={},bot=api))
+                db.assert_not_awaited()
+                api.send_message.assert_not_awaited()
+                if allowed:
+                    self.assertIn("no longer available",m.reply_text.await_args.args[0])
+                else:
+                    m.reply_text.assert_not_awaited()
 
-    async def test_admin_clone_command_private(self):
-        for uid,chat_type,allowed in ((bot.ADMIN,"private",True),(202,"private",False),(bot.ADMIN,"group",False)):
-            m=NS(chat=NS(type=chat_type),reply_text=AsyncMock(),text="/clone")
-            u=NS(effective_user=NS(id=uid),effective_message=m)
-            await bot.admin(u,NS(args=[]))
-            if allowed: m.reply_text.assert_awaited_once()
-            else: m.reply_text.assert_not_awaited()
-
+    async def test_admin_removed_clone_command_private(self):
+        for command in ("/clone","/giveclone"):
+            for uid,chat_type,allowed in ((bot.ADMIN,"private",True),(202,"private",False),(bot.ADMIN,"group",False)):
+                m=NS(chat=NS(type=chat_type),reply_text=AsyncMock(),text=command)
+                u=NS(effective_user=NS(id=uid),effective_message=m)
+                with patch.object(bot,"db_query",AsyncMock()) as db:
+                    await bot.admin(u,NS(args=[]))
+                db.assert_not_awaited()
+                if allowed: self.assertIn("no longer available",m.reply_text.await_args.args[0])
+                else: m.reply_text.assert_not_awaited()
 
     def test_guide_is_readable_static_html_with_safe_examples(self):
         from html.parser import HTMLParser
@@ -135,20 +138,6 @@ class TestCloneSetup(unittest.IsolatedAsyncioTestCase):
         self.assertIn("YOUR_NEW_BOT_TOKEN",clone.SETUP_TEXT)
         self.assertIn("YOUR_NEW_DATABASE_URL",clone.SETUP_TEXT)
 
-    async def test_optional_examples_private_admin_only(self):
-        for uid,chat_type,allowed in ((bot.ADMIN,"private",True),(202,"private",False),(bot.ADMIN,"group",False)):
-            m=NS(chat=NS(type=chat_type),reply_text=AsyncMock())
-            q=NS(data="adm:cloneopts",message=m,answer=AsyncMock())
-            await bot.buttons(NS(callback_query=q,effective_user=NS(id=uid)),NS(user_data={},bot_data={}))
-            if allowed:
-                m.reply_text.assert_awaited_once()
-                self.assertEqual(m.reply_text.await_args.args[0],clone.OPTIONAL_TEXT)
-                self.assertEqual(m.reply_text.await_args.kwargs["parse_mode"],"HTML")
-                self.assertEqual(m.reply_text.await_args.kwargs["reply_markup"].inline_keyboard[0][0].callback_data,"adm:clone")
-            else:
-                m.reply_text.assert_not_awaited()
-
-
 class TestAssignedClone(unittest.IsolatedAsyncioTestCase):
     def update(self, uid, command, args=(), chat_type="private"):
         m=NS(chat=NS(type=chat_type,id=uid),text=command,reply_text=AsyncMock())
@@ -167,21 +156,6 @@ class TestAssignedClone(unittest.IsolatedAsyncioTestCase):
         with patch.dict(os.environ,{"CLONE_MODE":"1","CLONE_ADMIN_ID":"not-an-id"}):
             with self.assertRaises(clone.CloneConfigError):
                 bot.admin_ids()
-
-    async def test_assignment_link_has_only_public_configuration(self):
-        u,c,m=self.update(bot.ADMIN,"/clone",["202"])
-        with patch.dict(os.environ,{"CLONE_MODE":"0","BOT_TOKEN":"secret_token","DATABASE_URL":"secret_db"}), patch.object(bot,"db_query",AsyncMock(side_effect=[[(1,)],[(44,)]])) as db:
-            await bot.admin(u,c)
-        self.assertEqual(db.await_count,2)
-        markup=m.reply_text.await_args.kwargs["reply_markup"].inline_keyboard
-        url=markup[1][0].url
-        args=parse_qs(urlparse(url).query)
-        self.assertEqual(args["env[ADMIN_ID]"],[str(bot.ADMIN)])
-        self.assertEqual(args["env[CLONE_ADMIN_ID]"],["202"])
-        self.assertRegex(args["name"][0],r"^vip-clone-[0-9a-f]{12}$")
-        self.assertNotIn("secret_token",url)
-        self.assertNotIn("secret_db",url)
-        self.assertIn("/giveclone 202",m.reply_text.await_args.args[0])
 
     async def test_delegate_can_open_admin_panel_not_create_clone_or_backup(self):
         with patch.dict(os.environ,{"CLONE_MODE":"1","CLONE_ADMIN_ID":"202"}):
@@ -209,50 +183,19 @@ class TestAssignedClone(unittest.IsolatedAsyncioTestCase):
                     db.assert_not_awaited()
                     c.bot.send_message.assert_not_awaited()
 
-    async def test_handoff_confirmation_and_duplicate_claim(self):
-        u,c,m=self.update(bot.ADMIN,"/giveclone",["202","@ExampleCloneBot"])
-        with patch.object(bot,"db_query",AsyncMock(return_value=[(44,)])):
-            await bot.admin(u,c)
-        c.bot.send_message.assert_not_awaited()
-        action=m.reply_text.await_args.kwargs["reply_markup"].inline_keyboard[0][0].callback_data
-        self.assertLessEqual(len(action.encode()),64)
-        u.callback_query=NS(data=action,message=m,answer=AsyncMock())
-        with patch.object(bot,"db_query",AsyncMock(side_effect=[[(202,)],[]])):
-            await bot.buttons(u,c)
-            await bot.buttons(u,c)
-        c.bot.send_message.assert_awaited_once()
-        self.assertEqual(c.bot.send_message.await_args.args[0],202)
-        link=c.bot.send_message.await_args.kwargs["reply_markup"].inline_keyboard[0][0].url
-        self.assertEqual(link,"https://t.me/exampleclonebot")
-
-    async def test_failed_handoff_can_retry(self):
-        u,c,m=self.update(bot.ADMIN,"/giveclone")
-        c.bot.send_message.side_effect=RuntimeError("offline")
-        with patch.object(bot,"db_query",AsyncMock(side_effect=[[(202,)],[]])) as db:
-            await bot.deliver_clone(m,c,"give:44:examplebot")
-        self.assertIn("SET bot_username=NULL,shared_at=NULL",db.await_args.args[0])
-        self.assertIn("retry",m.reply_text.await_args.args[0])
-
     def test_delegate_menu_omits_owner_controls(self):
         import help_catalog
+        self.assertTrue({"clone","giveclone"}.isdisjoint(dict(help_catalog.owner_command_menu(True))))
         names=dict(help_catalog.owner_command_menu(False))
         self.assertIn("admin",names)
         self.assertNotIn("clone",names)
         self.assertNotIn("giveclone",names)
         self.assertNotIn("backup",names)
 
-    async def test_assign_example_owner_only_and_complete(self):
-        for uid,chat_type,allowed in ((bot.ADMIN,"private",True),(202,"private",False),(bot.ADMIN,"group",False)):
-            u,c,m=self.update(uid,"/clone",chat_type=chat_type)
-            u.callback_query=NS(data="adm:cloneassign",message=m,answer=AsyncMock())
-            await bot.buttons(u,c)
-            if not allowed:
-                m.reply_text.assert_not_awaited()
-                continue
-            guide=m.reply_text.await_args.args[0]
-            self.assertEqual(guide,clone.ASSIGN_EXAMPLE)
-            self.assertEqual(m.reply_text.await_args.kwargs["parse_mode"],"HTML")
-            for expected in ("/myid","/clone 123456789","/giveclone 123456789 @MyNewCloneBot","CLONE_ADMIN_ID","Healthy","/admin","Send Clone Link"):
-                self.assertIn(expected,guide)
-            self.assertLess(len(guide.encode("utf-16-le"))//2,4096)
-            c.bot.send_message.assert_not_awaited()
+    async def test_primary_admin_menu_has_no_clone_button(self):
+        u,c,m=self.update(bot.ADMIN,"/admin")
+        with patch.object(bot,"db_query",AsyncMock(return_value=[(0,0,0,0,False,False,True,True,False,True,True,True)])):
+            await bot.admin(u,c)
+        buttons=[b.callback_data for row in m.reply_text.await_args.kwargs["reply_markup"].inline_keyboard for b in row]
+        self.assertIn("adm:dashboard",buttons)
+        self.assertNotIn("adm:clone",buttons)

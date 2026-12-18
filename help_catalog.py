@@ -26,7 +26,6 @@ MEMBER_SECTIONS = (
         ("plans", "", "VIP plans and Stars checkout"),
         ("trial", "", f"Claim a one-time {extras.TRIAL_MINUTES}-minute VIP trial"),
         ("refer", "", "Refer new users and earn VIP time"),
-        ("gift", "[USER_ID]", "Gift VIP through Telegram Stars"),
         ("redeem", "[CODE]", "Redeem a free VIP code (or send code alone in private chat)"),
         ("vip", "", "View your VIP badge and expiry card"),
         ("coupon", "[CODE]", "Use a Stars discount coupon"),
@@ -79,8 +78,6 @@ ADMIN_SECTIONS = (
         ("requestdone", "REQUEST_ID FILE_ID", "Match a request to a catalogue file and queue notification"),
         ("filereports", "", "Review and close member file reports"),
         ("setcast", "FILE_ID ACTOR, ACTOR", "Set favourite-actor search cast tags for a file"),
-        ("clone", "[MEMBER_ID]", "Prepare independent clone with two admins (primary owner only)"),
-        ("giveclone", "MEMBER_ID @BOT_USERNAME", "Send deployed clone link (primary owner only)"),
         ("backup", "", "Send a private database backup"),
         ("logs", "", "Read recent sanitized bot error logs"),
         ("logtest", "", "Test the configured log channel"),
@@ -194,7 +191,7 @@ def command_pages(sections,heading,note=""):
 def admin_sections(primary=True):
     if primary:
         return ADMIN_SECTIONS
-    return tuple((heading,tuple(row for row in rows if row[0] not in {"clone","giveclone","backup"})) for heading,rows in ADMIN_SECTIONS)
+    return tuple((heading,tuple(row for row in rows if row[0] not in {"backup"})) for heading,rows in ADMIN_SECTIONS)
 
 
 def owner_command_menu(primary_owner=True):
@@ -247,7 +244,6 @@ def features_text():
         "✅ VIP Badge & My VIP (expiry / remaining time)\n"
         "✅ Redeem VIP codes directly (no command)\n"
         "✅ Stars discount coupons\n"
-        "✅ Gift VIP\n"
         "✅ VIP expiry reminders (24 hours)\n\n"
         "🎨 PREMIUM TOOLS\n"
         "✅ Stylish Fonts (copyable Unicode)\n"
@@ -280,8 +276,6 @@ def features_text():
         "✅ Channel indexing (pause, resume, cancel)\n"
         "✅ Duplicate File Manager (report only)\n"
         "✅ Manual poster post with Get File (not automatic)\n"
-        "✅ Clone Bot setup & dual-admin assignment\n"
-        "✅ Clone handoff & step-by-step examples\n"
         "✅ Private database backup\n"
         "✅ Error logs & speed check\n"
         "✅ Custom Welcome message\n"

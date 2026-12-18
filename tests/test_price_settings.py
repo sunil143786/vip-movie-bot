@@ -104,13 +104,12 @@ class PriceSettingsTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("INSERT INTO vip_discount_codes",query)
         self.assertEqual(params[1:4],(80,100,60))
 
-    async def test_gift_invoice_reads_current_price(self):
+    async def test_old_gift_plan_cannot_create_invoice(self):
         u,c,m=self.context("/plans",uid=bot.ADMIN+1)
         u.callback_query=NS(data="vf:giftplan:123456789:6month",message=m,answer=AsyncMock())
-        rows=[(key,inr,220 if key=="6month" else star,days) for key,_,days,inr,star in prices.PLANS]
-        with patch.object(bot,"db_query",AsyncMock(side_effect=[rows,[( "en",)],[(123456789,)],[]])) as db:
+        with patch.object(bot,"db_query",AsyncMock()) as db:
             await bot.buttons(u,c)
-        query,params=db.await_args.args
-        self.assertIn("INSERT INTO stars_orders",query)
-        self.assertEqual(params[2:4],(220,180))
-        self.assertEqual(c.bot.send_invoice.await_args.kwargs["currency"],"XTR")
+        db.assert_not_awaited()
+        c.bot.send_invoice.assert_not_awaited()
+        self.assertIn("no longer available",m.reply_text.await_args.args[0])
+

@@ -14,7 +14,7 @@ class VIPTests(unittest.IsolatedAsyncioTestCase):
         for lang in ('en','hi'):
             rows=bot.advanced_menu(lang).inline_keyboard
             actions=[getattr(b,'callback_data',None) for r in rows for b in r]
-            self.assertTrue({'vf:gift','vf:redeem','vf:history','vf:watchlist','vf:alerts','vf:language','vf:details','vf:search','support','home'}.issubset(actions))
+            self.assertTrue({'vf:redeem','vf:history','vf:watchlist','vf:alerts','vf:language','vf:details','vf:search','support','home'}.issubset(actions))
         self.assertTrue(any('पसंदीदा' in x.text for r in bot.advanced_menu('hi').inline_keyboard for x in r))
 
     async def test_save_scopes_to_user_and_history_can_disable(self):
@@ -96,14 +96,25 @@ class VIPTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn('INSERT INTO vip_codes',db.await_args.args[0]);self.assertEqual(len(db.await_args.args[1][0]),64)
                 self.assertNotIn('VJ-',str(db.await_args.args[1]))
 
-    async def test_gift_invoice_uses_receiver_and_actual_stars(self):
-        u=self.update();api=NS(send_invoice=AsyncMock());db=AsyncMock(side_effect=[[(303,)],[]])
-        await vf.gift_invoice(u,NS(bot=api),db,202,303,'week',bot.STARS_PLANS)
-        args=db.await_args.args[1];self.assertEqual(args[1:],(202,10,7,303))
-        sent=api.send_invoice.await_args.kwargs
-        self.assertEqual(sent['currency'],'XTR');self.assertEqual(sent['chat_id'],202)
-        self.assertEqual(sent['payload'],args[0])
-        self.assertIn('303',sent['description'])
+    async def test_retired_gift_actions_and_pending_input(self):
+        u=self.update();api=NS(send_invoice=AsyncMock());db=AsyncMock()
+        c=NS(bot=api,user_data={})
+        for action in ("vf:gift","vf:giftplan:303:week"):
+            await vf.route(u,c,db,action,bot.STARS_PLANS)
+            self.assertIn("no longer available",u.effective_message.reply_text.await_args.args[0])
+        vf.set_state(c,"gift")
+        self.assertTrue(await vf.input_text(u,c,db,"303",bot.STARS_PLANS))
+        self.assertNotIn("vip_input",c.user_data)
+        db.assert_not_awaited()
+        api.send_invoice.assert_not_awaited()
+        self.assertIn("no longer available",u.effective_message.reply_text.await_args.args[0])
+
+    async def test_my_vip_has_no_gift_button(self):
+        u=self.update()
+        await vf.vip_card(u.effective_message,AsyncMock(return_value=[]),202,"en")
+        actions=[b.callback_data for row in u.effective_message.reply_text.await_args.kwargs["reply_markup"].inline_keyboard for b in row]
+        self.assertNotIn("vf:gift",actions)
+        self.assertIn("plans",actions)
 
     async def test_gift_payment_receives_vip_not_payer(self):
         u=self.update();u.effective_message.successful_payment=NS(currency='XTR',invoice_payload='gift-payload',telegram_payment_charge_id='charge-id',total_amount=10)

@@ -28,6 +28,7 @@ class TestHelpCatalogue(unittest.IsolatedAsyncioTestCase):
         names=[name for name,_,_ in documented]
         self.assertEqual(sorted(registered),sorted(names))
         self.assertEqual(len(names),len(set(names)))
+        self.assertTrue({"gift","clone","giveclone"}.isdisjoint(names))
         self.assertLessEqual(len(hc.owner_command_menu()),100)
         self.assertTrue({"vip","coming","surprise","coupon","makecoupon","comingadd","comingremove","custombroadcast"}.issubset(dict(hc.owner_command_menu())))
         for name,_,description in documented:
@@ -39,10 +40,12 @@ class TestHelpCatalogue(unittest.IsolatedAsyncioTestCase):
         await bot.features_page(u,c)
         content=m.reply_text.await_args.args[0]
         for term in ("Anti-spam","Custom Caption","Bot Status","Refer & Earn","Free Trial","trailer",
-                     "indexing","Clone","Streaming","Download","Stars","BharatPe",
+                     "indexing","Streaming","Download","Stars","BharatPe",
                      "Stylish Fonts","voice generation","Force Subscribe","Manual poster",
-                     "Watchlist","History","Alerts","Gift VIP","Redeem"):
+                     "Watchlist","History","Alerts","Redeem"):
             self.assertIn(term,content)
+        self.assertNotIn("Gift VIP",content)
+        self.assertNotIn("Clone Bot",content)
         self.assertLess(len(content.encode("utf-16-le"))//2,4096)
         buttons=[getattr(b,"callback_data",None) for row in m.reply_text.await_args.kwargs["reply_markup"].inline_keyboard for b in row]
         self.assertIn("commands",buttons)
@@ -52,7 +55,7 @@ class TestHelpCatalogue(unittest.IsolatedAsyncioTestCase):
         content=hc.features_text()
         checked=[line for line in content.splitlines() if line.startswith("✅ ")]
         self.assertGreater(len(checked),60)
-        for feature in ("Direct Page Jump","Number keypad","Automatic group search","clickable requester mention","dual-admin assignment","Clone handoff"):
+        for feature in ("Direct Page Jump","Number keypad","Automatic group search","clickable requester mention"):
             self.assertTrue(any(feature in line for line in checked),feature)
         self.assertLess(len(content.encode("utf-16-le"))//2,4096)
         self.assertFalse(any(line.startswith("•") for line in content.splitlines()))

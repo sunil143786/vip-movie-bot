@@ -1103,8 +1103,7 @@ async def buttons(u,c):
         return
     if d.startswith("vf:"):
         reset_support(c)
-        plans=await price_settings.stars_plans(db_query) if d.startswith("vf:giftplan:") and q.message.chat.type=="private" else STARS_PLANS
-        await vip_features.route(u,c,db_query,d,plans,owner=is_admin(uid))
+        await vip_features.route(u,c,db_query,d,STARS_PLANS,owner=is_admin(uid))
         return
     if not (d in ("support","supportcancel") or d.startswith("supportreply:")):
         reset_support(c)
@@ -1180,17 +1179,8 @@ async def buttons(u,c):
                 await vip_features.remove_coming(q.message,db_query,int(value))
             return
         if action in ("clone","cloneopts","cloneassign") or action.startswith("give:"):
-            if uid!=ADMIN:
-                return
-            if action=="cloneassign":
-                await q.message.reply_text(clone_setup.ASSIGN_EXAMPLE,parse_mode="HTML",reply_markup=InlineKeyboardMarkup([
-                    [InlineKeyboardButton("🤖 Open BotFather",url="https://t.me/BotFather")],
-                    [InlineKeyboardButton("◀️ Clone Setup",callback_data="adm:clone")],
-                    [InlineKeyboardButton("⚙️ Admin",callback_data="adm:refresh")]]))
-            elif action.startswith("give:"):
-                await deliver_clone(q.message,c,action)
-            else:
-                await clone_setup_page(q.message,optional=action=="cloneopts")
+            if uid==ADMIN:
+                await q.message.reply_text("Clone Bot is no longer available. Open /admin for current controls.")
             return
         if action=="stream":
             rows=await db_query("UPDATE stream_settings SET enabled=NOT enabled,share_epoch=share_epoch+1 WHERE id=1 RETURNING enabled")
@@ -1818,7 +1808,7 @@ async def plans_command(u,c):
                                   style="success" if n=="month" else "primary")
              for n,(price,days) in plans.items()]
     keys=[buttons[i:i+2] for i in range(0,len(buttons),2)]
-    keys.append([InlineKeyboardButton("🎁 Gift VIP",callback_data="vf:gift",style="primary"),InlineKeyboardButton("🎟️ Redeem Code",callback_data="vf:redeem")])
+    keys.append([InlineKeyboardButton("🎟️ Redeem Code",callback_data="vf:redeem")])
     keys.append([InlineKeyboardButton("🏷️ Discount Coupon",callback_data="vf:coupon"),InlineKeyboardButton("👑 My VIP",callback_data="vf:vip",style="success")])
     keys.extend(extras.menu()[:1])
     if bharatpe_enabled():
@@ -2230,8 +2220,7 @@ async def text_search(u,c):
         return
     if await member_plus.input_text(u,c,db_query,value,request_submit):
         return
-    plans=await price_settings.stars_plans(db_query) if state and state.get("kind")=="gift" and state.get("until",0)>time.time() else STARS_PLANS
-    if await vip_features.input_text(u,c,db_query,value,plans):
+    if await vip_features.input_text(u,c,db_query,value,STARS_PLANS):
         return
     if len(value)==12 and value.isascii() and value.isdigit() and (await db_query("SELECT plan FROM selected_payment_plan WHERE uid=%s",(u.effective_user.id,))):
         old_args=c.args
@@ -2766,102 +2755,6 @@ async def indexed_channels(u,c):
         await database_page(m,c)
 
 
-async def clone_setup_page(m,optional=False):
-    # Called only through the private admin command or guarded callback.
-    if optional:
-        await m.reply_text(clone_setup.OPTIONAL_TEXT,parse_mode="HTML",reply_markup=InlineKeyboardMarkup([
-            [InlineKeyboardButton("◀️ Back to Clone Setup",callback_data="adm:clone")],
-            [InlineKeyboardButton("🚀 Deploy Clone on Koyeb",url=clone_setup.deploy_url())],
-            [InlineKeyboardButton("⚙️ Admin",callback_data="adm:refresh")]]))
-        return
-    await m.reply_text(clone_setup.SETUP_TEXT,parse_mode="HTML",reply_markup=InlineKeyboardMarkup([
-        [InlineKeyboardButton("🤖 Create new bot",url="https://t.me/BotFather")],
-        [InlineKeyboardButton("🚀 Deploy Clone on Koyeb",url=clone_setup.deploy_url())],
-        [InlineKeyboardButton("🧩 Optional Variables • Examples",callback_data="adm:cloneopts")],
-        [InlineKeyboardButton("👥 Assign Clone • Example",callback_data="adm:cloneassign")],
-        [InlineKeyboardButton("⚙️ Admin",callback_data="adm:refresh")]]))
-
-
-
-async def clone_admin_command(m,c,cmd,args):
-    if cmd=="/clone":
-        if not args:
-            await clone_setup_page(m)
-            return
-        if len(args)!=1 or not clone_setup.positive_id(args[0]) or int(args[0])==ADMIN:
-            await m.reply_text("Use /clone MEMBER_ID\nExample: /clone 123456789 (member's /myid).")
-            return
-        member=int(args[0])
-        if not await db_query("SELECT 1 FROM users WHERE id=%s",(member,)):
-            await m.reply_text("Member must first start this bot. Ask them for their /myid.")
-            return
-        assignment,app_name=await clone_setup.prepare_assignment(db_query,member)
-        url=clone_setup.deploy_url(ADMIN,member,app_name)
-        await m.reply_text(
-            f"🤖 CLONE ASSIGNMENT #{assignment}\n\n"
-            f"Primary owner: {ADMIN}\nMember admin: {member}\nApp: {app_name}\n\n"
-            "1. Create a new bot with BotFather.\n"
-            "2. Create a fresh PostgreSQL database.\n"
-            "3. Tap Deploy Assigned Clone. ADMIN_ID and CLONE_ADMIN_ID are prefilled. "
-            "Set the new BOT_TOKEN, DATABASE_URL and WEBHOOK_SECRET privately in Koyeb. "
-            "Check the new HTTPS domain and deploy. Keep hosting and tokens under your control.\n"
-            "4. When the new bot is Healthy, test /admin from both accounts.\n"
-            f"5. Send /giveclone {member} @YourNewCloneBot to deliver its public link. Replace @YourNewCloneBot with the actual new bot username; check both IDs and confirm Send Clone Link.\n\n"
-            "This prepares an independent app; it does not create or host a Telegram bot automatically.",
-            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🤖 BotFather",url="https://t.me/BotFather")],
-                [InlineKeyboardButton("🚀 Deploy Assigned Clone",url=url)],
-                [InlineKeyboardButton("🧩 Setup Help",callback_data="adm:cloneopts")],
-                [InlineKeyboardButton("📖 Full Example",callback_data="adm:cloneassign")]]))
-        return
-    if len(args)!=2 or not clone_setup.positive_id(args[0]) or not clone_setup.bot_username(args[1]):
-        await m.reply_text("Use /giveclone MEMBER_ID @NEW_BOT_USERNAME\nExample: /giveclone 123456789 @MyNewCloneBot\nReplace both sample values. First assign with /clone MEMBER_ID and deploy the new bot.",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("📖 Full Example",callback_data="adm:cloneassign")]]))
-        return
-    member=int(args[0])
-    username=clone_setup.bot_username(args[1])
-    if username==str(getattr(c.bot,"username","")).lower():
-        await m.reply_text("Choose the new clone bot, not this bot.")
-        return
-    rows=await db_query("SELECT id FROM clone_assignments WHERE member_id=%s AND shared_at IS NULL ORDER BY id DESC LIMIT 1",(member,))
-    if not rows:
-        await m.reply_text("No pending clone assignment. Use /clone MEMBER_ID first.")
-        return
-    await m.reply_text(f"Confirm handoff to member {member}: @{username}\nOnly confirm if the clone is deployed and both admin IDs are correct. No credentials will be sent.",
-        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("✅ Send Clone Link",callback_data=f"adm:give:{rows[0][0]}:{username}")],
-            [InlineKeyboardButton("Cancel",callback_data="adm:refresh")]]))
-
-
-async def deliver_clone(m,c,action):
-    parts=action.split(":")
-    if len(parts)!=3 or not clone_setup.positive_id(parts[1]) or not clone_setup.bot_username(parts[2]):
-        return
-    assignment=int(parts[1]); username=clone_setup.bot_username(parts[2])
-    if username==str(getattr(c.bot,"username","")).lower():
-        return
-    now=int(time.time())
-    # Atomic claim prevents duplicate confirmations. Unique username prevents handing
-    # one registered clone to different recipients by mistake.
-    try:
-        rows=await db_query("UPDATE clone_assignments SET bot_username=%s,shared_at=%s WHERE id=%s AND shared_at IS NULL RETURNING member_id",(username,now,assignment))
-    except Exception:
-        await m.reply_text("Clone link could not be reserved. Check the username and /logs.")
-        return
-    if not rows:
-        await m.reply_text("This assignment has already been sent or is unavailable.")
-        return
-    member=rows[0][0]
-    try:
-        await c.bot.send_message(member,
-            "🎁 YOUR VIP CLONE BOT\n\nYour admin has assigned you a new independent bot. "
-            "Open it below, send /start, then /admin. Your primary owner remains an admin too. "
-            "Use only your own or licensed media. Contact the primary owner if setup is incomplete.",
-            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🤖 Open Your Clone",url=f"https://t.me/{username}")]]))
-    except Exception:
-        await db_query("UPDATE clone_assignments SET bot_username=NULL,shared_at=NULL WHERE id=%s AND shared_at=%s",(assignment,now))
-        await m.reply_text("Could not deliver the link. Ask the member to unblock/start this bot and retry /giveclone.")
-        return
-    await m.reply_text(f"✅ Clone link sent to {member}: @{username}")
-
-
 async def admin_panel(m,edit=False):
     now=int(time.time())
     stats=(await db_query(
@@ -2884,10 +2777,7 @@ async def admin_panel(m,edit=False):
     keys.append([InlineKeyboardButton("Verification details",callback_data="adm:verifystatus"),InlineKeyboardButton("Refresh Stats",callback_data="adm:refresh")])
     keys.append([InlineKeyboardButton("Streaming: "+("ON" if stream_enabled else "OFF"),callback_data="adm:stream"),
                  InlineKeyboardButton("🎬 Media Status",callback_data="adm:mediastatus")])
-    clone_row=[InlineKeyboardButton("📊 VIP Dashboard",callback_data="adm:dashboard")]
-    if getattr(getattr(m,"chat",None),"id",ADMIN)==ADMIN:
-        clone_row.insert(0,InlineKeyboardButton("🤖 Clone Bot",callback_data="adm:clone"))
-    keys.append(clone_row)
+    keys.append([InlineKeyboardButton("📊 VIP Dashboard",callback_data="adm:dashboard")])
     keys.append([InlineKeyboardButton("🔗 Permanent Sharing: "+("ON" if share_links else "OFF"),callback_data="adm:sharelinks",style="success" if share_links else "primary")])
     keys.append([InlineKeyboardButton("🧾 Legacy QR Check",callback_data="adm:paymentqr")])
     keys.append([InlineKeyboardButton("🛡 Extra Features",callback_data="adm:extras"),InlineKeyboardButton("📋 All Commands",callback_data="commands")])
@@ -3203,7 +3093,7 @@ async def admin(u,c):
             return
         if cmd in ("/clone","/giveclone"):
             if m.chat.type=="private" and u.effective_user.id==ADMIN:
-                await clone_admin_command(m,c,cmd,a or [])
+                await m.reply_text("Clone Bot is no longer available. Open /admin for current controls.")
             return
         if cmd=="/admin":
             if m.chat.type=="private":
@@ -3557,14 +3447,13 @@ async def vip_user_command(u,c):
     if not vip_features.private(u): return
     cmd=u.effective_message.text.split()[0].split("@")[0].lower().lstrip("/")
     uid=u.effective_user.id
-    if cmd in ("redeem","gift","details","coupon") and c.args:
+    if cmd in ("redeem","details","coupon") and c.args:
         lang=await vip_features.lang_for(db_query,uid)
         value=" ".join(c.args)
         if cmd=="redeem":
             success=await vip_features.redeem(u.effective_message,db_query,uid,value,lang)
             vip_reactions.for_update(u,c,"premium" if success else "invalid",db_query,True if success else None)
         elif cmd=="coupon": await vip_features.apply_coupon(u,c,db_query,value)
-        elif cmd=="gift": await vip_features.gift_recipient(u.effective_message,db_query,uid,value,lang,await price_settings.stars_plans(db_query))
         else: await vip_features.movie_details(u.effective_message,value[:150],lang)
         return
     await vip_features.route(u,c,db_query,"vf:"+("search" if cmd=="smartsearch" else cmd),STARS_PLANS,owner=is_admin(uid))
@@ -3756,7 +3645,7 @@ def run_bot():
     app.add_handler(CommandHandler("utr",submit_utr))
     app.add_handler(CommandHandler("plans",plans_command))
     app.add_handler(CommandHandler("paymentqr",payment_qr_check))
-    app.add_handler(CommandHandler(["watchlist","history","redeem","gift","details","alerts","language","smartsearch","vip","coupon","coming","surprise"],vip_user_command))
+    app.add_handler(CommandHandler(["watchlist","history","redeem","details","alerts","language","smartsearch","vip","coupon","coming","surprise"],vip_user_command))
     app.add_error_handler(capture_error)
     app.add_handler(CommandHandler("logs",logs_command))
     app.add_handler(CommandHandler("speed",speed_command))
@@ -3776,7 +3665,7 @@ def run_bot():
     app.add_handler(CommandHandler("voicecancel",voice_cancel))
     app.add_handler(CommandHandler("search",search))
     app.add_handler(CommandHandler("movies",search))
-    app.add_handler(CommandHandler(["ban","unban","maintenanceon","maintenanceoff","setwelcome","requests","admin","addmovie","deletemovie","addvip","removevip","setprice","setplans","setstars","members","users","broadcast","verifyon","verifyoff","setverify","indexstatus","logtest","index","indexstop","indexpause","indexresume","indexcancel","channel","setskip","fsubadd","fsubremove","fsubon","fsuboff","fsublist","deleteon","deleteoff","setdelete","verifystages","verifystatus","verifyresetme","pmsearchon","pmsearchoff","protecton","protectoff","streamon","streamoff","streamstatus","clone","giveclone","dashboard","post"],admin))
+    app.add_handler(CommandHandler(["ban","unban","maintenanceon","maintenanceoff","setwelcome","requests","admin","addmovie","deletemovie","addvip","removevip","setprice","setplans","setstars","members","users","broadcast","verifyon","verifyoff","setverify","indexstatus","logtest","index","indexstop","indexpause","indexresume","indexcancel","channel","setskip","fsubadd","fsubremove","fsubon","fsuboff","fsublist","deleteon","deleteoff","setdelete","verifystages","verifystatus","verifyresetme","pmsearchon","pmsearchoff","protecton","protectoff","streamon","streamoff","streamstatus","dashboard","post"],admin))
     app.add_handler(MessageHandler(filters.ChatType.GROUPS & filters.StatusUpdate.NEW_CHAT_MEMBERS,group_join_message))
     app.add_handler(ChatJoinRequestHandler(join_request))
     app.add_handler(ChatMemberHandler(membership_changed,ChatMemberHandler.CHAT_MEMBER))

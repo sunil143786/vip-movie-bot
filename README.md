@@ -55,8 +55,8 @@ service's exposed HTTP port to this value.
 | `WELCOME_PHOTO_ID` | A Telegram photo file ID obtained by sending a photo with caption /welcomephoto to this bot as owner. Leave unset for text welcome. |
 | `OMDB_API_KEY` | Optional OMDb API key for movie/series details, posters and metadata. Secret. Not needed for official trailer search links; manual poster posts can use a fallback. |
 | `AUTO_BACKUP` | Set to `on` for daily private database backups to the owner while the bot is running. Default `off`. |
-| `CLONE_ADMIN_ID` | Optional for an independent clone only. Recipient Telegram numeric ID; both this member and primary `ADMIN_ID` can manage that clone. Ignored on the original bot. Automatically prefilled by `/clone MEMBER_ID`. |
-| `CLONE_MODE` | Only set `1` for a new, independent clone deployment. Omit or set `0` for the original bot. Clone must have a different bot token and a fresh database. |
+| `CLONE_ADMIN_ID` | Optional for an independent clone only. Recipient Telegram numeric ID; both this member and primary `ADMIN_ID` can manage that clone. Ignored on the original bot. Legacy configurations only. |
+| `CLONE_MODE` | Legacy independent deployments only. Leave omitted or `0` on the main bot. Existing independent bots must keep their separate token and database. |
 | `KOYEB_PUBLIC_DOMAIN` | Koyeb-provided public hostname used as a WEBHOOK_URL fallback in clone mode only; do not set manually if Koyeb provides it. For the main bot, use WEBHOOK_URL. |
 
 #### Optional payment variables
@@ -81,54 +81,13 @@ or include them in deploy links or screenshots. Use Koyeb secrets/private
 environment settings for credentials. Rotate any tokens or passwords previously
 exposed. Docker installs the required dependencies automatically.
 
-## Clone Bot (independent deployment)
+## Retired features
 
-The primary owner’s private `/admin` panel has a **Clone Bot** button (also `/clone`) with a six-step formatted guide, copyable sample values for required variables, and an **Optional Variables • Examples** page. All sample values are placeholders; no live secrets appear in the bot.
-Deploy the original service on this updated branch first. Create a different bot in BotFather,
-create a fresh separate Neon/PostgreSQL project and deploy a **new Koyeb app**, not a second
-instance of the original service. The clone uses this same code, not a copied user database.
-
-### Assign a clone to a member (two admins)
-
-Open /admin → Clone Bot → **Assign Clone • Example** for a full step-by-step Hindi/Hinglish example, including sample commands and member handoff.
-1. Ask the member to start your main bot and send `/myid`.
-2. In the main bot, as primary owner, send `/clone 123456789` (replace the example with their actual ID).
-3. Open **Deploy Assigned Clone**. A unique app name, your `ADMIN_ID`, and the recipient's `CLONE_ADMIN_ID` are prefilled. Create the new BotFather token and empty database yourself; set private secrets in the new Koyeb app. Do not give the recipient the hosting credentials.
-4. After the clone is Healthy, both accounts should open the clone and test `/admin`. The recipient has normal admin controls on their clone only; the primary owner alone can prepare/hand off clones and download backups. Remove or change `CLONE_ADMIN_ID` and redeploy to revoke/change that role.
-5. In the main bot send `/giveclone 123456789 @MyNewCloneBot` and check the ID and username before confirming. The member gets the public link, never secrets. The main bot records the assignment and does not resend on duplicate confirmation.
-
-The system prepares a deploy link and sends the public bot link; it cannot automatically create a Telegram bot/token, create a database, or deploy/verify an external Koyeb app. The owner verifies the two admin roles before handoff. No new main bot variables are required.
-
-[![Deploy Clone to Koyeb](https://www.koyeb.com/static/images/deploy/button.svg)](https://app.koyeb.com/deploy?type=git&repository=github.com%2Fsunil143786%2Fvip-movie-bot&branch=main&builder=dockerfile&name=vip-movie-clone&service_type=web&ports=8000%3Bhttp%3B%2F&env%5BCLONE_MODE%5D=1&env%5BPORT%5D=8000&env%5BWEBHOOK_URL%5D=https%3A%2F%2F%7B%7B+KOYEB_PUBLIC_DOMAIN+%7D%7D)
-
-On the new app, choose a unique name and an appropriate hosting plan. Use Dockerfile, branch
-`main`, and public HTTP port 8000. `CLONE_MODE=1`, `PORT=8000` and the new Koyeb public URL
-are prefilled; the app can fall back to `KOYEB_PUBLIC_DOMAIN` if `WEBHOOK_URL` is omitted.
-Only non-secret configuration (and, on an assigned clone, the two numeric admin IDs) appears in the private owner’s button URL. Set these in the new app's private
-environment/secret settings, never in a URL or Telegram message:
-
-- `BOT_TOKEN`: the **new** BotFather token; never use the original token.
-- `DATABASE_URL`: a fresh database with its own credentials; never reuse or branch/copy the original data.
-- `ADMIN_ID`: your Telegram numeric user ID (primary owner).
-- `CLONE_ADMIN_ID`: recipient numeric Telegram ID (optional, prefilled for assigned clones).
-- `WEBHOOK_SECRET`: a new random secret, distinct from the original app.
-- `WEBHOOK_URL`: the new app's public HTTPS domain, if not using the provided Koyeb value.
-- Add the existing optional variables (including `API_ID`, `API_HASH`, `INDEX_CHANNEL_ID`,
-  `AUTH_CHANNEL`, `AUTH_CHANNEL_LINK`, `LOG_CHANNEL_ID`, `SOFTURL_API`)
-  as appropriate for the new bot. Give it the appropriate administrator permissions on the
-  channels you own or manage. Re-upload any welcome image and configure it specifically for this bot rather
-  than reusing bot-specific file identifiers.
-
-The original keeps its files, members and settings; the clone starts with empty catalogue,
-users, payments, memberships and default settings. Index only authorized content in the clone.
-Its payment, support, verification and media controls work independently after configuration.
-Database ownership is bound to the stable Telegram bot ID before application migrations;
-clone mode refuses an unclaimed database containing legacy bot tables, and another bot ID is
-rejected even without clone mode. Token rotation for the same bot ID still works. Clone mode
-also checks the current Telegram webhook without changing it and refuses a different existing
-webhook or a URL mismatching the Koyeb app. These checks guard against accidental reuse,
-not permission to share credentials; always create a new bot and database. No actual tokens,
-user records, payment information or file IDs are copied or collected by the Clone Bot menu.
+Gift VIP and Clone Bot are no longer offered in the bot menus or command lists.
+Previously issued Stars invoices still settle to their original recipient, and
+existing VIP memberships are unchanged. Previously deployed independent bots
+retain their database ownership and webhook safety checks. No database deletion
+or environment variable change is required.
 
 ## Force Subscribe using Koyeb variables
 
@@ -166,12 +125,12 @@ user records, payment information or file IDs are copied or collected by the Clo
 
 The Features button (also /help or /features) lists each member and admin feature on a separate ✅ line, distinguishing conditional services and Premium tools. Keep this list current when adding functionality. The page includes an All Commands button. /commands or /allcommands displays member commands to everyone in private chat and the complete additional admin command list to the configured owner only; group requests direct users to the private bot. Button-only settings are explained under the admin command list.
 
-At startup the bot attempts to publish scope-specific Telegram command menus: basic group commands, full private member commands, and the 100 highest-priority commands in the configured owner's private chat (Telegram's limit). All 108 registered commands remain listed in /commands, including aliases and less-used commands. These menus do not grant privileges; the existing handler authorization checks still apply. If menu registration fails, /commands remains usable and the error is logged. No additional deployment variables are needed.
+At startup the bot attempts to publish scope-specific Telegram command menus: basic group commands, full private member commands, and the 100 highest-priority commands in the configured owner's private chat (Telegram's limit). All 119 registered commands remain listed in /commands, including aliases and less-used commands. These menus do not grant privileges; the existing handler authorization checks still apply. If menu registration fails, /commands remains usable and the error is logged. No additional deployment variables are needed.
 
 ## VIP Club features
 
 The welcome screen now adds the active VIP badge, Smart Search, Movie Details,
-Watchlist, History, Redeem Code, Gift VIP, Release Alerts and Language. Existing
+Watchlist, History, Redeem Code, Release Alerts and Language. Existing
 welcome photo, user-defined welcome message, verification, payment and file actions
 are retained. File delivery has Save and Details alongside the existing buttons.
 - **Smart Search:** bounded on-device fuzzy matching and spelling suggestions; no paid
@@ -188,10 +147,6 @@ are retained. File delivery has Save and Details alongside the existing buttons.
   valid for 24 hours. `/makecode DAYS [USES] [HOURS]` supports 1–365 days, 1–100 users,
   1–720 hours. For example /makecode 2 defaults to one user and 24 hours to redeem. Only the configured ADMIN_ID may create codes; a private non-owner request receives an explicit permission message rather than being silently ignored. Only a hash is stored; one redemption per user, remaining uses and
   expiry are checked atomically. Codes add time to existing valid Premium. Send the full JK-… code alone in the normal private bot chat (no command or button needed). Existing /redeem and Redeem Code button still work; active support or other input modes take priority.
-- **Gift VIP:** enter the recipient's numeric Telegram ID (must already have started
-  this bot), choose a duration, review the Stars invoice and pay once. The recipient,
-  not the payer, receives the membership. Gifts use Stars only; no recurring
-  charge. Existing four personal Stars plan defaults remain unchanged; two- and six-month choices are added. `/paysupport` handles problems.
 - **Release Alerts:** off by default; members can opt in/out for at most one daily
   digest of newly posted or uploaded authorized catalogue media. Bulk historic indexing
   does not generate alerts. Failed sends are not retried in a burst. Alerts are not
@@ -244,16 +199,15 @@ New settings, counters, ratings, ticket metadata, subscriptions and schedule dat
 No additional deployment variables, tokens or payment credentials are required.
 Use the existing service and database; new tables/columns are additive.
 
-The compact /start menu has one **⚡ Advanced Features** button for Smart Search, Movie Details, Watchlist, History, Redeem Code, Gift VIP, New Movie Alerts, Language, My VIP, Discount Coupon, Coming Soon, Surprise Me, Free Trial, Refer & Earn, Bot Status, Last File, Recommended, Referral Rank, Feedback, My Tickets, Announcements and Support. A Back button returns to the main menu. Existing commands and shortcuts in other relevant screens (such as Premium and file delivery) still work. The Features help page links to this submenu and keeps the full feature list. My Tickets includes a Hindi/English usage guide, sample support question, ticket status explanations, refresh, and a Create New Ticket button. The sample is instructional, never a real support ticket.
+The compact /start menu has one **⚡ Advanced Features** button for Smart Search, Movie Details, Watchlist, History, Redeem Code, New Movie Alerts, Language, My VIP, Discount Coupon, Coming Soon, Surprise Me, Free Trial, Refer & Earn, Bot Status, Last File, Recommended, Referral Rank, Feedback, My Tickets, Announcements and Support. A Back button returns to the main menu. Existing commands and shortcuts in other relevant screens (such as Premium and file delivery) still work. The Features help page links to this submenu and keeps the full feature list. My Tickets includes a Hindi/English usage guide, sample support question, ticket status explanations, refresh, and a Create New Ticket button. The sample is instructional, never a real support ticket.
 
 | Member feature | Command / behavior |
 | --- | --- |
-| 👑 My VIP / VIP Badge | `/vip` — active/free/expired card, actual expiry in IST and remaining time, renewal and gift buttons. |
+| 👑 My VIP / VIP Badge | `/vip` — active/free/expired card, actual expiry in IST and remaining time, renewal buttons. |
 | 🔔 New Movie / Series Alerts | `/alerts` — opt-in daily digest of newly added authorized catalogue entries (not bulk index imports). |
 | 📅 Coming Soon | `/coming` — owner-entered upcoming title and date, not a guaranteed release or availability. |
 | 🎲 Surprise Me | `/surprise` — a random-ish catalogue suggestion using a bounded ID lookup; file delivery still uses normal access checks. |
 | 🎟 Discount Coupon | `/coupon CODE` — creates a discounted Telegram Stars invoice; VIP activates only on successful payment. Free VIP codes can be sent directly in private chat; `/redeem` also works. |
-| 🎁 Gift VIP | `/gift USER_ID` — one-time Stars gift to another registered eligible user. |
 | ⏳ VIP Expiry | 24-hour renewal reminder (while service is running), plus exact expiry on the My VIP card. |
 | ⭐ Feedback | `/feedback` — change your rating or send written feedback via private Support. |
 | 📡 Live Bot Status | `/status` — uptime, index state, catalogue response and IST time. Database probe is cached for up to 20 seconds. |
@@ -271,7 +225,7 @@ The compact /start menu has one **⚡ Advanced Features** button for Smart Searc
   when its invoice is created, including an abandoned or failed-to-display invoice;
   each user can reserve a code once. Issued invoices retain the saved price even after
   reservation expiry. If an invoice fails to display, contact Support rather than paying
-  twice. No VIP is granted by reservation alone. Existing Stars validation and gift logic remain.
+  twice. No VIP is granted by reservation alone. Existing Stars validation remains; previously issued gift invoices still settle correctly.
 - `/custombroadcast` — reply to your own unprotected text, photo or video. Optionally
   add a button using `/custombroadcast More info | https://example.com`. The owner reviews
   and confirms within ten minutes; only opted-in, registered, non-banned members receive it.
@@ -459,14 +413,14 @@ external channel IDs, or promotional branding have been copied.
 
 ### Command examples in the bot
 
-Open /commands (or /allcommands) for scoped member/admin command examples. Invalid argument prompts display the expected syntax and a concrete example. For redeem code generation, use /makecode 30 (30 days, one member, 24-hour claim window), /makecode 30 1 (same), or /makecode 30 5 24 (up to five members). Only the configured admin can generate codes. Members send their actual issued JK code directly, without a command. Example IDs/codes are illustrative, never actual user credentials. Date examples for scheduling and Coming Soon are calculated in IST. The input prompts for redeem, discounts, gift VIP, support, search/details, post, index, voice, custom captions and welcome messages include examples too. No new environment variables or schema changes.
+Open /commands (or /allcommands) for scoped member/admin command examples. Invalid argument prompts display the expected syntax and a concrete example. For redeem code generation, use /makecode 30 (30 days, one member, 24-hour claim window), /makecode 30 1 (same), or /makecode 30 5 24 (up to five members). Only the configured admin can generate codes. Members send their actual issued JK code directly, without a command. Example IDs/codes are illustrative, never actual user credentials. Date examples for scheduling and Coming Soon are calculated in IST. The input prompts for redeem, discounts, support, search/details, post, index, voice, custom captions and welcome messages include examples too. No new environment variables or schema changes.
 
 
 ### Bulk plan price settings (admin, private chat)
 
 - /setplans or /setprice shows the example and current rupee prices for **BharatPe receipts / optional manual QR checkout**. Example: /setplans 21 41 81 149 349 599 (7, 30, 60, 90, 180, 365 days in order). /setprice month 41 still updates a single plan; /setprice also accepts six amounts.
 - /setstars displays the independent new-purchase Telegram Stars prices. Example: /setstars 21 41 81 149 349 599. /setstars month 41 also works. These are Stars, not rupees.
-- Existing four durations and stored INR prices are retained; new 60-day and 180-day defaults are ₹59/₹149 for historical receipts and 60/150 Stars for new checkout. The admin can edit them. Prices persist in PostgreSQL; startup fills only missing values. Already issued invoices, previously submitted receipts and active expiry dates are not rewritten. New personal/gift invoices and coupon generation use the current Stars prices; existing coupon values are preserved.
+- Existing four durations and stored INR prices are retained; new 60-day and 180-day defaults are ₹59/₹149 for historical receipts and 60/150 Stars for new checkout. The admin can edit them. Prices persist in PostgreSQL; startup fills only missing values. Already issued invoices, previously submitted receipts and active expiry dates are not rewritten. New personal invoices and coupon generation use the current Stars prices; existing coupon values are preserved.
 - Use actual receipts only and review their received amount before manual approval. The optional manual checkout snapshots price/duration when a QR is displayed.
 
 ### Member request alerts, episodes, reports and favourites
@@ -519,7 +473,7 @@ Open /commands (or /allcommands) for scoped member/admin command examples. Inval
 ## VIP Payment Club and legacy QR diagnostics
 
 The redesigned /plans menu uses the saved Telegram Stars prices and durations
-with native coloured plan buttons, direct checkout, gift, redeem, coupon, My
+with native coloured plan buttons, direct checkout, redeem, coupon, My
 VIP, free trial, referral, payment help and the old-receipt review when enabled.
 Every Stars plan is still a one-time purchase; a successful Telegram payment
 extends membership and sends the VIP welcome card. No prices are reset.

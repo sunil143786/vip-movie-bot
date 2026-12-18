@@ -146,7 +146,7 @@ class TestVIPUpgrade(unittest.IsolatedAsyncioTestCase):
 
     def test_upgrade_menu_and_help(self):
         actions={getattr(b,"callback_data",None) for row in bot.advanced_menu().inline_keyboard for b in row}
-        self.assertTrue({"vf:vip","vf:coming","vf:surprise","vf:coupon","vf:gift","vf:alerts","ops:feedback","extra:status"}.issubset(actions))
+        self.assertTrue({"vf:vip","vf:coming","vf:surprise","vf:coupon","vf:alerts","ops:feedback","extra:status"}.issubset(actions))
         for term in ("VIP Badge","Coming Soon","Surprise Me","discount coupons","Custom Broadcast","Live Bot Status","expiry reminders","Feedback"):
             self.assertIn(term,hc.features_text())
         self.assertLessEqual(len(hc.owner_command_menu()),100)

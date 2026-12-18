@@ -10,15 +10,12 @@ EXAMPLES = {
     "groupinactive": ("[DAYS]", "/groupinactive 7", "Report previously observed members; 1–90 days."),
     "groupmod": ("warn/mute/unmute/ban/unban", "/groupmod warn", "Reply to the intended member as a group administrator."),
 
-    "clone": ("/clone [MEMBER_ID]", "/clone 123456789", "Prepare a separate bot for a member; primary owner only."),
-    "giveclone": ("/giveclone MEMBER_ID @BOT_USERNAME", "/giveclone 123456789 @MyNewCloneBot", "Send the assigned clone link after separate deployment."),
     "search": ("TITLE", "/search Example Film 2026", ""),
     "movies": ("[TITLE]", "/movies Example Film", "Without a title, browse the catalogue."),
     "details": ("[TITLE]", "/details Example Film 2026", "Use the title and optional year."),
     "request": ("TITLE", "/request Example Film 2026", "Use the movie or series title. Get an alert on matching new uploads."),
     "requestdone": ("REQUEST_ID FILE_ID", "/requestdone 12 42", "Replace both sample IDs; queue a private request notification."),
     "setcast": ("FILE_ID ACTOR, ACTOR", "/setcast 42 Example Actor, Another Actor", "Replace the sample file ID and add comma-separated actual cast names."),
-    "gift": ("[USER_ID]", "/gift 123456789", "Replace the sample ID with the recipient's /myid. They must start the bot first."),
     "redeem": ("[CODE]", "JK-0123456789ABCDEF", "Sample only. Send your actual issued JK code directly; no command needed."),
     "coupon": ("[CODE]", "/coupon VC-0123456789ABCDEF", "Sample only. Use your issued VC coupon; Stars payment is required."),
     "utr": ("PLAN UTR", "/utr month YOUR_12_DIGIT_UTR", "Use your actual previous receipt. Plans: week, month, 2month, quarter, 6month, year. Do not submit sample numbers."),
@@ -72,7 +69,7 @@ def example_line(command):
         return ""
     # IDs and codes are illustrative; never encourage sending fake receipts.
     note=(" (sample only)" if command in ("redeem","coupon") else
-          " (replace sample ID)" if command in ("gift","ban","unban","addvip","removevip","fsubadd","fsubremove","deletemovie","schedulecancel","comingremove") else "")
+          " (replace sample ID)" if command in ("ban","unban","addvip","removevip","fsubadd","fsubremove","deletemovie","schedulecancel","comingremove") else "")
     return "Example: "+sample+note
 
 def usage(command):
