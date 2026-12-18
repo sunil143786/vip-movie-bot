@@ -2,6 +2,7 @@
 import asyncio
 import hashlib
 import json
+import logging
 import re
 import shutil
 import time
@@ -13,6 +14,7 @@ MAX_READ=12*CHUNK
 MAX_HEADER=4*CHUNK
 CACHE_TTL=3600
 CACHE_LIMIT=128
+INSPECT_TIMEOUT=30
 LANGUAGES={"hin":"Hindi","hi":"Hindi","eng":"English","en":"English","tam":"Tamil","ta":"Tamil",
            "tel":"Telugu","te":"Telugu","mal":"Malayalam","kan":"Kannada","ben":"Bengali",
            "mar":"Marathi","pan":"Punjabi","urd":"Urdu","jpn":"Japanese","kor":"Korean",
@@ -54,6 +56,51 @@ def format_info(metadata):
         lines.append("No embedded subtitle track detected.")
     lines.append("\n✅ Read from actual file metadata. Unspecified language tags cannot be identified automatically.")
     return "\n".join(lines)
+
+
+def filename_info(name):
+    """Only show explicit filename tags, never pretend they describe actual tracks."""
+    from catalogue_details import LANGUAGES, has_tag
+    value=str(name or "")[:1000]
+    langs=[label for label in LANGUAGES if has_tag(value,label.replace(" ","[ ._-]*"))]
+    codecs=[label for label,pattern in (
+        ("Dolby Digital Plus (E-AC-3)",r"ddp(?:[ ._-]*[257][ ._-]*[01])?|e[ ._-]*ac[ ._-]*3|dd\+"),
+        ("Dolby Digital (AC-3)",r"ac[ ._-]*3|dd[ ._-]*[257][ ._-]*[01]"),
+        ("AAC",r"aac(?:[ ._-]*[257][ ._-]*[01])?"),
+        ("DTS",r"dts(?:[ ._-]*hd)?"),("TrueHD",r"true[ ._-]*hd"),
+        ("Atmos",r"atmos"),("FLAC",r"flac"),("Opus",r"opus"),
+    ) if has_tag(value,pattern)]
+    layout=re.search(r"(?<![A-Za-z0-9])(?:ddp|dd|aac|e[ ._-]*ac[ ._-]*3|ac[ ._-]*3|dts)[ ._-]*([257])[ ._-]+([01])(?![0-9])",value,re.I)
+    lines=["🎧 𝐉𝐊 • 𝐀𝐔𝐃𝐈𝐎 𝐈𝐍𝐅𝐎","━━━━━━━━━━━━━━━━","📋 Filename tags (unverified)"]
+    lines+=["🌐 Language tags: "+(" • ".join(langs) or "Not specified"),
+            "🎵 Audio format tags: "+(" • ".join(codecs) or "Not specified")]
+    if layout:
+        lines.append("🔊 Channel tag: "+layout.group(1)+"."+layout.group(2))
+    if has_tag(value,r"e[ ._-]*sub|e[ ._-]*subs|eng[ ._-]*subs?"):
+        lines.append("💬 Subtitle tag: English")
+    return "\n".join(lines)
+
+
+def fallback_info(name,reason="Actual tracks could not be read."):
+    return filename_info(name)+"\n\n⚠️ "+reason+" These are filename labels, not verified audio/subtitle tracks."
+
+
+async def refreshed_file_id(client,delivery_ref):
+    """Resolve only the already validated delivery; never inspect another user's file."""
+    if not delivery_ref or not hasattr(client,"get_messages"):
+        return None
+    chat_id,message_id,unique_id=delivery_ref
+    if not unique_id or not isinstance(message_id,int) or message_id<=0:
+        return None
+    try:
+        message=await asyncio.wait_for(client.get_messages(chat_id,message_id),timeout=4)
+        for kind in ("video","document"):
+            media=getattr(message,kind,None)
+            if getattr(media,"file_unique_id",None)==unique_id:
+                return getattr(media,"file_id",None)
+    except Exception as exc:
+        logging.debug("Audio delivery reference refresh failed (%s)",type(exc).__name__)
+    return None
 
 
 def extract_metadata(data):
@@ -130,6 +177,8 @@ class HeaderReader:
             data=self.blocks[index]
             offset=pos%CHUNK
             piece=data[offset:offset+start+length-pos]
+            if not piece:
+                raise AudioInfoError("Incomplete media header")
             pieces.append(piece)
             pos+=len(piece)
         return b"".join(pieces)
@@ -181,16 +230,23 @@ class AudioInfoService:
         self.cache.pop(key,None)
         return None
 
-    async def inspect(self,name,fid,kind,size,fresh_id=None):
+    async def inspect(self,name,fid,kind,size,fresh_id=None,delivery_ref=None):
         if not eligible(name,kind,size):
             raise AudioInfoError("Unsupported media")
         cached=self.cached(fid,size)
         if cached is not None:
             return cached
-        async with asyncio.timeout(42):
+        async with asyncio.timeout(INSPECT_TIMEOUT):
             client=await self.stream.get_client()
             result=None
-            for candidate in dict.fromkeys(item for item in (fresh_id,fid) if item):
+            candidates=list(dict.fromkeys(item for item in (fresh_id,fid) if item))
+            tried=set()
+            last_error=None
+            # The Bot API's freshly delivered ID normally works immediately.
+            # If it is stale, resolve the same delivery via MTProto and retry.
+            while candidates:
+                candidate=candidates.pop(0)
+                tried.add(candidate)
                 try:
                     reader=HeaderReader(client,self.stream,candidate,size)
                     prefix=await reader.read(0,min(CHUNK,size))
@@ -206,12 +262,16 @@ class AudioInfoService:
                     else:
                         raise AudioInfoError("Unknown media signature")
                     break
-                except Exception:
-                    # A stale Telegram file reference can raise RPC-specific
-                    # exceptions. Try the catalogue reference without exposing details.
-                    continue
+                except Exception as exc:
+                    last_error=exc
+                    logging.info("Audio metadata read failed (%s)",type(exc).__name__)
+                    if delivery_ref:
+                        refreshed=await refreshed_file_id(client,delivery_ref)
+                        delivery_ref=None
+                        if refreshed and refreshed not in tried:
+                            candidates=[refreshed]+[item for item in candidates if item!=refreshed]
             if result is None:
-                raise AudioInfoError("Could not inspect the media headers")
+                raise AudioInfoError("Could not inspect the media headers") from last_error
         key=(hashlib.sha256(fid.encode()).digest(),size)
         self.cache[key]=(time.monotonic()+CACHE_TTL,result)
         while len(self.cache)>CACHE_LIMIT:

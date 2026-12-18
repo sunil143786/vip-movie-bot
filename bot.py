@@ -46,6 +46,9 @@ class SafeErrorBuffer(logging.Handler):
     def emit(self, record):
         # Do not expose raw exception messages, URLs, tokens or user data.
         kind=type(record.exc_info[1]).__name__ if record.exc_info and record.exc_info[1] else "Warning/Error"
+        safe_kind=getattr(record,"safe_error_kind",None)
+        if isinstance(safe_kind,str) and safe_kind.isidentifier() and len(safe_kind)<=80:
+            kind=safe_kind
         RECENT_ERRORS.append(f"{datetime.now(timezone.utc):%H:%M:%S} UTC | {record.levelname} | {record.funcName} | {kind}")
 
 logging.getLogger().addHandler(SafeErrorBuffer(level=logging.WARNING))
@@ -1591,55 +1594,88 @@ async def audio_info_request(u,c,movie_id):
         return
     if not await subscription_ok(u,c,movie_id):
         return
-    service=c.bot_data.get("audio_info_service")
-    if not service or not service.available:
-        await m.reply_text(unavailable_media_message(uid,"Audio Info",require_web=False))
-        return
     rows=await db_query("SELECT name,file_id,kind,file_size,unique_file_id FROM catalogue WHERE id=%s",(movie_id,))
     if not rows or not rows[0][1] or not media_stream.video_candidate(rows[0][0],rows[0][2]):
         await m.reply_text("Audio Info unavailable for this file.")
         return
     row=rows[0]
+    name,fid,kind=row[:3]
     delivered=matching_delivery(u,row)
     if delivered is None:
         await m.reply_text("Request this file again and tap Audio Info below its delivery.")
         return
-    size=await recover_callback_size(u,movie_id,row)
+    # Successful delivery is the most reliable source for large file sizes.
+    size=getattr(delivered,"file_size",None)
+    if not isinstance(size,int) or size<=0:
+        size=await recover_callback_size(u,movie_id,row)
     if not size:
-        await m.reply_text("File size unavailable. Request the file again.")
+        await m.reply_text(audio_info.fallback_info(name,"File size unavailable. Request a new delivery."),protect_content=True)
+        return
+    service=c.bot_data.get("audio_info_service")
+    if not service or not service.available:
+        reason="Actual metadata service unavailable."
+        if is_admin(uid):
+            reason+=" "+unavailable_media_message(uid,"Audio Info",require_web=False)
+        await m.reply_text(audio_info.fallback_info(name,reason),protect_content=True)
+        return
+    cached=service.cached(fid,size)
+    if cached is not None:
+        await m.reply_text(audio_info.format_info(cached),protect_content=True)
         return
     if service.busy:
-        await m.reply_text("Another audio check is running. Try again shortly.")
+        await m.reply_text(audio_info.fallback_info(name,"Another audio check is running. Try again shortly."),protect_content=True)
         return
     service.busy=True
     try:
-        if service.cached(row[1],size) is None:
-            await m.reply_text("🎧 Checking actual audio and subtitle tracks…")
-        c.application.create_task(audio_info_worker(u,c,movie_id,tuple(row[:3])+(size,),service,delivered),update=u)
+        progress=await m.reply_text(audio_info.filename_info(name)+"\n\n⏳ Checking actual audio and subtitle tracks (up to 30 seconds)…",protect_content=True)
+        c.application.create_task(audio_info_worker(u,c,movie_id,(name,fid,kind,size),service,delivered,progress),update=u)
     except BaseException:
         service.busy=False
         raise
 
 
-async def audio_info_worker(u,c,movie_id,media,service,delivered):
+async def audio_info_result(m,progress,text):
+    # Replace the progress message so the final result is easy to find.
+    # If the message was removed or cannot be edited, send a separate result.
+    if progress is not None:
+        try:
+            await progress.edit_text(text)
+            return
+        except Exception:
+            logging.debug("Audio Info status edit unavailable")
+    await m.reply_text(text,protect_content=True)
+
+
+async def audio_info_worker(u,c,movie_id,media,service,delivered,progress=None):
     uid=u.effective_user.id
     m=u.effective_message
+    name,fid,kind,size=media
     try:
-        name,fid,kind,size=media
-        info=await service.inspect(name,fid,kind,size,fresh_id=getattr(delivered,"file_id",None))
+        try:
+            info=await service.inspect(name,fid,kind,size,fresh_id=getattr(delivered,"file_id",None),
+                delivery_ref=(uid,getattr(m,"message_id",None),getattr(delivered,"file_unique_id",None)))
+            result=audio_info.format_info(info)
+        except Exception as exc:
+            error_kind=type(exc.__cause__ or exc).__name__
+            logging.warning("Audio metadata inspection unavailable (%s)",error_kind,extra={"safe_error_kind":error_kind})
+            result=audio_info.fallback_info(name)
+            if is_admin(uid):
+                result+="\nDiagnostic: "+error_kind
+        # Recheck access after reading, including on the fallback path.
         gate=await db_query("SELECT EXISTS(SELECT 1 FROM members WHERE id=%s AND expiry>%s),EXISTS(SELECT 1 FROM banned_users WHERE uid=%s),maintenance FROM bot_preferences WHERE id=1",(uid,int(time.time()),uid))
         current=await db_query("SELECT file_id FROM catalogue WHERE id=%s",(movie_id,))
         if (not gate or not gate[0][0] or (not is_admin(uid) and (gate[0][1] or gate[0][2])) or not current or current[0][0]!=fid):
-            await m.reply_text("Audio Info cancelled: access changed.")
+            await audio_info_result(m,progress,"Audio Info cancelled: access changed.")
             return
         if not await subscription_ok(u,c,movie_id):
+            await audio_info_result(m,progress,"Audio Info cancelled: complete the membership check and try again.")
             return
-        await m.reply_text(audio_info.format_info(info),protect_content=True)
+        await audio_info_result(m,progress,result)
     except asyncio.CancelledError:
         raise
     except Exception:
-        logging.warning("Audio metadata inspection unavailable")
-        await m.reply_text("🎧 Audio metadata could not be read from this file. Try again later. No language has been guessed.")
+        logging.warning("Audio Info response unavailable")
+        await audio_info_result(m,progress,"Audio Info could not be completed. Please try again.")
     finally:
         service.busy=False
 
@@ -1670,11 +1706,11 @@ async def deliver_file(u,c,movie_id,batch_key=None):
         if send:
             enabled,minutes=(await db_query("SELECT enabled,minutes FROM delete_settings WHERE id=1"))[0]
             caption="📂 JK • FILE DELIVERY\n\n"+extras.utf16_limit(n or "Untitled",650)+"\n\n"+("💎 Premium Access" if is_premium else "📁 Catalogue File")
-            if enabled:
+            if enabled and not is_premium:
                 caption+=f"\n⚠️ This message will be deleted after {minutes} minutes."
             protected=(await db_query("SELECT protect FROM search_preferences WHERE id=1"))[0][0]
             keys=await file_action_keys(c,uid,movie_id,n,fid,kind,file_size,protected,enabled,minutes,is_premium)
-            if media_stream.video_candidate(n,kind):
+            if not is_premium and media_stream.video_candidate(n,kind):
                 caption+=("\n🔒 Browser access disabled by file protection." if protected else "\n🔗 Copy browser links before chat auto-delete. Permanent sharing is controlled by the admin.")
             caption=extras.add_caption(caption,c)
             sent=await send(fid,caption=caption,protect_content=protected,reply_markup=InlineKeyboardMarkup(keys),**media_spoilers.send_kwargs(c,kind))

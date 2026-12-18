@@ -90,7 +90,9 @@ class TestMediaSpoilers(unittest.IsolatedAsyncioTestCase):
                     self.assertTrue(await bot.deliver_file(u,c,42))
                 kwargs=getattr(m,"reply_"+kind).await_args.kwargs
                 self.assertTrue(kwargs["protect_content"])
-                self.assertIn("10 minutes",kwargs["caption"])
+                self.assertTrue(kwargs["caption"].endswith("💎 Premium Access"))
+                self.assertNotIn("10 minutes",kwargs["caption"])
+                self.assertNotIn("Browser access disabled",kwargs["caption"])
                 self.assertEqual(kwargs["reply_markup"].inline_keyboard[0][0].callback_data,"browser:watch:42")
                 if kind=="document":
                     self.assertNotIn("has_spoiler",kwargs)

@@ -104,3 +104,73 @@ class RealAudioTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(result["audio"][0]["language"],"Hindi")
             self.assertGreaterEqual(max(calls),80)
             self.assertLessEqual(len(calls),3)
+
+
+class AudioRecoveryTests(unittest.IsolatedAsyncioTestCase):
+    def test_filename_fallback_does_not_claim_verified_tracks(self):
+        message=ai.fallback_info("Sample_2022_HEVC_DDP5_1_Hindi.mkv")
+        self.assertIn("Language tags: Hindi",message)
+        self.assertIn("Dolby Digital Plus",message)
+        self.assertIn("Channel tag: 5.1",message)
+        self.assertIn("unverified",message)
+        self.assertNotIn("Read from actual file metadata",message)
+        self.assertIn("Language tags: Not specified",ai.filename_info("Unknown.mp4"))
+
+    async def test_worker_edits_status_after_failure(self):
+        m=NS(reply_text=AsyncMock(),message_id=33)
+        status=NS(edit_text=AsyncMock())
+        u=NS(effective_user=NS(id=202),effective_message=m)
+        service=NS(busy=True,inspect=AsyncMock(side_effect=TimeoutError))
+        with patch.object(bot,"db_query",AsyncMock(side_effect=[[(True,False,False)],[("file",)]])),patch.object(bot,"subscription_ok",AsyncMock(return_value=True)):
+            await bot.audio_info_worker(u,NS(),42,("Sample.Hindi.mkv","file","document",20),service,NS(file_id="fresh",file_unique_id="unique"),status)
+        status.edit_text.assert_awaited_once()
+        self.assertIn("unverified",status.edit_text.await_args.args[0])
+        self.assertEqual(service.inspect.await_args.kwargs["delivery_ref"],(202,33,"unique"))
+        m.reply_text.assert_not_awaited()
+        self.assertFalse(service.busy)
+
+    async def test_worker_never_outputs_fallback_after_access_revocation(self):
+        m=NS(reply_text=AsyncMock(),message_id=33)
+        status=NS(edit_text=AsyncMock())
+        u=NS(effective_user=NS(id=202),effective_message=m)
+        service=NS(busy=True,inspect=AsyncMock(side_effect=TimeoutError))
+        with patch.object(bot,"db_query",AsyncMock(side_effect=[[(False,False,False)],[("file",)]])):
+            await bot.audio_info_worker(u,NS(),42,("Sample.Hindi.mkv","file","document",20),service,NS(file_id="fresh"),status)
+        self.assertEqual(status.edit_text.await_args.args[0],"Audio Info cancelled: access changed.")
+        self.assertFalse(service.busy)
+
+    async def test_retries_validated_refreshed_id_for_gigabyte_file(self):
+        header=b"\x1a\x45\xdf\xa3"+b"\x00"*(CHUNK-4)
+        calls=[]
+        async def chunks(fid,offset,limit):
+            calls.append(fid)
+            if fid!="refreshed":
+                raise IOError("stale reference")
+            yield header
+        medium=NS(file_id="refreshed",file_unique_id="unique")
+        client=NS(stream_media=chunks,get_messages=AsyncMock(return_value=NS(document=medium)))
+        service=ai.AudioInfoService(NS(slots=asyncio.Semaphore(1),get_client=AsyncMock(return_value=client)))
+        actual={"audio":[{"language":"Hindi","codec":"AAC","channels":2,"layout":"stereo"}],"subtitles":[]}
+        with patch.object(ai,"probe",AsyncMock(return_value=actual)):
+            result=await service.inspect("Sample.mkv","old","document",4_000_000_000,fresh_id="fresh",delivery_ref=(202,33,"unique"))
+        self.assertEqual(result,actual)
+        self.assertEqual(calls,["fresh","refreshed"])
+        self.assertEqual(client.get_messages.await_args.args,(202,33))
+        self.assertEqual(await ai.refreshed_file_id(client,(202,33,"different")),None)
+
+    async def test_request_uses_delivered_size_and_immediate_status(self):
+        status=NS(edit_text=AsyncMock())
+        m=NS(reply_text=AsyncMock(return_value=status),document=NS(file_id="fresh",file_unique_id="unique",file_size=4_000_000_000))
+        u=NS(effective_chat=NS(type="private"),effective_user=NS(id=202),effective_message=m)
+        service=NS(available=True,busy=False,cached=lambda *_:None)
+        captured=[]
+        def create_task(coro,**kwargs):
+            captured.append(coro)
+        ctx=NS(bot_data={"audio_info_service":service},application=NS(create_task=create_task))
+        with patch.object(bot,"active",return_value=True),patch.object(bot,"subscription_ok",AsyncMock(return_value=True)),patch.object(bot,"db_query",AsyncMock(return_value=[("Sample.Hindi.mkv","old","document",1,"unique")])),patch.object(bot,"audio_info_worker",AsyncMock()) as worker:
+            await bot.audio_info_request(u,ctx,42)
+            self.assertEqual(worker.call_args.args[3][3],4_000_000_000)
+            self.assertIn("Checking actual",m.reply_text.await_args.args[0])
+            self.assertIn("Filename tags (unverified)",m.reply_text.await_args.args[0])
+            for coro in captured:
+                coro.close()
