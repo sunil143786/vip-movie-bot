@@ -4,3 +4,4 @@ pyrofork==2.3.45
 
 Pillow>=11.3,<14
 aiohttp>=3.10,<4
+cryptography>=44,<50

@@ -294,7 +294,7 @@ class StreamService:
             return response
 
 
-def create_web_app(ptb,service,secret):
+def create_web_app(ptb,service,secret,factory=None):
     async def health(request):
         return web.Response(text="OK")
 
@@ -331,17 +331,27 @@ def create_web_app(ptb,service,secret):
     application.router.add_get("/",health)
     application.router.add_get("/healthz",health)
     application.router.add_post("/telegram",telegram_webhook)
-    application.router.add_get("/watch/{token}",service.watch)
-    application.router.add_get("/media/{token}",service.transfer)
-    application.router.add_get("/download/{token}",service.transfer)
+    if service is not None:
+        application.router.add_get("/watch/{token}",service.watch)
+        application.router.add_get("/media/{token}",service.transfer)
+        application.router.add_get("/download/{token}",service.transfer)
+    if factory is not None:
+        factory.attach(application)
     return application
 
 
 async def run_webhook_and_media(ptb,sql,admin_id,startup,shutdown):
     """Use the existing Koyeb HTTPS webhook and port with extra browser routes."""
     secret=os.environ["WEBHOOK_SECRET"]
-    service=StreamService(ptb.bot,sql,admin_id)
-    web_app=create_web_app(ptb,service,secret)
+    import group_clone
+    service=StreamService(ptb.bot,sql,admin_id) if configured() else None
+    # CLONE_FACTORY_KEY enables the factory only on this original service.
+    factory=None
+    if group_clone.configured(browser_base()):
+        main_id=int(os.environ["BOT_TOKEN"].split(":")[0])
+        factory=group_clone.Factory(sql,browser_base(),group_clone.factory_key(),main_id,ptb.bot)
+        ptb.bot_data["group_clone_factory"]=factory
+    web_app=create_web_app(ptb,service,secret,factory)
     runner=web.AppRunner(web_app,access_log=None,shutdown_timeout=5)
     stop=asyncio.Event()
     loop=asyncio.get_running_loop()
@@ -351,8 +361,9 @@ async def run_webhook_and_media(ptb,sql,admin_id,startup,shutdown):
     try:
         await ptb.initialize()
         initialized=True
-        ptb.bot_data["media_service"]=service
-        ptb.bot_data["stream_server"]=True
+        if service is not None:
+            ptb.bot_data["media_service"]=service
+            ptb.bot_data["stream_server"]=True
         await startup(ptb)
         await ptb.start()
         await runner.setup()
@@ -374,7 +385,10 @@ async def run_webhook_and_media(ptb,sql,admin_id,startup,shutdown):
         if ptb.running:
             await ptb.stop()
         await shutdown(ptb)
-        await service.close()
+        if service is not None:
+            await service.close()
+        if factory is not None:
+            await factory.close()
         if initialized:
             await ptb.shutdown()
         for sig in (signal.SIGINT,signal.SIGTERM):

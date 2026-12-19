@@ -7,6 +7,12 @@ import usage_examples
 
 # Command, argument hint (not part of Telegram's command name), description.
 MEMBER_SECTIONS = (
+    ("🤖 Group Clone Bot", (
+        ("clone", "", "Open the secure group clone setup"),
+        ("clonebot", "", "Connect and manage your own group clone on the main server"),
+        ("clonerelease", "CONFIRM", "Disconnect your expired or unpaid group clone"),
+        ("delclone", "USERNAME CONFIRM", "Disconnect your own expired or unpaid clone"),
+    )),
     ("🤖 AI & Developer Studio", (
         ("studio", "", "Open the manual service studio"),
         ("botsetup", "", "Request a custom bot setup"),
@@ -77,6 +83,11 @@ MEMBER_SECTIONS = (
 )
 
 ADMIN_SECTIONS = (
+    ("🤖 Group Clone Plans", (
+        ("setcloneprice", "7D 30D 90D 365D", "Set clone prices in Stars; zero disables a plan"),
+        ("cloneusers", "", "List clone slots and status without tokens"),
+        ("cloneadminrelease", "USER_ID CONFIRM", "Disconnect an expired or unpaid clone, never an active paid clone"),
+    )),
     ("🤖 Studio Order Management", (
         ("serviceorders", "[ORDER_ID]", "Review custom service orders"),
         ("servicequote", "ORDER_ID STARS ESTIMATE", "Set price and delivery estimate before payment"),
@@ -296,6 +307,9 @@ def features_text():
         "✅ Favourite Actors\n"
         "✅ Report File (quality, audio, wrong file, playback)\n"
         "✅ Live Bot Status\n"
+        "✅ Own Group Clone Bot (secure token setup; shared hosting)\n"
+        "✅ Clone-specific group filters, welcome & Force Subscribe\n"
+        "✅ Configurable paid Clone Plans & automatic expiry\n"
         "✅ AI & Developer Studio (manual orders)\n"
         "✅ Custom Bot Setup Service\n"
         "✅ AI Logo Maker • manual delivery\n"

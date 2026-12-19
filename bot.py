@@ -31,6 +31,7 @@ import chat_cleanup
 import member_plus
 import sponsored_ads
 import developer_studio
+import group_clone
 from search_filters import FILTERS, PAGE_SIZE, build_where, filter_label
 from font_styles import generate_styles, MAX_FONT_TEXT, FONT_TTL
 from voice_generator import synthesize_voice, detect_language, validate_voice, VoiceError, VoiceBusy, MAX_VOICE_TEXT, VOICE_TTL, VOICE_LANGUAGES
@@ -207,6 +208,7 @@ def setup():
     vip_reactions.setup(sql)
     sponsored_ads.setup(sql)
     developer_studio.setup(sql)
+    group_clone.setup(sql)
     group_guard.setup(sql)
     media_spoilers.setup(sql)
     sql("CREATE TABLE IF NOT EXISTS support_rate (uid BIGINT PRIMARY KEY,last_sent BIGINT NOT NULL,day BIGINT NOT NULL,daily_count INTEGER NOT NULL)")
@@ -324,6 +326,7 @@ def home(username,lang="en",sponsor=None):
         [InlineKeyboardButton(t("🆕 ʀᴇᴄᴇɴᴛ ꜰɪʟᴇs","🆕 नई फ़ाइलें"),callback_data="all",style="primary"),
          InlineKeyboardButton(t("ℹ️ ᴀʙᴏᴜᴛ ʙᴏᴛ","ℹ️ जानकारी"),callback_data="about")],
         [InlineKeyboardButton(t("⚡ ᴀᴅᴠᴀɴᴄᴇᴅ ꜰᴇᴀᴛᴜʀᴇs","⚡ एडवांस सुविधाएँ"),callback_data="advanced",style="primary")],
+        [group_clone.button()],
         [developer_studio.menu_button()],
         sponsored_ads.menu(),
         *([[sponsor]] if sponsor else []),
@@ -344,6 +347,7 @@ def advanced_menu(lang="en"):
         *extras.menu(lang),
         *operations.menu(lang),
         *member_plus.menu(lang),
+        [group_clone.button()],
         [developer_studio.menu_button()],
         sponsored_ads.menu(),
         [InlineKeyboardButton(t("💬 sᴜᴘᴘᴏʀᴛ","💬 सहायता"),callback_data="support")],
@@ -366,6 +370,7 @@ async def features_page(u,c):
     keys=[
         [InlineKeyboardButton("📋 All Commands",callback_data="commands")],
         [InlineKeyboardButton("⚡ Advanced Features",callback_data="advanced")],
+        [group_clone.button()],
         [developer_studio.menu_button()],
         sponsored_ads.menu(),
         [InlineKeyboardButton("💎 Premium",callback_data="plans"),InlineKeyboardButton("♻️ Verify",callback_data="verify")],
@@ -1156,6 +1161,9 @@ async def buttons(u,c):
     await q.answer()
     uid=u.effective_user.id
     d=q.data
+    if d.startswith(group_clone.PREFIX):
+        await group_clone.callback(u,c,db_query,is_admin)
+        return
     if d.startswith(developer_studio.PREFIX):
         await developer_studio.callback(u,c,db_query,is_admin)
         return
@@ -2950,6 +2958,7 @@ async def admin_panel(m,edit=False):
     keys.append([InlineKeyboardButton("📊 VIP Dashboard",callback_data="adm:dashboard")])
     keys.append([InlineKeyboardButton("📢 Manage Sponsored Ads",callback_data="sponsor:admin")])
     keys.append([InlineKeyboardButton("🤖 Manage Studio Orders",callback_data="studio:admin")])
+    keys.append([InlineKeyboardButton("💰 Clone Bot Plans",callback_data="gc:prices")])
     keys.append([InlineKeyboardButton("🔗 Permanent Sharing: "+("ON" if share_links else "OFF"),callback_data="adm:sharelinks",style="success" if share_links else "primary")])
     keys.append([InlineKeyboardButton("🧾 Legacy QR Check",callback_data="adm:paymentqr")])
     keys.append([InlineKeyboardButton("🛡 Extra Features",callback_data="adm:extras"),InlineKeyboardButton("📋 All Commands",callback_data="commands")])
@@ -3596,6 +3605,9 @@ async def startup(app):
 
 async def stars_checkout(u,c):
     q=u.pre_checkout_query
+    if q.invoice_payload.startswith(group_clone.PREFIX):
+        await group_clone.checkout(q,db_query)
+        return
     if q.invoice_payload.startswith(developer_studio.PREFIX):
         await developer_studio.checkout(q,db_query)
         return
@@ -3611,6 +3623,9 @@ async def stars_checkout(u,c):
 
 async def stars_paid(u,c):
     p=u.effective_message.successful_payment
+    if p.invoice_payload.startswith(group_clone.PREFIX):
+        await group_clone.paid(u,c,db_query,ADMIN)
+        raise ApplicationHandlerStop
     if p.invoice_payload.startswith(developer_studio.PREFIX):
         await developer_studio.paid(u,c,db_query,ADMIN)
         raise ApplicationHandlerStop
@@ -3804,6 +3819,16 @@ async def sponsor_command(u,c):
 async def studio_command(u,c):
     await developer_studio.command(u,c,db_query,is_admin,ADMIN)
 
+async def group_clone_command(u,c):
+    if group_clone.private(u) and any(group_clone.TOKEN_RE.fullmatch(v) for v in (c.args or [])):
+        try:
+            await u.effective_message.delete()
+        except Exception:
+            pass
+        await c.bot.send_message(u.effective_user.id,"Never send a bot token in Telegram chat. If you sent one, revoke it in BotFather and open /clone to use the secure setup page.")
+        return
+    await group_clone.command(u,c,db_query,is_admin)
+
 def main():
     from psycopg_pool import ConnectionPool
     global DB_POOL
@@ -3829,7 +3854,7 @@ def run_bot():
     with connection as db:
         clone_setup.claim_database(db,bot_id,is_clone)
     setup()
-    use_stream=media_stream.configured()
+    use_stream=media_stream.configured() or group_clone.configured(media_stream.browser_base())
     builder=Application.builder().bot(chat_cleanup.make_bot(token,db_query,CLEANUP_EXCLUDED,ADMIN)).concurrent_updates(UserUpdateProcessor()).post_init(startup).post_stop(shutdown_delete)
     app=(builder.updater(None) if use_stream else builder).build()
     app.add_handler(MessageHandler(filters.UpdateType.MESSAGE & (filters.ChatType.PRIVATE | filters.ChatType.GROUPS),chat_cleanup.incoming_handler(db_query,CLEANUP_EXCLUDED)),group=-5)
@@ -3843,6 +3868,7 @@ def run_bot():
     app.add_handler(CommandHandler("paysupport",paysupport),group=-2)
     app.add_handler(MessageHandler(filters.ChatType.PRIVATE | filters.ChatType.GROUPS,access_guard),group=-1)
     app.add_handler(CallbackQueryHandler(access_guard),group=-1)
+    app.add_handler(CommandHandler(["clone","clonebot","setcloneprice","clonerelease","delclone","cloneusers","cloneadminrelease"],group_clone_command))
     app.add_handler(CommandHandler(["studio","botsetup","logomaker","aivoice","serviceorder","myservices","serviceorders","servicequote","servicereject","servicedeliver","servicerefund"],studio_command))
     app.add_handler(CommandHandler(["advertise","adrequest","myads","sponsors","ads","adapprove","adreject","adstop"],sponsor_command))
     app.add_handler(CommandHandler("post",post_command))

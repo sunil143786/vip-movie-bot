@@ -5,6 +5,11 @@ from zoneinfo import ZoneInfo
 # Examples use generic sample IDs, placeholders or a fictional catalogue title.
 # Dates for time-sensitive commands are calculated when help is displayed.
 EXAMPLES = {
+    "setcloneprice": ("7D 30D 90D 365D", "/setcloneprice 7 30 60 120", "Example Stars prices, not defaults. Zero disables the corresponding plan."),
+    "cloneadminrelease": ("USER_ID CONFIRM", "/cloneadminrelease 123456789 CONFIRM", "Use the real member ID from /cloneusers; only expired or unpaid clones can be released."),
+    "delclone": ("USERNAME CONFIRM", "/delclone @MyNewBot CONFIRM", "Use your own clone username. Only disconnect expired or unpaid clones."),
+    "clonerelease": ("CONFIRM", "/clonerelease CONFIRM", "Disconnect your expired or unpaid clone; active paid orders and unresolved checkouts are protected."),
+
     "serviceorder": ("TYPE | REQUIREMENTS", "/serviceorder logo | JK Art Studio, black and gold circular logo", "Types: bot, logo, voice. Manual review and quote. Never submit secrets."),
     "serviceorders": ("[ORDER_ID]", "/serviceorders 12", "Use the real studio order ID, or omit it for the latest orders."),
     "servicequote": ("ORDER_ID STARS ESTIMATE", "/servicequote 12 150 2 days", "Example only. Choose the real ID, Stars price and delivery estimate."),
