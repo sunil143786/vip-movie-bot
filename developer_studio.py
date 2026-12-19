@@ -142,7 +142,6 @@ async def list_admin(m,db,value=""):
         await m.reply_text(f"🤖 STUDIO ORDER #{i}\nMember ID: {uid}\nService: {SERVICES[kind]}\nState: {state.upper()}\n"
             f"Price: {str(price)+' Stars' if price else 'Not quoted'}\nEstimate: {estimate or 'Not set'}\n\n"
             f"Requirements:\n{brief}\n\n"
-            f"Quote: /servicequote {i} 150 2 days (sample price and estimate)\n"
             f"Reject unpaid: /servicereject {i}\n"
             f"Deliver paid: reply to your finished file/text with /servicedeliver {i}\n"
             f"Refund paid: /servicerefund {i} CONFIRM",
@@ -339,7 +338,7 @@ async def paid(u,c,db,owner):
             (p.telegram_payment_charge_id,i,uid,p.total_amount))
     if rows:
         kind,estimate=rows[0]
-        await u.effective_message.reply_text(f"✅ Payment confirmed for {SERVICES[kind]} order #{i}. Admin will prepare your work. Estimated delivery: {estimate}. Track via /myservices.")
+        await u.effective_message.reply_text(f"✅ Payment confirmed for {SERVICES[kind]} order #{i}. Admin will prepare your work. Estimated delivery: {estimate}. Contact /support with the order number.")
         await notify(c.bot,owner,f"⭐ Studio order #{i} paid {p.total_amount} Stars. Review using /serviceorders {i}; deliver manually when ready.")
     else:
-        await u.effective_message.reply_text("Payment already processed or needs review. Check /myservices and contact /paysupport if needed.")
+        await u.effective_message.reply_text("Payment already processed or needs review. Contact /paysupport if needed.")

@@ -7,26 +7,6 @@ import usage_examples
 
 # Command, argument hint (not part of Telegram's command name), description.
 MEMBER_SECTIONS = (
-    ("🤖 Group Clone Bot", (
-        ("clone", "", "Open the secure group clone setup"),
-        ("clonebot", "", "Connect and manage your own group clone on the main server"),
-        ("clonerelease", "CONFIRM", "Disconnect your expired or unpaid group clone"),
-        ("delclone", "USERNAME CONFIRM", "Disconnect your own expired or unpaid clone"),
-    )),
-    ("🤖 AI & Developer Studio", (
-        ("studio", "", "Open the manual service studio"),
-        ("botsetup", "", "Request a custom bot setup"),
-        ("logomaker", "", "Request an original logo design"),
-        ("aivoice", "", "Request a natural voice recording"),
-        ("serviceorder", "TYPE | REQUIREMENTS", "Submit a manual studio service request"),
-        ("myservices", "", "Track, accept and pay service quotes or cancel unpaid orders"),
-    )),
-    ("📢 Sponsored Promotions", (
-        ("advertise", "", "See sponsored placement prices and booking steps"),
-        ("adrequest", "DAYS | TITLE | HTTPS_URL", "Request a reviewed sponsored ad"),
-        ("myads", "", "View, pay or cancel your unpaid ad orders"),
-        ("sponsors", "", "Browse active sponsored ads"),
-    )),
     ("🏠 Main menu & search", (
         ("start", "", "Open the welcome menu"),
         ("help", "", "Show every bot feature"),
@@ -35,7 +15,7 @@ MEMBER_SECTIONS = (
         ("allcommands", "", "List available commands"),
         ("about", "", "About this bot"),
         ("search", "TITLE", "Search the catalogue"),
-        ("movies", "[TITLE]", "Browse or search catalogue files"),
+        ("movies", "TITLE", "Search catalogue files"),
         ("smartsearch", "", "Smart search and spelling suggestions"),
         ("details", "[TITLE]", "Catalogue title, file details and trailer search"),
         ("post", "[TITLE]", "Create a text post and manually publish to your authorized channel"),
@@ -77,30 +57,11 @@ MEMBER_SECTIONS = (
         ("recommend", "", "See saved and popular catalogue suggestions"),
         ("leaderboard", "", "See anonymous referral ranking"),
         ("feedback", "", "Rate the bot from one to five"),
-        ("tickets", "", "View your private support ticket statuses"),
         ("announcements", "", "Opt in or out of scheduled announcements"),
     )),
 )
 
 ADMIN_SECTIONS = (
-    ("🤖 Group Clone Plans", (
-        ("setcloneprice", "7D 30D 90D 365D", "Set clone prices in Stars; zero disables a plan"),
-        ("cloneusers", "", "List clone slots and status without tokens"),
-        ("cloneadminrelease", "USER_ID CONFIRM", "Disconnect an expired or unpaid clone, never an active paid clone"),
-    )),
-    ("🤖 Studio Order Management", (
-        ("serviceorders", "[ORDER_ID]", "Review custom service orders"),
-        ("servicequote", "ORDER_ID STARS ESTIMATE", "Set price and delivery estimate before payment"),
-        ("servicereject", "ORDER_ID", "Decline an unpaid service order"),
-        ("servicedeliver", "ORDER_ID", "Reply to your own finished text or file to deliver paid work"),
-        ("servicerefund", "ORDER_ID CONFIRM", "Refund a paid service order in full when appropriate"),
-    )),
-    ("📣 Sponsored Ads", (
-        ("ads", "[AD_ID]", "Review sponsor orders"),
-        ("adapprove", "AD_ID", "Approve a lawful ad before payment"),
-        ("adreject", "AD_ID", "Reject an unpaid ad"),
-        ("adstop", "AD_ID", "Stop a paid ad and review payment support"),
-    )),
     ("⚙️ Administration", (
         ("admin", "", "Open admin control panel and Extra Features"),
         ("dashboard", "", "View VIP and usage statistics"),
@@ -250,7 +211,7 @@ def features_text():
         "✅ Movie / Series Search\n"
         "✅ Smart Search & spelling suggestions\n"
         "✅ Language, Quality, Year, Season & Episode filters\n"
-        "✅ Recent & Trending\n"
+        "✅ Trending\n"
         "✅ Result links / buttons\n"
         "✅ Direct Page Jump (tap JUMP PAGE; actual page count)\n"
         "✅ Number keypad, First / Last & Back / Next\n"
@@ -298,7 +259,7 @@ def features_text():
         "✅ Recommended files\n"
         "✅ Anonymous Referral Leaderboard\n"
         "✅ Feedback / Rate Bot (1–5 stars)\n"
-        "✅ Private Support Tickets\n"
+
         "✅ Opt-in Announcements\n"
         "✅ English / Hindi / Tamil / Telugu menus\n"
         "✅ Movie Requests & private match notifications\n"
@@ -307,16 +268,6 @@ def features_text():
         "✅ Favourite Actors\n"
         "✅ Report File (quality, audio, wrong file, playback)\n"
         "✅ Live Bot Status\n"
-        "✅ Own Group Clone Bot (secure token setup; shared hosting)\n"
-        "✅ Clone-specific group filters, welcome & Force Subscribe\n"
-        "✅ Configurable paid Clone Plans & automatic expiry\n"
-        "✅ AI & Developer Studio (manual orders)\n"
-        "✅ Custom Bot Setup Service\n"
-        "✅ AI Logo Maker • manual delivery\n"
-        "✅ Natural AI Voice • manual delivery\n"
-        "✅ Service quotes, Stars checkout & order tracking\n"
-        "✅ Sponsored Ads & Paid Promotion\n"
-        "✅ Admin-reviewed Stars ad booking & automatic expiry\n"
         "✅ Manual text post • title, year, details & Get File (all members)\n"
         "✅ Post to Channel • remember your verified channel; Change Channel anytime\n"
         "✅ Get File & Get Premium buttons on channel posts\n"

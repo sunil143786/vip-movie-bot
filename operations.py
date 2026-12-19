@@ -55,7 +55,7 @@ def menu(lang="en"):
     return [
         [B(tr(lang,"⏯ Last File","⏯ पिछली फ़ाइल"),callback_data="ops:last"), B(tr(lang,"⭐ Recommended","⭐ सुझाव"),callback_data="ops:recommend")],
         [B(tr(lang,"🏆 Referral Rank","🏆 रेफ़रल रैंक"),callback_data="ops:leaderboard"), B(tr(lang,"⭐ Feedback","⭐ फ़ीडबैक"),callback_data="ops:feedback")],
-        [B(tr(lang,"🎫 My Tickets","🎫 मेरे टिकट"),callback_data="ops:tickets"), B(tr(lang,"📢 Announcements","📢 घोषणाएँ"),callback_data="ops:announcements")],
+        [B(tr(lang,"📢 Announcements","📢 घोषणाएँ"),callback_data="ops:announcements")],
     ]
 
 

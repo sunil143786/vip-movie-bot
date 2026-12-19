@@ -168,57 +168,7 @@ class Factory:
                             content_type="text/html",headers=HEADERS)
 
     async def connect(self,request):
-        nonce=request.match_info["nonce"]
-        if not NONCE_RE.fullmatch(nonce):
-            return self.webpage("Invalid or expired link.")
-        found=await self.db("SELECT uid FROM group_clone_bots WHERE nonce_hash=%s AND nonce_expiry>%s AND bot_id IS NULL",(digest(nonce),int(time.time())))
-        if not found:
-            return self.webpage("Link expired or already used. Open /clonebot in the main bot.")
-        if request.method=="GET":
-            return self.webpage("This one-use setup page expires in 10 minutes.",True)
-        if request.content_length is None or request.content_length>4096:
-            return self.webpage("Invalid form.")
-        form=await request.post()
-        token=str(form.get("token","")).strip()
-        if form.get("approve")!="yes" or not TOKEN_RE.fullmatch(token):
-            return self.webpage("Enter a valid new BotFather token and confirm authorization.",True)
-        async with self.enroll_lock:
-            try:
-                me=await self.api(token,"getMe")
-                bot_id=int(me["id"])
-                username=str(me["username"])
-                if bot_id==self.main_id or bot_id!=int(token.split(":")[0]) or not re.fullmatch(r"[A-Za-z0-9_]{5,32}",username):
-                    return self.webpage("Use a different new bot.",True)
-                info=await self.api(token,"getWebhookInfo")
-                if info.get("url"):
-                    return self.webpage("This bot already has a webhook. Use a fresh bot; the existing webhook was not changed.",True)
-                conflict=await self.db("SELECT 1 FROM group_clone_bots WHERE bot_id=%s",(bot_id,))
-                if conflict:
-                    return self.webpage("That bot is already registered.")
-                rows=await self.db("""UPDATE group_clone_bots SET bot_id=%s,username=%s,token_cipher=%s,
-                    nonce_hash=NULL,nonce_expiry=0 WHERE nonce_hash=%s AND nonce_expiry>%s AND bot_id IS NULL RETURNING uid""",
-                    (bot_id,username,self.cipher.encrypt(token.encode()).decode(),digest(nonce),int(time.time())))
-                if not rows:
-                    return self.webpage("Link was already used.")
-                # Record token before installing the webhook so a restart or API
-                # failure can be repaired with an explicit private retry.
-                ready=await self.activate_webhook(rows[0][0])
-                if not ready:
-                    return self.webpage("Bot @"+username+" registered, but the connection is not ready. Open /clone and tap Retry Connection. No payment has been taken.")
-                if self.main_bot:
-                    try:
-                        await self.main_bot.send_message(rows[0][0],
-                            f"✅ @{username} connected!\n\nYour group clone is ready for plan selection. No payment has been taken.",
-                            reply_markup=InlineKeyboardMarkup([
-                                [InlineKeyboardButton("Choose Clone Plan",callback_data=PREFIX+"menu")],
-                                [InlineKeyboardButton("Open My Bot",url="https://t.me/"+username)],
-                            ]))
-                    except Exception:
-                        logging.warning("Clone confirmation notification unavailable")
-                return self.webpage("Success! @"+username+" is connected. Return to the main bot to choose its plan. No payment has been taken.")
-            except Exception:
-                logging.warning("Clone enrollment needs review")
-                return self.webpage("Setup could not be completed. Return to /clonebot; if registered, use Retry Connection. No payment has been taken.")
+        return self.webpage("New clone registrations are closed. Contact the main bot support for previous subscriptions.")
 
     async def activate_webhook(self,uid):
         rows=await self.db("SELECT bot_id,token_cipher FROM group_clone_bots WHERE uid=%s AND bot_id IS NOT NULL",(uid,))
@@ -606,7 +556,7 @@ async def paid(u,c,db,owner):
             FROM paid WHERE b.uid=paid.uid AND b.bot_id=paid.bot_id RETURNING b.username,b.expires""",
             (p.telegram_payment_charge_id,p.invoice_payload,uid,p.total_amount,now))
     if rows:
-        await u.effective_message.reply_text("✅ Clone payment confirmed. Open /clonebot and add your clone to your group as admin. Use /clonegroup, then /clonehelp in the group.")
+        await u.effective_message.reply_text("✅ Clone payment confirmed. Your existing connected clone has been credited. Add it to your group as admin. Use /clonegroup, then /clonehelp in the group.")
         try:
             await c.bot.send_message(owner,f"⭐ Clone subscription confirmed for @{rows[0][0]} • {p.total_amount} Stars.")
         except Exception:

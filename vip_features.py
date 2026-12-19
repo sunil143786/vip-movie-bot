@@ -141,7 +141,7 @@ async def alert_worker_once(bot,db,now=None):
         claimed=await db("UPDATE vip_user_settings SET alert_cursor=%s,alert_next=%s WHERE uid=%s AND alerts AND alert_cursor=%s AND alert_next<=%s RETURNING uid",(end,now+86400,uid,cursor,now))
         if not claimed or not rows: continue
         try:
-            await bot.send_message(uid,tr(lang,"🔔 New catalogue additions","🔔 नई फ़ाइलें")+"\n\n"+"\n".join("• "+(r[0] or "Video")[:100] for r in rows),reply_markup=M([[B(tr(lang,"Recent files","नई फ़ाइलें"),callback_data="all"),B(tr(lang,"Alert settings","सूचना सेटिंग"),callback_data="vf:alerts")]]))
+            await bot.send_message(uid,tr(lang,"🔔 New catalogue additions","🔔 नई फ़ाइलें")+"\n\n"+"\n".join("• "+(r[0] or "Video")[:100] for r in rows),reply_markup=M([[B(tr(lang,"Alert settings","सूचना सेटिंग"),callback_data="vf:alerts")]]))
         except Exception:
             # Blocked/failed sends do not trigger bursts of retry messages.
             pass

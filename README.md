@@ -82,7 +82,7 @@ exposed. Docker installs the required dependencies automatically.
 
 ## Retired features
 
-Gift VIP and Clone Bot are no longer offered in the bot menus or command lists.
+Gift VIP, Create Clone Bot, AI & Developer Studio (Bot Setup, AI Logo Maker, Natural AI Voice, My Orders), Advertise, Sponsored, Recent Files and My Tickets are no longer offered in member menus or command lists. New service, clone and advertising bookings and payments are disabled, including old checkout buttons. The existing Premium offline text-to-speech tool is unaffected. Support still works.
 Previously issued Stars invoices still settle to their original recipient, and
 existing VIP memberships are unchanged. Previously deployed independent bots
 retain their database ownership and webhook safety checks. No database deletion
@@ -182,7 +182,7 @@ No new deployment variables are needed. The Features button and /commands list i
 - **Recommended** (/recommend): saved catalogue items and seven-day popularity, excluding the user's enabled recent history. No external suggestions or playback tracking.
 - **Referral Leaderboard** (/leaderboard): anonymous qualifying referral scores and the current user's own rank. No member identities are published.
 - **Rate Bot** (/feedback): a 1–5 rating per user, editable; the admin dashboard aggregates ratings. Send written feedback through Support.
-- **Support Tickets** (/support, /tickets): privately relay each question to the owner with a ticket number, allow owner reply/close, and display status to its owner. Only status, user ID and timestamps are stored; message bodies are not stored in the database or sent to a log channel. Existing legacy support Reply buttons remain functional. Ticket metadata expires after 90 days.
+- **Support** (/support): privately relay each question to the owner with a ticket number and allow owner reply/close. The separate member ticket list is retired. Only status, user ID and timestamps are stored; message bodies are not stored in the database or sent to a log channel. Existing legacy support Reply buttons remain functional. Ticket metadata expires after 90 days.
 - **Announcements** (/announcements): optional member subscription to scheduled announcements, off by default.
 - **Languages**: English, Hindi, Tamil, Telugu welcome/menu selection. Older screens, technical messages and some prompts stay in English/Hindi.
 
@@ -201,7 +201,7 @@ New settings, counters, ratings, ticket metadata, subscriptions and schedule dat
 No additional deployment variables, tokens or payment credentials are required.
 Use the existing service and database; new tables/columns are additive.
 
-The compact /start menu has one **⚡ Advanced Features** button for Smart Search, Movie Details, Watchlist, History, Redeem Code, New Movie Alerts, Language, My VIP, Discount Coupon, Coming Soon, Surprise Me, Free Trial, Refer & Earn, Bot Status, Last File, Recommended, Referral Rank, Feedback, My Tickets, Announcements and Support. A Back button returns to the main menu. Existing commands and shortcuts in other relevant screens (such as Premium and file delivery) still work. The Features help page links to this submenu and keeps the full feature list. My Tickets includes a Hindi/English usage guide, sample support question, ticket status explanations, refresh, and a Create New Ticket button. The sample is instructional, never a real support ticket.
+The compact /start menu has one **⚡ Advanced Features** button for Smart Search, Movie Details, Watchlist, History, Redeem Code, New Movie Alerts, Language, My VIP, Discount Coupon, Coming Soon, Surprise Me, Free Trial, Refer & Earn, Bot Status, Last File, Recommended, Referral Rank, Feedback, Announcements and Support. A Back button returns to the main menu. Existing commands and shortcuts in other relevant screens (such as Premium and file delivery) still work. The Features help page links to this submenu and keeps the full feature list.
 
 | Member feature | Command / behavior |
 | --- | --- |
@@ -283,7 +283,7 @@ The compact /start menu has one **⚡ Advanced Features** button for Smart Searc
 
 - /start — Biisal-style welcome with your existing welcome photo, greeting, Add to
   Group, Features, Premium, Stylish Fonts, Voice, About, Request,
-  Recently Added and Trending. /help and /about open functional submenus. The
+  Trending. /help and /about open functional submenus. The
   bot's own JK branding and configured welcome text are retained. Free Access is
   not a separate start-menu button: file delivery still offers free verification
   or Premium when required, and /verify remains available.
@@ -525,43 +525,8 @@ The compact entry menu includes direct Support and moves Stylish Fonts, Voice, R
 - `/groupmod warn|mute|unmute|ban|unban` while replying to a member. Mute lasts 10 minutes; unban also accepts the user ID. Actions are scoped to the current group; administrator and bot targets are protected. No automatic bans. Existing movie search, welcome, auto-delete, VIP and payment behavior remain.
 
 
-## Sponsored Ads & Paid Promotion
+## Discontinued paid services — existing orders only
 
-No new environment variables. The bot creates a separate PostgreSQL ad-order table on startup; VIP prices, memberships and verification are unchanged.
+New clone, sponsored promotion and Studio service orders are closed. Their buttons and listed commands have been removed, and old payment invoices can no longer initiate a charge. Already-confirmed payments are still recorded; no customer data or paid membership is deleted. Old ad placements are no longer displayed. Review any remaining purchased ad time with the customer and arrange an appropriate refund through payment support. Existing paid group clones retain their original expiry and webhook service; new enrollment links are disabled. Keep any existing CLONE_FACTORY_KEY private and unchanged while existing clones need it.
 
-* **Advertise** / `/advertise`: 1 day = 50 Stars, 3 days = 130 Stars, 7 days = 250 Stars (introductory sample pricing, not INR). Payment is one-time, not recurring.
-* Example: `/adrequest 3 | My Art Channel | https://example.com` (replace the sample title and link).
-* Admin reviews the exact title and destination via `/ads` or `/ads 12`. Only approve lawful, authorized promotions. No spam, unauthorized media distribution or deceptive links.
-* `/adapprove 12` approves an unpaid request; `/adreject 12` rejects it. Members open `/myads` to pay using Telegram Stars or cancel an unpaid order.
-* A verified successful payment activates the separately labelled sponsorship for its purchased duration. Active ads appear in the private welcome rotation and the `/sponsors` directory; no unsolicited ad messages or group broadcasts. No guaranteed views or sales.
-* `/adstop 12` stops a paid ad; review any refund or unused-time claim via `/paysupport`. A checkout reservation prevents a second charge on the same order; an interrupted checkout requires payment support before retrying. All sample IDs should be replaced with real order IDs.
-* Features, All Commands, Advanced Features and the Admin Panel include the new controls.
-
-
-## AI & Developer Studio (manual services)
-
-No new environment variables or AI API calls. Existing VIP text-to-voice and all previous features remain unchanged. The studio is a manual order service, not an automatic AI generator. Members can open the studio from the welcome menu, Advanced Features or `/studio`.
-
-* Bot setup: `/serviceorder bot | A moderation bot for my book club`.
-* AI logo: `/serviceorder logo | JK Art Studio, black and gold circular logo`.
-* Natural voice: `/serviceorder voice | Hindi narrator: Welcome to my channel`.
-* Members must not send private bot tokens, database URLs, passwords, OTPs or API keys. Only lawful projects, original logos and authorized voices.
-* Admin reviews via `/serviceorders` or `/serviceorders 12`. Set your own price and delivery estimate: `/servicequote 12 150 2 days`. Numbers are examples, not fixed prices. Reject unpaid orders with `/servicereject 12`.
-* The member checks `/myservices`, accepts the quote and pays in Telegram Stars. Only a valid, confirmed payment changes the order to paid. It does not grant or modify VIP membership.
-* Admin manually prepares the work. Upload the finished logo, voice, document, or text to the bot's private chat, reply to your own message with `/servicedeliver 12`. The bot copies the finished work to the paying member. Paid custom deliverables are kept in the member chat so they can save them; other messages retain normal cleanup.
-* Use `/servicerefund 12 CONFIRM` to request a full Stars refund on a paid or delivered order when appropriate. An unconfirmed refund requires manual reconciliation, not repeated charging. A reserved or interrupted checkout needs `/paysupport` before retrying. Replace sample IDs with real order IDs.
-* Order data stays in PostgreSQL. Administrative notifications, Features, All Commands, Admin Panel and backup include the studio.
-
-
-## Group Clone Bot on the existing server
-
-Separate group-only clones run on the main Koyeb HTTPS service; no separate deployment or new database is required. This is not a copy of the main movie catalogue, user membership, payment records, or full admin panel. Clones can manage their own authorized groups, exact-match text filters and Force Subscribe. The main database stores separate tenant-scoped tables.
-
-1. Add a **new private Koyeb environment secret** named `CLONE_FACTORY_KEY`. Generate a Fernet key offline (e.g. Python: `import secrets,base64; print(base64.urlsafe_b64encode(secrets.token_bytes(32)).decode())`). Keep this key private and stable across redeployments. Do not send it, tokens, or database credentials in Telegram chats, screenshots or deployment URLs. Existing HTTPS WEBHOOK_URL and WEBHOOK_SECRET must be valid.
-2. Redeploy. Main bot entry → Create Clone Bot (or /clone). The initial capacity limit is five registered clones, each up to three groups and 100 text filters per group; actual capacity depends on the instance. No paid plan is enabled by default.
-3. Admin: `/setcloneprice 7 30 60 120` sets 7-, 30-, 90- and 365-day prices in Telegram Stars respectively. These numbers are examples; set your own prices. Zero disables a plan.
-4. Member creates a NEW bot via BotFather and connects it using the one-time HTTPS form. After a successful connection, the parent bot automatically confirms the new bot username and shows Choose Clone Plan. The new token is encrypted in PostgreSQL, never requested in chat; existing non-factory webhooks are not overwritten. The member must own the bot. If registration is incomplete, retry via /clonebot before payment.
-5. Member selects a paid Stars plan after registration. Verified payment starts or extends access. Expired or switched-off clones do not answer group queries. No automatic renewal. Configure only lawful, authorized filters. Payment issues: /paysupport.
-6. Add the clone as an admin to a group you administer, then use /clonegroup and /clonehelp in that group. Examples: `/setforsub @YourChannel` (both owner and bot must be channel admins); `/addfilter hello | Welcome!`; `/setwelcome Welcome to our group!`; `/forsuboff`; `/clonegroupoff`. Force Subscribe applies to saved filter responses; it does not delete ordinary group messages or transfer main-bot media.
-7. Admin /cloneusers lists occupied slots. /cloneadminrelease USER_ID CONFIRM releases an expired or unpaid clone after review. /delclone @MyNewBot CONFIRM or /clonerelease CONFIRM disconnects an expired or unpaid clone when no payment is unresolved. It removes its encrypted token and group configuration. The normal private database backup sent by Telegram deliberately does not export clone tokens; use secure database-provider backups with the key stored separately. Loss of the key means stored tokens cannot be decrypted.
-8. The clone service is limited to group filtering, welcome and Force Subscribe, not the main bot's complete features. Koyeb free-instance load and availability must be monitored. External BharatPe/UPI is not an in-bot checkout method for these digital plans.
+Unlisted legacy admin recovery commands in private chat only: `/ads`, `/adreject ID`, `/adstop ID`, `/serviceorders`, `/servicereject ID`, `/servicedeliver ID` (reply to finished work), `/servicerefund ID CONFIRM`, `/cloneusers`, and `/cloneadminrelease USER_ID CONFIRM` (expired/unpaid clones only). Members can still disconnect expired or unpaid clones using their existing release commands. These are not new purchase options. Use /paysupport for previous payments. No new deployment variables are needed.

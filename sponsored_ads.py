@@ -164,15 +164,14 @@ async def admin_list(m, db, value=""):
     for i,uid,title,url,state,days,price,expiry in rows:
         keys = []
         if state == "pending":
-            keys.append([InlineKeyboardButton("✅ Approve",callback_data=PREFIX+"approve:"+str(i)),
-                         InlineKeyboardButton("❌ Reject",callback_data=PREFIX+"reject:"+str(i))])
+            keys.append([InlineKeyboardButton("❌ Reject",callback_data=PREFIX+"reject:"+str(i))])
         elif state == "active" and state_label(state,expiry) == "active":
             keys.append([InlineKeyboardButton("🛑 Stop ad (review payment support)",callback_data=PREFIX+"stop:"+str(i))])
         elif state == "approved":
             keys.append([InlineKeyboardButton("❌ Reject unpaid",callback_data=PREFIX+"reject:"+str(i))])
         await m.reply_text(f"📢 AD #{i}\nMember: {uid}\nTitle: {title}\nLink: {url}\n"
                            f"Plan: {days} day(s) • {price} Stars\nStatus: {state_label(state,expiry).upper()}\n"
-                           "Review the exact destination and promotion rights before approval. "
+                           "New ads are closed. Review any existing paid balance with payment support. "
                            "Use /ads ID for a specific request (example: /ads 12).",
                            disable_web_page_preview=True, reply_markup=InlineKeyboardMarkup(keys) if keys else None)
 
@@ -317,7 +316,7 @@ async def paid(u,c,db,owner):
             WHERE id=%s AND uid=%s AND price=%s AND state='checkout' AND charge IS NULL
             RETURNING expires,days""",(p.telegram_payment_charge_id,int(time.time()),i,uid,p.total_amount))
     if rows:
-        await u.effective_message.reply_text(f"✅ Ad #{i} payment confirmed. Your {rows[0][1]}-day sponsored placement is active. See /sponsors or /myads.")
-        await notify(c.bot,owner,f"⭐ Sponsored ad #{i} paid: {p.total_amount} Stars. Placement activated.")
+        await u.effective_message.reply_text(f"✅ Ad #{i} payment confirmed. Sponsored placements are discontinued. Please contact /paysupport to review this payment.")
+        await notify(c.bot,owner,f"⭐ Sponsored ad #{i} paid: {p.total_amount} Stars. Ads are discontinued; review the payment with the customer.")
     else:
-        await u.effective_message.reply_text("Ad payment already processed or needs review. Check /myads; contact /paysupport if needed.")
+        await u.effective_message.reply_text("Ad payment already processed or needs review. Contact /paysupport if needed.")

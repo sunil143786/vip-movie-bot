@@ -5,31 +5,13 @@ from zoneinfo import ZoneInfo
 # Examples use generic sample IDs, placeholders or a fictional catalogue title.
 # Dates for time-sensitive commands are calculated when help is displayed.
 EXAMPLES = {
-    "setcloneprice": ("7D 30D 90D 365D", "/setcloneprice 7 30 60 120", "Example Stars prices, not defaults. Zero disables the corresponding plan."),
-    "cloneadminrelease": ("USER_ID CONFIRM", "/cloneadminrelease 123456789 CONFIRM", "Use the real member ID from /cloneusers; only expired or unpaid clones can be released."),
-    "delclone": ("USERNAME CONFIRM", "/delclone @MyNewBot CONFIRM", "Use your own clone username. Only disconnect expired or unpaid clones."),
-    "clonerelease": ("CONFIRM", "/clonerelease CONFIRM", "Disconnect your expired or unpaid clone; active paid orders and unresolved checkouts are protected."),
-
-    "serviceorder": ("TYPE | REQUIREMENTS", "/serviceorder logo | JK Art Studio, black and gold circular logo", "Types: bot, logo, voice. Manual review and quote. Never submit secrets."),
-    "serviceorders": ("[ORDER_ID]", "/serviceorders 12", "Use the real studio order ID, or omit it for the latest orders."),
-    "servicequote": ("ORDER_ID STARS ESTIMATE", "/servicequote 12 150 2 days", "Example only. Choose the real ID, Stars price and delivery estimate."),
-    "servicereject": ("ORDER_ID", "/servicereject 12", "Reject an unpaid studio order."),
-    "servicedeliver": ("ORDER_ID", "/servicedeliver 12", "Reply to your own finished work in the bot chat. Only paid orders can be delivered."),
-    "servicerefund": ("ORDER_ID CONFIRM", "/servicerefund 12 CONFIRM", "Refund the full confirmed Stars payment when appropriate; use the actual ID."),
-
-    "adrequest": ("DAYS | TITLE | HTTPS_URL", "/adrequest 3 | My Art Channel | https://example.com", "Choose 1, 3 or 7 days. Admin reviews the actual destination before Stars payment."),
-    "ads": ("[AD_ID]", "/ads 12", "Replace 12 with the actual ad ID, or use /ads for the latest orders."),
-    "adapprove": ("AD_ID", "/adapprove 12", "Only approve lawful, reviewed promotions. Replace 12 with the real ID."),
-    "adreject": ("AD_ID", "/adreject 12", "Reject an unpaid order; replace the sample ID."),
-    "adstop": ("AD_ID", "/adstop 12", "Stop an active ad. Review payment support for unused time."),
-
     "groupguard": ("[on/off | FEATURE on/off]", "/groupguard on", "Run as a group administrator in that group."),
     "groupbad": ("[list/add/remove WORD]", "/groupbad add unwantedword", "Manage this group's blocked words."),
     "groupinactive": ("[DAYS]", "/groupinactive 7", "Report previously observed members; 1–90 days."),
     "groupmod": ("warn/mute/unmute/ban/unban", "/groupmod warn", "Reply to the intended member as a group administrator."),
 
     "search": ("TITLE", "/search Example Film 2026", ""),
-    "movies": ("[TITLE]", "/movies Example Film", "Without a title, browse the catalogue."),
+    "movies": ("TITLE", "/movies Example Film", "Send a title to search."),
     "details": ("[TITLE]", "/details Example Film 2026", "Use the title and optional year."),
     "request": ("TITLE", "/request Example Film 2026", "Use the movie or series title. Get an alert on matching new uploads."),
     "requestdone": ("REQUEST_ID FILE_ID", "/requestdone 12 42", "Replace both sample IDs; queue a private request notification."),

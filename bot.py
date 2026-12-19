@@ -316,20 +316,15 @@ def apply_media_defaults():
 def active(uid):
     return bool(sql("SELECT id FROM members WHERE id=%s AND expiry>%s",(uid,int(time.time()))))
 
-def home(username,lang="en",sponsor=None):
+def home(username,lang="en"):
     """Main Telegram keyboard; colours depend on the user's Telegram client."""
     t=lambda en,hi:vip_features.tr(lang,en,hi)
     return InlineKeyboardMarkup([
         [InlineKeyboardButton(t("👥 ᴀᴅᴅ ᴛᴏ ɢʀᴏᴜᴘ","👥 ग्रुप में जोड़ें"),url=f"https://t.me/{username}?startgroup=start",style="success")],
         [InlineKeyboardButton(t("⚙️ ꜰᴇᴀᴛᴜʀᴇs","⚙️ सुविधाएँ"),callback_data="features",style="primary"),
          InlineKeyboardButton(t("💎 ɢᴇᴛ ᴠɪᴘ","💎 प्रीमियम लें"),callback_data="plans",style="success")],
-        [InlineKeyboardButton(t("🆕 ʀᴇᴄᴇɴᴛ ꜰɪʟᴇs","🆕 नई फ़ाइलें"),callback_data="all",style="primary"),
-         InlineKeyboardButton(t("ℹ️ ᴀʙᴏᴜᴛ ʙᴏᴛ","ℹ️ जानकारी"),callback_data="about")],
+        [InlineKeyboardButton(t("ℹ️ ᴀʙᴏᴜᴛ ʙᴏᴛ","ℹ️ जानकारी"),callback_data="about")],
         [InlineKeyboardButton(t("⚡ ᴀᴅᴠᴀɴᴄᴇᴅ ꜰᴇᴀᴛᴜʀᴇs","⚡ एडवांस सुविधाएँ"),callback_data="advanced",style="primary")],
-        [group_clone.button()],
-        [developer_studio.menu_button()],
-        sponsored_ads.menu(),
-        *([[sponsor]] if sponsor else []),
         [InlineKeyboardButton(t("💬 sᴜᴘᴘᴏʀᴛ","💬 सहायता"),callback_data="support",style="success")],
     ])
 
@@ -347,9 +342,6 @@ def advanced_menu(lang="en"):
         *extras.menu(lang),
         *operations.menu(lang),
         *member_plus.menu(lang),
-        [group_clone.button()],
-        [developer_studio.menu_button()],
-        sponsored_ads.menu(),
         [InlineKeyboardButton(t("💬 sᴜᴘᴘᴏʀᴛ","💬 सहायता"),callback_data="support")],
         [InlineKeyboardButton(t("🔙 Back to Main Menu","🔙 मुख्य मेनू"),callback_data="home")],
     ])
@@ -370,9 +362,6 @@ async def features_page(u,c):
     keys=[
         [InlineKeyboardButton("📋 All Commands",callback_data="commands")],
         [InlineKeyboardButton("⚡ Advanced Features",callback_data="advanced")],
-        [group_clone.button()],
-        [developer_studio.menu_button()],
-        sponsored_ads.menu(),
         [InlineKeyboardButton("💎 Premium",callback_data="plans"),InlineKeyboardButton("♻️ Verify",callback_data="verify")],
     ]
     if getattr(u,"effective_user",None) and is_admin(u.effective_user.id):
@@ -687,16 +676,15 @@ async def start(u,c):
         caption+="\n\n"+escape(welcome[:220])
     # Only the private /start (and Home) menu is permanent. Deep-link
     # deliveries, group replies and all other responses retain normal cleanup.
-    sponsor=await sponsored_ads.home_sponsor(db_query)
     with chat_cleanup.keep_welcome():
         photo=os.getenv("WELCOME_PHOTO_ID","").strip()
         if photo:
             try:
-                await u.effective_message.reply_photo(photo,caption=caption,parse_mode="HTML",reply_markup=home(c.bot.username,lang,sponsor),**media_spoilers.send_kwargs(c,"photo"))
+                await u.effective_message.reply_photo(photo,caption=caption,parse_mode="HTML",reply_markup=home(c.bot.username,lang),**media_spoilers.send_kwargs(c,"photo"))
                 return
             except Exception:
                 logging.warning("Welcome photo unavailable")
-        await u.effective_message.reply_text(caption,parse_mode="HTML",reply_markup=home(c.bot.username,lang,sponsor))
+        await u.effective_message.reply_text(caption,parse_mode="HTML",reply_markup=home(c.bot.username,lang))
 
 def size_label(size):
     if size is None:
@@ -1159,14 +1147,18 @@ async def buttons(u,c):
     await q.answer()
     uid=u.effective_user.id
     d=q.data
-    if d.startswith(group_clone.PREFIX):
-        await group_clone.callback(u,c,db_query,is_admin)
-        return
-    if d.startswith(developer_studio.PREFIX):
-        await developer_studio.callback(u,c,db_query,is_admin)
-        return
-    if d.startswith(sponsored_ads.PREFIX):
-        await sponsored_ads.callback(u,c,db_query,is_admin)
+    if d.startswith((group_clone.PREFIX,developer_studio.PREFIX,sponsored_ads.PREFIX)):
+        # Callback buttons in old, already-sent messages may remain visible.
+        # Only allow legacy cancellation/support actions, never new orders.
+        if q.message.chat.type=="private" and q.message.chat.id==uid:
+            if d.startswith(developer_studio.PREFIX+"cancel:"):
+                await developer_studio.callback(u,c,db_query,is_admin)
+            elif d.startswith(sponsored_ads.PREFIX+"cancel:"):
+                await sponsored_ads.callback(u,c,db_query,is_admin)
+            elif is_admin(uid) and d.startswith((sponsored_ads.PREFIX+"reject:",sponsored_ads.PREFIX+"stop:")):
+                await sponsored_ads.callback(u,c,db_query,is_admin)
+            else:
+                await retired_reply(u)
         return
     if d.startswith(("postpub:","postconfirm:","postcancel:","postchange:")):
         if q.message.chat.type!="private" or q.message.chat.id!=uid:
@@ -1336,7 +1328,10 @@ async def buttons(u,c):
     elif d in ("ixpause","ixresume","ixcancel") or d.startswith(("ixyes:","ixno:")):
         if is_admin(uid):
             await q.message.reply_text("Old index control expired. Use /index or /indexresume in private chat.")
-    elif d in ("all","free","vip"):
+    elif d=="all":
+        if q.message.chat.type=="private":
+            await q.message.reply_text("Recent Files has been removed. Send a title to search.")
+    elif d in ("free","vip"):
         if q.message.chat.type!="private" or (not is_admin(uid) and not sql("SELECT private_enabled FROM search_preferences WHERE id=1")[0][0]):
             await q.message.reply_text("Private searching is disabled.")
             return
@@ -2143,7 +2138,10 @@ async def search(u,c):
         return
     group=u.effective_chat.type in ("group","supergroup")
     requester=result_requester(u.effective_user) if group and not getattr(u.effective_message,"sender_chat",None) else None
-    await listing(u.effective_message,c,name=" ".join(c.args) if c.args else "",requester=requester)
+    if not c.args:
+        await u.effective_message.reply_text("Send a movie or series title to search. Example: /search Example Film 2026")
+        return
+    await listing(u.effective_message,c,name=" ".join(c.args),requester=requester)
 
 async def submit_utr(u,c):
     reset_support(c)
@@ -2230,7 +2228,7 @@ async def support_begin(u,c):
         "You will receive a ticket number after successful delivery. The admin can reply here.\n\n"
         "📝 Example: Hello Admin, mera verification link open nahi ho raha hai. Please help.\n"
         "Follow-up mein purana ticket number likhein.\n\nDo not send passwords, OTPs or card details.",
-        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🎫 My Tickets",callback_data="ops:tickets"),InlineKeyboardButton("✖ Cancel",callback_data="supportcancel")]]))
+        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("✖ Cancel",callback_data="supportcancel")]]))
 
 
 async def support_cancel(u,c):
@@ -2358,7 +2356,7 @@ async def support_text(u,c,value):
         await m.reply_text(f"✅ Message sent to support (ticket #{tid}), but the status could not be recorded. Keep this number.")
         return True
     await m.reply_text(f"✅ Ticket #{tid} sent to support. The administrator can reply here.",
-        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🎫 My Tickets",callback_data="ops:tickets"),InlineKeyboardButton("💬 New ticket",callback_data="support")],[InlineKeyboardButton("🏠 Home",callback_data="home")]]))
+        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("💬 New ticket",callback_data="support")],[InlineKeyboardButton("🏠 Home",callback_data="home")]]))
     return True
 
 
@@ -2954,9 +2952,6 @@ async def admin_panel(m,edit=False):
     keys.append([InlineKeyboardButton("Streaming: "+("ON" if stream_enabled else "OFF"),callback_data="adm:stream"),
                  InlineKeyboardButton("🎬 Media Status",callback_data="adm:mediastatus")])
     keys.append([InlineKeyboardButton("📊 VIP Dashboard",callback_data="adm:dashboard")])
-    keys.append([InlineKeyboardButton("📢 Manage Sponsored Ads",callback_data="sponsor:admin")])
-    keys.append([InlineKeyboardButton("🤖 Manage Studio Orders",callback_data="studio:admin")])
-    keys.append([InlineKeyboardButton("💰 Clone Bot Plans",callback_data="gc:prices")])
     keys.append([InlineKeyboardButton("🔗 Permanent Sharing: "+("ON" if share_links else "OFF"),callback_data="adm:sharelinks",style="success" if share_links else "primary")])
     keys.append([InlineKeyboardButton("🧾 Legacy QR Check",callback_data="adm:paymentqr")])
     keys.append([InlineKeyboardButton("🛡 Extra Features",callback_data="adm:extras"),InlineKeyboardButton("📋 All Commands",callback_data="commands")])
@@ -3603,14 +3598,10 @@ async def startup(app):
 
 async def stars_checkout(u,c):
     q=u.pre_checkout_query
-    if q.invoice_payload.startswith(group_clone.PREFIX):
-        await group_clone.checkout(q,db_query)
-        return
-    if q.invoice_payload.startswith(developer_studio.PREFIX):
-        await developer_studio.checkout(q,db_query)
-        return
-    if q.invoice_payload.startswith(sponsored_ads.PREFIX):
-        await sponsored_ads.checkout(q,db_query)
+    if q.invoice_payload.startswith((group_clone.PREFIX,developer_studio.PREFIX,sponsored_ads.PREFIX)):
+        # No new charge for a discontinued service, including old invoices.
+        # Successful-payment events already in flight still settle below.
+        await q.answer(ok=False,error_message="This service is discontinued. Contact /paysupport.")
         return
     try:
         rows=(await db_query("SELECT uid,price FROM stars_orders WHERE payload=%s AND charge IS NULL AND (recipient IS NULL OR (EXISTS(SELECT 1 FROM users WHERE id=recipient) AND NOT EXISTS(SELECT 1 FROM banned_users WHERE uid=recipient)))",(q.invoice_payload,)))
@@ -3691,7 +3682,7 @@ async def ops_user_action(u,c,action):
         if confirmation is not None:
             vip_reactions.for_update(u,c,"feedback",db_query,confirmation=confirmation)
     elif action=="tickets":
-        await operations.tickets_page(m,db_query,uid)
+        await m.reply_text("My Tickets has been removed. Contact /support for assistance.")
     elif action in ("announcements","ann_toggle"):
         await operations.announcements(m,db_query,uid,action=="ann_toggle")
 
@@ -3810,12 +3801,27 @@ async def speed_command(u,c):
     await u.effective_message.reply_text(f"⚡ Response check\nDatabase: {db_ms}\nTelegram API: {telegram_ms}\nIndex running: {bool(c.bot_data.get('index_running'))}\nSmart Cache: {entries} entries • {hits} hits • {misses} misses")
 
 
+async def retired_reply(u):
+    if u.effective_chat and u.effective_chat.type=="private":
+        await u.effective_message.reply_text("This feature has been removed. Open /start for current features. For previous payments, contact /paysupport.")
+
+
 async def sponsor_command(u,c):
-    await sponsored_ads.command(u,c,db_query,is_admin,ADMIN)
+    cmd=u.effective_message.text.split()[0].split("@")[0].lower()
+    # Unlisted admin-only recovery for existing paid/unpaid records.
+    if is_admin(u.effective_user.id) and cmd in ("/ads","/adreject","/adstop"):
+        await sponsored_ads.command(u,c,db_query,is_admin,ADMIN)
+    else:
+        await retired_reply(u)
 
 
 async def studio_command(u,c):
-    await developer_studio.command(u,c,db_query,is_admin,ADMIN)
+    cmd=u.effective_message.text.split()[0].split("@")[0].lower()
+    if is_admin(u.effective_user.id) and cmd in ("/serviceorders","/servicereject","/servicedeliver","/servicerefund"):
+        await developer_studio.command(u,c,db_query,is_admin,ADMIN)
+    else:
+        await retired_reply(u)
+
 
 async def group_clone_command(u,c):
     if group_clone.private(u) and any(group_clone.TOKEN_RE.fullmatch(v) for v in (c.args or [])):
@@ -3823,9 +3829,13 @@ async def group_clone_command(u,c):
             await u.effective_message.delete()
         except Exception:
             pass
-        await c.bot.send_message(u.effective_user.id,"Never send a bot token in Telegram chat. If you sent one, revoke it in BotFather and open /clone to use the secure setup page.")
+        await c.bot.send_message(u.effective_user.id,"Never send a bot token in Telegram chat. If you sent one, revoke it in BotFather. New clone enrollment is closed.")
         return
-    await group_clone.command(u,c,db_query,is_admin)
+    cmd=u.effective_message.text.split()[0].split("@")[0].lower()
+    if (is_admin(u.effective_user.id) and cmd in ("/cloneusers","/cloneadminrelease")) or cmd in ("/clonerelease","/delclone"):
+        await group_clone.command(u,c,db_query,is_admin)
+    else:
+        await retired_reply(u)
 
 def main():
     from psycopg_pool import ConnectionPool
