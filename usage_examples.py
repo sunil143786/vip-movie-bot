@@ -5,6 +5,13 @@ from zoneinfo import ZoneInfo
 # Examples use generic sample IDs, placeholders or a fictional catalogue title.
 # Dates for time-sensitive commands are calculated when help is displayed.
 EXAMPLES = {
+    "serviceorder": ("TYPE | REQUIREMENTS", "/serviceorder logo | JK Art Studio, black and gold circular logo", "Types: bot, logo, voice. Manual review and quote. Never submit secrets."),
+    "serviceorders": ("[ORDER_ID]", "/serviceorders 12", "Use the real studio order ID, or omit it for the latest orders."),
+    "servicequote": ("ORDER_ID STARS ESTIMATE", "/servicequote 12 150 2 days", "Example only. Choose the real ID, Stars price and delivery estimate."),
+    "servicereject": ("ORDER_ID", "/servicereject 12", "Reject an unpaid studio order."),
+    "servicedeliver": ("ORDER_ID", "/servicedeliver 12", "Reply to your own finished work in the bot chat. Only paid orders can be delivered."),
+    "servicerefund": ("ORDER_ID CONFIRM", "/servicerefund 12 CONFIRM", "Refund the full confirmed Stars payment when appropriate; use the actual ID."),
+
     "adrequest": ("DAYS | TITLE | HTTPS_URL", "/adrequest 3 | My Art Channel | https://example.com", "Choose 1, 3 or 7 days. Admin reviews the actual destination before Stars payment."),
     "ads": ("[AD_ID]", "/ads 12", "Replace 12 with the actual ad ID, or use /ads for the latest orders."),
     "adapprove": ("AD_ID", "/adapprove 12", "Only approve lawful, reviewed promotions. Replace 12 with the real ID."),

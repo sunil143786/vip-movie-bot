@@ -7,6 +7,14 @@ import usage_examples
 
 # Command, argument hint (not part of Telegram's command name), description.
 MEMBER_SECTIONS = (
+    ("🤖 AI & Developer Studio", (
+        ("studio", "", "Open the manual service studio"),
+        ("botsetup", "", "Request a custom bot setup"),
+        ("logomaker", "", "Request an original logo design"),
+        ("aivoice", "", "Request a natural voice recording"),
+        ("serviceorder", "TYPE | REQUIREMENTS", "Submit a manual studio service request"),
+        ("myservices", "", "Track, accept and pay service quotes or cancel unpaid orders"),
+    )),
     ("📢 Sponsored Promotions", (
         ("advertise", "", "See sponsored placement prices and booking steps"),
         ("adrequest", "DAYS | TITLE | HTTPS_URL", "Request a reviewed sponsored ad"),
@@ -69,6 +77,13 @@ MEMBER_SECTIONS = (
 )
 
 ADMIN_SECTIONS = (
+    ("🤖 Studio Order Management", (
+        ("serviceorders", "[ORDER_ID]", "Review custom service orders"),
+        ("servicequote", "ORDER_ID STARS ESTIMATE", "Set price and delivery estimate before payment"),
+        ("servicereject", "ORDER_ID", "Decline an unpaid service order"),
+        ("servicedeliver", "ORDER_ID", "Reply to your own finished text or file to deliver paid work"),
+        ("servicerefund", "ORDER_ID CONFIRM", "Refund a paid service order in full when appropriate"),
+    )),
     ("📣 Sponsored Ads", (
         ("ads", "[AD_ID]", "Review sponsor orders"),
         ("adapprove", "AD_ID", "Approve a lawful ad before payment"),
@@ -281,6 +296,11 @@ def features_text():
         "✅ Favourite Actors\n"
         "✅ Report File (quality, audio, wrong file, playback)\n"
         "✅ Live Bot Status\n"
+        "✅ AI & Developer Studio (manual orders)\n"
+        "✅ Custom Bot Setup Service\n"
+        "✅ AI Logo Maker • manual delivery\n"
+        "✅ Natural AI Voice • manual delivery\n"
+        "✅ Service quotes, Stars checkout & order tracking\n"
         "✅ Sponsored Ads & Paid Promotion\n"
         "✅ Admin-reviewed Stars ad booking & automatic expiry\n"
         "✅ Manual text post • title, year, details & Get File (all members)\n"

@@ -536,3 +536,18 @@ No new environment variables. The bot creates a separate PostgreSQL ad-order tab
 * A verified successful payment activates the separately labelled sponsorship for its purchased duration. Active ads appear in the private welcome rotation and the `/sponsors` directory; no unsolicited ad messages or group broadcasts. No guaranteed views or sales.
 * `/adstop 12` stops a paid ad; review any refund or unused-time claim via `/paysupport`. A checkout reservation prevents a second charge on the same order; an interrupted checkout requires payment support before retrying. All sample IDs should be replaced with real order IDs.
 * Features, All Commands, Advanced Features and the Admin Panel include the new controls.
+
+
+## AI & Developer Studio (manual services)
+
+No new environment variables or AI API calls. Existing VIP text-to-voice and all previous features remain unchanged. The studio is a manual order service, not an automatic AI generator. Members can open the studio from the welcome menu, Advanced Features or `/studio`.
+
+* Bot setup: `/serviceorder bot | A moderation bot for my book club`.
+* AI logo: `/serviceorder logo | JK Art Studio, black and gold circular logo`.
+* Natural voice: `/serviceorder voice | Hindi narrator: Welcome to my channel`.
+* Members must not send private bot tokens, database URLs, passwords, OTPs or API keys. Only lawful projects, original logos and authorized voices.
+* Admin reviews via `/serviceorders` or `/serviceorders 12`. Set your own price and delivery estimate: `/servicequote 12 150 2 days`. Numbers are examples, not fixed prices. Reject unpaid orders with `/servicereject 12`.
+* The member checks `/myservices`, accepts the quote and pays in Telegram Stars. Only a valid, confirmed payment changes the order to paid. It does not grant or modify VIP membership.
+* Admin manually prepares the work. Upload the finished logo, voice, document, or text to the bot's private chat, reply to your own message with `/servicedeliver 12`. The bot copies the finished work to the paying member. Paid custom deliverables are kept in the member chat so they can save them; other messages retain normal cleanup.
+* Use `/servicerefund 12 CONFIRM` to request a full Stars refund on a paid or delivered order when appropriate. An unconfirmed refund requires manual reconciliation, not repeated charging. A reserved or interrupted checkout needs `/paysupport` before retrying. Replace sample IDs with real order IDs.
+* Order data stays in PostgreSQL. Administrative notifications, Features, All Commands, Admin Panel and backup include the studio.

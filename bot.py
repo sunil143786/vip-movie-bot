@@ -30,6 +30,7 @@ import operations
 import chat_cleanup
 import member_plus
 import sponsored_ads
+import developer_studio
 from search_filters import FILTERS, PAGE_SIZE, build_where, filter_label
 from font_styles import generate_styles, MAX_FONT_TEXT, FONT_TTL
 from voice_generator import synthesize_voice, detect_language, validate_voice, VoiceError, VoiceBusy, MAX_VOICE_TEXT, VOICE_TTL, VOICE_LANGUAGES
@@ -205,6 +206,7 @@ STARS_PLANS = price_settings.DEFAULT_STARS
 def setup():
     vip_reactions.setup(sql)
     sponsored_ads.setup(sql)
+    developer_studio.setup(sql)
     group_guard.setup(sql)
     media_spoilers.setup(sql)
     sql("CREATE TABLE IF NOT EXISTS support_rate (uid BIGINT PRIMARY KEY,last_sent BIGINT NOT NULL,day BIGINT NOT NULL,daily_count INTEGER NOT NULL)")
@@ -322,6 +324,7 @@ def home(username,lang="en",sponsor=None):
         [InlineKeyboardButton(t("🆕 ʀᴇᴄᴇɴᴛ ꜰɪʟᴇs","🆕 नई फ़ाइलें"),callback_data="all",style="primary"),
          InlineKeyboardButton(t("ℹ️ ᴀʙᴏᴜᴛ ʙᴏᴛ","ℹ️ जानकारी"),callback_data="about")],
         [InlineKeyboardButton(t("⚡ ᴀᴅᴠᴀɴᴄᴇᴅ ꜰᴇᴀᴛᴜʀᴇs","⚡ एडवांस सुविधाएँ"),callback_data="advanced",style="primary")],
+        [developer_studio.menu_button()],
         sponsored_ads.menu(),
         *([[sponsor]] if sponsor else []),
         [InlineKeyboardButton(t("💬 sᴜᴘᴘᴏʀᴛ","💬 सहायता"),callback_data="support",style="success")],
@@ -341,6 +344,7 @@ def advanced_menu(lang="en"):
         *extras.menu(lang),
         *operations.menu(lang),
         *member_plus.menu(lang),
+        [developer_studio.menu_button()],
         sponsored_ads.menu(),
         [InlineKeyboardButton(t("💬 sᴜᴘᴘᴏʀᴛ","💬 सहायता"),callback_data="support")],
         [InlineKeyboardButton(t("🔙 Back to Main Menu","🔙 मुख्य मेनू"),callback_data="home")],
@@ -362,6 +366,7 @@ async def features_page(u,c):
     keys=[
         [InlineKeyboardButton("📋 All Commands",callback_data="commands")],
         [InlineKeyboardButton("⚡ Advanced Features",callback_data="advanced")],
+        [developer_studio.menu_button()],
         sponsored_ads.menu(),
         [InlineKeyboardButton("💎 Premium",callback_data="plans"),InlineKeyboardButton("♻️ Verify",callback_data="verify")],
     ]
@@ -1151,6 +1156,9 @@ async def buttons(u,c):
     await q.answer()
     uid=u.effective_user.id
     d=q.data
+    if d.startswith(developer_studio.PREFIX):
+        await developer_studio.callback(u,c,db_query,is_admin)
+        return
     if d.startswith(sponsored_ads.PREFIX):
         await sponsored_ads.callback(u,c,db_query,is_admin)
         return
@@ -2941,6 +2949,7 @@ async def admin_panel(m,edit=False):
                  InlineKeyboardButton("🎬 Media Status",callback_data="adm:mediastatus")])
     keys.append([InlineKeyboardButton("📊 VIP Dashboard",callback_data="adm:dashboard")])
     keys.append([InlineKeyboardButton("📢 Manage Sponsored Ads",callback_data="sponsor:admin")])
+    keys.append([InlineKeyboardButton("🤖 Manage Studio Orders",callback_data="studio:admin")])
     keys.append([InlineKeyboardButton("🔗 Permanent Sharing: "+("ON" if share_links else "OFF"),callback_data="adm:sharelinks",style="success" if share_links else "primary")])
     keys.append([InlineKeyboardButton("🧾 Legacy QR Check",callback_data="adm:paymentqr")])
     keys.append([InlineKeyboardButton("🛡 Extra Features",callback_data="adm:extras"),InlineKeyboardButton("📋 All Commands",callback_data="commands")])
@@ -3415,7 +3424,7 @@ async def delete_worker(app):
 
 def backup_payload():
     import json,gzip
-    tables=("support_rate","users","members","plans","catalogue","stars_orders","sponsor_ads","payment_requests","fsub_channels","fsub_settings","fsub_env_state","delete_settings","pending_deletes","verification_settings","verified_users","filter_groups","search_preferences","selected_payment_plan","index_checkpoint","index_channels","database_channel_settings","catalogue_channel_files","vip_reminders","bot_preferences","banned_users","movie_requests","movie_popularity","ai_photo_usage","stream_settings","clone_assignments")+vip_features.BACKUP_TABLES+movie_posts.BACKUP_TABLES+extras.BACKUP_TABLES+operations.BACKUP_TABLES+member_plus.BACKUP_TABLES+group_guard.BACKUP_TABLES
+    tables=("support_rate","users","members","plans","catalogue","stars_orders","sponsor_ads","studio_orders","payment_requests","fsub_channels","fsub_settings","fsub_env_state","delete_settings","pending_deletes","verification_settings","verified_users","filter_groups","search_preferences","selected_payment_plan","index_checkpoint","index_channels","database_channel_settings","catalogue_channel_files","vip_reminders","bot_preferences","banned_users","movie_requests","movie_popularity","ai_photo_usage","stream_settings","clone_assignments")+vip_features.BACKUP_TABLES+movie_posts.BACKUP_TABLES+extras.BACKUP_TABLES+operations.BACKUP_TABLES+member_plus.BACKUP_TABLES+group_guard.BACKUP_TABLES
     with psycopg.connect(os.environ["DATABASE_URL"],sslmode="require") as db:
         with db.cursor() as cur:
             cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
@@ -3587,6 +3596,9 @@ async def startup(app):
 
 async def stars_checkout(u,c):
     q=u.pre_checkout_query
+    if q.invoice_payload.startswith(developer_studio.PREFIX):
+        await developer_studio.checkout(q,db_query)
+        return
     if q.invoice_payload.startswith(sponsored_ads.PREFIX):
         await sponsored_ads.checkout(q,db_query)
         return
@@ -3599,6 +3611,9 @@ async def stars_checkout(u,c):
 
 async def stars_paid(u,c):
     p=u.effective_message.successful_payment
+    if p.invoice_payload.startswith(developer_studio.PREFIX):
+        await developer_studio.paid(u,c,db_query,ADMIN)
+        raise ApplicationHandlerStop
     if p.invoice_payload.startswith(sponsored_ads.PREFIX):
         await sponsored_ads.paid(u,c,db_query,ADMIN)
         raise ApplicationHandlerStop
@@ -3786,6 +3801,9 @@ async def sponsor_command(u,c):
     await sponsored_ads.command(u,c,db_query,is_admin,ADMIN)
 
 
+async def studio_command(u,c):
+    await developer_studio.command(u,c,db_query,is_admin,ADMIN)
+
 def main():
     from psycopg_pool import ConnectionPool
     global DB_POOL
@@ -3825,6 +3843,7 @@ def run_bot():
     app.add_handler(CommandHandler("paysupport",paysupport),group=-2)
     app.add_handler(MessageHandler(filters.ChatType.PRIVATE | filters.ChatType.GROUPS,access_guard),group=-1)
     app.add_handler(CallbackQueryHandler(access_guard),group=-1)
+    app.add_handler(CommandHandler(["studio","botsetup","logomaker","aivoice","serviceorder","myservices","serviceorders","servicequote","servicereject","servicedeliver","servicerefund"],studio_command))
     app.add_handler(CommandHandler(["advertise","adrequest","myads","sponsors","ads","adapprove","adreject","adstop"],sponsor_command))
     app.add_handler(CommandHandler("post",post_command))
     app.add_handler(CommandHandler("request",request_movie))
