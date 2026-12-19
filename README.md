@@ -523,3 +523,16 @@ The compact entry menu includes direct Support and moves Stylish Fonts, Voice, R
 - `/groupguard spam|links|badwords|smart|activity on|off` controls individual features. `/groupbad list/add/remove WORD` controls the exact whole-word/phrase list.
 - `/grouptop` reports the last seven UTC days; `/groupinactive 7` lists previously observed current members, not a complete roster. Counts, display names and last-seen times only; no message bodies stored in PostgreSQL. Activity and warnings expire after 90 days.
 - `/groupmod warn|mute|unmute|ban|unban` while replying to a member. Mute lasts 10 minutes; unban also accepts the user ID. Actions are scoped to the current group; administrator and bot targets are protected. No automatic bans. Existing movie search, welcome, auto-delete, VIP and payment behavior remain.
+
+
+## Sponsored Ads & Paid Promotion
+
+No new environment variables. The bot creates a separate PostgreSQL ad-order table on startup; VIP prices, memberships and verification are unchanged.
+
+* **Advertise** / `/advertise`: 1 day = 50 Stars, 3 days = 130 Stars, 7 days = 250 Stars (introductory sample pricing, not INR). Payment is one-time, not recurring.
+* Example: `/adrequest 3 | My Art Channel | https://example.com` (replace the sample title and link).
+* Admin reviews the exact title and destination via `/ads` or `/ads 12`. Only approve lawful, authorized promotions. No spam, unauthorized media distribution or deceptive links.
+* `/adapprove 12` approves an unpaid request; `/adreject 12` rejects it. Members open `/myads` to pay using Telegram Stars or cancel an unpaid order.
+* A verified successful payment activates the separately labelled sponsorship for its purchased duration. Active ads appear in the private welcome rotation and the `/sponsors` directory; no unsolicited ad messages or group broadcasts. No guaranteed views or sales.
+* `/adstop 12` stops a paid ad; review any refund or unused-time claim via `/paysupport`. A checkout reservation prevents a second charge on the same order; an interrupted checkout requires payment support before retrying. All sample IDs should be replaced with real order IDs.
+* Features, All Commands, Advanced Features and the Admin Panel include the new controls.

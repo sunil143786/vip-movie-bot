@@ -5,6 +5,12 @@ from zoneinfo import ZoneInfo
 # Examples use generic sample IDs, placeholders or a fictional catalogue title.
 # Dates for time-sensitive commands are calculated when help is displayed.
 EXAMPLES = {
+    "adrequest": ("DAYS | TITLE | HTTPS_URL", "/adrequest 3 | My Art Channel | https://example.com", "Choose 1, 3 or 7 days. Admin reviews the actual destination before Stars payment."),
+    "ads": ("[AD_ID]", "/ads 12", "Replace 12 with the actual ad ID, or use /ads for the latest orders."),
+    "adapprove": ("AD_ID", "/adapprove 12", "Only approve lawful, reviewed promotions. Replace 12 with the real ID."),
+    "adreject": ("AD_ID", "/adreject 12", "Reject an unpaid order; replace the sample ID."),
+    "adstop": ("AD_ID", "/adstop 12", "Stop an active ad. Review payment support for unused time."),
+
     "groupguard": ("[on/off | FEATURE on/off]", "/groupguard on", "Run as a group administrator in that group."),
     "groupbad": ("[list/add/remove WORD]", "/groupbad add unwantedword", "Manage this group's blocked words."),
     "groupinactive": ("[DAYS]", "/groupinactive 7", "Report previously observed members; 1–90 days."),

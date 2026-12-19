@@ -7,6 +7,12 @@ import usage_examples
 
 # Command, argument hint (not part of Telegram's command name), description.
 MEMBER_SECTIONS = (
+    ("📢 Sponsored Promotions", (
+        ("advertise", "", "See sponsored placement prices and booking steps"),
+        ("adrequest", "DAYS | TITLE | HTTPS_URL", "Request a reviewed sponsored ad"),
+        ("myads", "", "View, pay or cancel your unpaid ad orders"),
+        ("sponsors", "", "Browse active sponsored ads"),
+    )),
     ("🏠 Main menu & search", (
         ("start", "", "Open the welcome menu"),
         ("help", "", "Show every bot feature"),
@@ -63,6 +69,12 @@ MEMBER_SECTIONS = (
 )
 
 ADMIN_SECTIONS = (
+    ("📣 Sponsored Ads", (
+        ("ads", "[AD_ID]", "Review sponsor orders"),
+        ("adapprove", "AD_ID", "Approve a lawful ad before payment"),
+        ("adreject", "AD_ID", "Reject an unpaid ad"),
+        ("adstop", "AD_ID", "Stop a paid ad and review payment support"),
+    )),
     ("⚙️ Administration", (
         ("admin", "", "Open admin control panel and Extra Features"),
         ("dashboard", "", "View VIP and usage statistics"),
@@ -269,6 +281,8 @@ def features_text():
         "✅ Favourite Actors\n"
         "✅ Report File (quality, audio, wrong file, playback)\n"
         "✅ Live Bot Status\n"
+        "✅ Sponsored Ads & Paid Promotion\n"
+        "✅ Admin-reviewed Stars ad booking & automatic expiry\n"
         "✅ Manual text post • title, year, details & Get File (all members)\n"
         "✅ Post to Channel • remember your verified channel; Change Channel anytime\n"
         "✅ Get File & Get Premium buttons on channel posts\n"

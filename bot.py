@@ -29,6 +29,7 @@ import price_settings
 import operations
 import chat_cleanup
 import member_plus
+import sponsored_ads
 from search_filters import FILTERS, PAGE_SIZE, build_where, filter_label
 from font_styles import generate_styles, MAX_FONT_TEXT, FONT_TTL
 from voice_generator import synthesize_voice, detect_language, validate_voice, VoiceError, VoiceBusy, MAX_VOICE_TEXT, VOICE_TTL, VOICE_LANGUAGES
@@ -203,6 +204,7 @@ STARS_PLANS = price_settings.DEFAULT_STARS
 
 def setup():
     vip_reactions.setup(sql)
+    sponsored_ads.setup(sql)
     group_guard.setup(sql)
     media_spoilers.setup(sql)
     sql("CREATE TABLE IF NOT EXISTS support_rate (uid BIGINT PRIMARY KEY,last_sent BIGINT NOT NULL,day BIGINT NOT NULL,daily_count INTEGER NOT NULL)")
@@ -310,7 +312,7 @@ def apply_media_defaults():
 def active(uid):
     return bool(sql("SELECT id FROM members WHERE id=%s AND expiry>%s",(uid,int(time.time()))))
 
-def home(username,lang="en"):
+def home(username,lang="en",sponsor=None):
     """Main Telegram keyboard; colours depend on the user's Telegram client."""
     t=lambda en,hi:vip_features.tr(lang,en,hi)
     return InlineKeyboardMarkup([
@@ -320,6 +322,8 @@ def home(username,lang="en"):
         [InlineKeyboardButton(t("🆕 ʀᴇᴄᴇɴᴛ ꜰɪʟᴇs","🆕 नई फ़ाइलें"),callback_data="all",style="primary"),
          InlineKeyboardButton(t("ℹ️ ᴀʙᴏᴜᴛ ʙᴏᴛ","ℹ️ जानकारी"),callback_data="about")],
         [InlineKeyboardButton(t("⚡ ᴀᴅᴠᴀɴᴄᴇᴅ ꜰᴇᴀᴛᴜʀᴇs","⚡ एडवांस सुविधाएँ"),callback_data="advanced",style="primary")],
+        sponsored_ads.menu(),
+        *([[sponsor]] if sponsor else []),
         [InlineKeyboardButton(t("💬 sᴜᴘᴘᴏʀᴛ","💬 सहायता"),callback_data="support",style="success")],
     ])
 
@@ -337,6 +341,7 @@ def advanced_menu(lang="en"):
         *extras.menu(lang),
         *operations.menu(lang),
         *member_plus.menu(lang),
+        sponsored_ads.menu(),
         [InlineKeyboardButton(t("💬 sᴜᴘᴘᴏʀᴛ","💬 सहायता"),callback_data="support")],
         [InlineKeyboardButton(t("🔙 Back to Main Menu","🔙 मुख्य मेनू"),callback_data="home")],
     ])
@@ -357,6 +362,7 @@ async def features_page(u,c):
     keys=[
         [InlineKeyboardButton("📋 All Commands",callback_data="commands")],
         [InlineKeyboardButton("⚡ Advanced Features",callback_data="advanced")],
+        sponsored_ads.menu(),
         [InlineKeyboardButton("💎 Premium",callback_data="plans"),InlineKeyboardButton("♻️ Verify",callback_data="verify")],
     ]
     if getattr(u,"effective_user",None) and is_admin(u.effective_user.id):
@@ -673,15 +679,16 @@ async def start(u,c):
         caption+="\n\n"+escape(welcome[:220])
     # Only the private /start (and Home) menu is permanent. Deep-link
     # deliveries, group replies and all other responses retain normal cleanup.
+    sponsor=await sponsored_ads.home_sponsor(db_query)
     with chat_cleanup.keep_welcome():
         photo=os.getenv("WELCOME_PHOTO_ID","").strip()
         if photo:
             try:
-                await u.effective_message.reply_photo(photo,caption=caption,parse_mode="HTML",reply_markup=home(c.bot.username,lang),**media_spoilers.send_kwargs(c,"photo"))
+                await u.effective_message.reply_photo(photo,caption=caption,parse_mode="HTML",reply_markup=home(c.bot.username,lang,sponsor),**media_spoilers.send_kwargs(c,"photo"))
                 return
             except Exception:
                 logging.warning("Welcome photo unavailable")
-        await u.effective_message.reply_text(caption,parse_mode="HTML",reply_markup=home(c.bot.username,lang))
+        await u.effective_message.reply_text(caption,parse_mode="HTML",reply_markup=home(c.bot.username,lang,sponsor))
 
 def size_label(size):
     if size is None:
@@ -1144,6 +1151,9 @@ async def buttons(u,c):
     await q.answer()
     uid=u.effective_user.id
     d=q.data
+    if d.startswith(sponsored_ads.PREFIX):
+        await sponsored_ads.callback(u,c,db_query,is_admin)
+        return
     if d.startswith(("postpub:","postconfirm:","postcancel:","postchange:")):
         if q.message.chat.type!="private" or q.message.chat.id!=uid:
             return
@@ -2930,6 +2940,7 @@ async def admin_panel(m,edit=False):
     keys.append([InlineKeyboardButton("Streaming: "+("ON" if stream_enabled else "OFF"),callback_data="adm:stream"),
                  InlineKeyboardButton("🎬 Media Status",callback_data="adm:mediastatus")])
     keys.append([InlineKeyboardButton("📊 VIP Dashboard",callback_data="adm:dashboard")])
+    keys.append([InlineKeyboardButton("📢 Manage Sponsored Ads",callback_data="sponsor:admin")])
     keys.append([InlineKeyboardButton("🔗 Permanent Sharing: "+("ON" if share_links else "OFF"),callback_data="adm:sharelinks",style="success" if share_links else "primary")])
     keys.append([InlineKeyboardButton("🧾 Legacy QR Check",callback_data="adm:paymentqr")])
     keys.append([InlineKeyboardButton("🛡 Extra Features",callback_data="adm:extras"),InlineKeyboardButton("📋 All Commands",callback_data="commands")])
@@ -3404,7 +3415,7 @@ async def delete_worker(app):
 
 def backup_payload():
     import json,gzip
-    tables=("support_rate","users","members","plans","catalogue","stars_orders","payment_requests","fsub_channels","fsub_settings","fsub_env_state","delete_settings","pending_deletes","verification_settings","verified_users","filter_groups","search_preferences","selected_payment_plan","index_checkpoint","index_channels","database_channel_settings","catalogue_channel_files","vip_reminders","bot_preferences","banned_users","movie_requests","movie_popularity","ai_photo_usage","stream_settings","clone_assignments")+vip_features.BACKUP_TABLES+movie_posts.BACKUP_TABLES+extras.BACKUP_TABLES+operations.BACKUP_TABLES+member_plus.BACKUP_TABLES+group_guard.BACKUP_TABLES
+    tables=("support_rate","users","members","plans","catalogue","stars_orders","sponsor_ads","payment_requests","fsub_channels","fsub_settings","fsub_env_state","delete_settings","pending_deletes","verification_settings","verified_users","filter_groups","search_preferences","selected_payment_plan","index_checkpoint","index_channels","database_channel_settings","catalogue_channel_files","vip_reminders","bot_preferences","banned_users","movie_requests","movie_popularity","ai_photo_usage","stream_settings","clone_assignments")+vip_features.BACKUP_TABLES+movie_posts.BACKUP_TABLES+extras.BACKUP_TABLES+operations.BACKUP_TABLES+member_plus.BACKUP_TABLES+group_guard.BACKUP_TABLES
     with psycopg.connect(os.environ["DATABASE_URL"],sslmode="require") as db:
         with db.cursor() as cur:
             cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
@@ -3576,6 +3587,9 @@ async def startup(app):
 
 async def stars_checkout(u,c):
     q=u.pre_checkout_query
+    if q.invoice_payload.startswith(sponsored_ads.PREFIX):
+        await sponsored_ads.checkout(q,db_query)
+        return
     try:
         rows=(await db_query("SELECT uid,price FROM stars_orders WHERE payload=%s AND charge IS NULL AND (recipient IS NULL OR (EXISTS(SELECT 1 FROM users WHERE id=recipient) AND NOT EXISTS(SELECT 1 FROM banned_users WHERE uid=recipient)))",(q.invoice_payload,)))
         ok=bool(rows and rows[0]==(q.from_user.id,q.total_amount) and q.currency=="XTR")
@@ -3585,6 +3599,9 @@ async def stars_checkout(u,c):
 
 async def stars_paid(u,c):
     p=u.effective_message.successful_payment
+    if p.invoice_payload.startswith(sponsored_ads.PREFIX):
+        await sponsored_ads.paid(u,c,db_query,ADMIN)
+        raise ApplicationHandlerStop
     uid=u.effective_user.id
     if p.currency!="XTR":
         return
@@ -3765,6 +3782,10 @@ async def speed_command(u,c):
     await u.effective_message.reply_text(f"⚡ Response check\nDatabase: {db_ms}\nTelegram API: {telegram_ms}\nIndex running: {bool(c.bot_data.get('index_running'))}\nSmart Cache: {entries} entries • {hits} hits • {misses} misses")
 
 
+async def sponsor_command(u,c):
+    await sponsored_ads.command(u,c,db_query,is_admin,ADMIN)
+
+
 def main():
     from psycopg_pool import ConnectionPool
     global DB_POOL
@@ -3804,6 +3825,7 @@ def run_bot():
     app.add_handler(CommandHandler("paysupport",paysupport),group=-2)
     app.add_handler(MessageHandler(filters.ChatType.PRIVATE | filters.ChatType.GROUPS,access_guard),group=-1)
     app.add_handler(CallbackQueryHandler(access_guard),group=-1)
+    app.add_handler(CommandHandler(["advertise","adrequest","myads","sponsors","ads","adapprove","adreject","adstop"],sponsor_command))
     app.add_handler(CommandHandler("post",post_command))
     app.add_handler(CommandHandler("request",request_movie))
     app.add_handler(CommandHandler(["myrequests","episodes","favourite","myreports","filereports","requestdone","setcast"],member_plus_command))
