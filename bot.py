@@ -672,20 +672,18 @@ async def start(u,c):
     welcome=(await db_query("SELECT welcome FROM bot_preferences WHERE id=1"))[0][0]
     caption=(
         f'<b>👑 Jai Shree Krishna, <a href="tg://user?id={uid}">{name}</a>{" 💎" if is_premium else ""}!</b>\n'
-        f'<b>✨ {greeting}</b>\n\n'
-        '<b>🎬 𝐖𝐄𝐋𝐂𝐎𝐌𝐄 𝐓𝐎 𝐕𝐈𝐏 𝐂𝐋𝐔𝐁</b>\n\n'
-        +vip_features.tr(lang,"🔎 Send any Movie or Series name.","🔎 कोई भी फ़िल्म या सीरीज़ का नाम भेजें।")+"\n"
-        +vip_features.tr(lang,"💎 Premium members skip verification.","💎 प्रीमियम में वेरिफिकेशन नहीं।")+"\n"
-        +vip_features.tr(lang,"⚡ Search • Stream • Download.","⚡ खोजें • देखें • डाउनलोड करें।")+"\n"
-        +vip_features.tr(lang,"Verification appears when a file requires it.","ज़रूरत पड़ने पर ही वेरिफिकेशन होगा।")
+        f'✨ {greeting}\n\n'
+        '<b>🎬 𝐕𝐈𝐏 𝐂𝐈𝐍𝐄𝐌𝐀 𝐂𝐋𝐔𝐁</b>\n\n'
+        +vip_features.tr(lang,"🔎 Send a Movie or Series name.","🔎 फ़िल्म या सीरीज़ का नाम भेजें।")+"\n"
+        +vip_features.tr(lang,"⚡ Stream • Download eligible files.","⚡ उपलब्ध फ़ाइलें देखें और डाउनलोड करें।")+"\n"
+        +vip_features.tr(lang,"💎 VIP • Skip verification.","💎 VIP • बिना वेरिफिकेशन।")+"\n"
+        +vip_features.tr(lang,"👥 Add the bot to your group.","👥 बॉट को अपने ग्रुप में जोड़ें।")
     )
-    cleanup_enabled,cleanup_minutes=(await db_query("SELECT enabled,minutes FROM delete_settings WHERE id=1"))[0]
-    if cleanup_enabled:
-        caption+="\n\n"+vip_features.tr(lang,f"🕒 Other chat messages auto-delete after {cleanup_minutes} minutes.",f"🕒 बाकी चैट संदेश {cleanup_minutes} मिनट बाद हट जाएंगे।")
-    caption+="\n"+vip_features.tr(lang,"📌 Welcome menu stays available.","📌 स्वागत मेनू हमेशा उपलब्ध रहेगा।")
     import re
     welcome=re.sub(r"\bVJ\b","JK",welcome,flags=re.IGNORECASE)
-    if welcome.strip() and welcome.strip()!="✦ JK • SMART FILTER\n\nSend a movie name to search the catalogue.":
+    # Keep intentional admin custom text, but suppress redundant old greetings.
+    defaults={"✦ jk • smart filter\n\nsend a movie name to search the catalogue.","welcome to vip cinema","welcome to vip cinema!"}
+    if welcome.strip() and welcome.strip().casefold() not in defaults:
         caption+="\n\n"+escape(welcome[:220])
     # Only the private /start (and Home) menu is permanent. Deep-link
     # deliveries, group replies and all other responses retain normal cleanup.
