@@ -14,14 +14,47 @@ class PaymentClubTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_colorful_plans_with_saved_amounts_no_public_qr(self):
         u,c,m=self.update(bot.ADMIN+1)
-        with patch.dict(os.environ,{"BHARATPE_QR_FILE_ID":"example_file_id"}),patch.object(bot,"LOG_CHANNEL","-100123"),patch.object(bot.price_settings,"stars_plans",AsyncMock(return_value={"week":(17,7),"month":(99,30)})):
+        with patch.dict(os.environ,{"BHARATPE_QR_FILE_ID":"example_file_id","BHARATPE_CHECKOUT":"off"}),patch.object(bot,"LOG_CHANNEL","-100123"),patch.object(bot.price_settings,"stars_plans",AsyncMock(return_value={"week":(17,7),"month":(99,30)})) as plans:
             await bot.plans_command(u,c)
+            plans.assert_not_awaited()
         keys=[b for r in m.reply_text.await_args.kwargs["reply_markup"].inline_keyboard for b in r]
-        self.assertTrue(any(b.callback_data=="payplan:month" and "99" in b.text and b.style=="success" for b in keys))
+        self.assertEqual([b.callback_data for b in keys[:2]],["oldpayment","starplans"])
+        self.assertFalse(any(b.callback_data.startswith("payplan:") for b in keys))
         self.assertTrue({"oldpayment","payhelp","vf:vip","vf:coupon","vf:redeem"}.issubset({b.callback_data for b in keys}))
         self.assertNotIn("vf:gift",{b.callback_data for b in keys})
         m.reply_photo.assert_not_awaited()
         self.assertNotIn("example_file_id",m.reply_text.await_args.args[0])
+
+    async def test_stars_submenu_callback_shows_all_saved_plans_and_back(self):
+        u,c,m=self.update(bot.ADMIN+1)
+        u.callback_query=NS(data="starplans",message=m,answer=AsyncMock())
+        plans={"week":(17,7),"month":(99,30),"2month":(60,60),"quarter":(80,90),"6month":(150,180),"year":(300,365)}
+        with patch.object(bot.price_settings,"stars_plans",AsyncMock(return_value=plans)):
+            await bot.buttons(u,c)
+        keys=[b for row in m.reply_text.await_args.kwargs["reply_markup"].inline_keyboard for b in row]
+        self.assertEqual([b.callback_data for b in keys if b.callback_data.startswith("payplan:")],["payplan:"+key for key in plans])
+        self.assertTrue(any(b.callback_data=="payplan:month" and "99" in b.text and b.style=="success" for b in keys))
+        self.assertEqual(keys[-1].callback_data,"plans")
+
+    async def test_stars_submenu_empty_and_group(self):
+        u,c,m=self.update(bot.ADMIN+1)
+        with patch.object(bot.price_settings,"stars_plans",AsyncMock(return_value={})):
+            await bot.star_plans_command(u,c)
+        self.assertIn("Plans are currently unavailable",m.reply_text.await_args.args[0])
+        group,c,m=self.update(bot.ADMIN+1,"supergroup")
+        with patch.object(bot.price_settings,"stars_plans",AsyncMock()) as plans:
+            await bot.star_plans_command(group,c)
+            plans.assert_not_awaited()
+        self.assertIn("private bot",m.reply_text.await_args.args[0])
+
+    async def test_no_log_or_qr_shows_only_stars_as_payment_method(self):
+        u,c,m=self.update(bot.ADMIN+1)
+        with patch.dict(os.environ,{"BHARATPE_QR_FILE_ID":"example_file_id","BHARATPE_CHECKOUT":"on"}),patch.object(bot,"LOG_CHANNEL",""):
+            await bot.plans_command(u,c)
+        keys=[b.callback_data for row in m.reply_text.await_args.kwargs["reply_markup"].inline_keyboard for b in row]
+        self.assertEqual(keys[0],"starplans")
+        self.assertNotIn("bharatpe",keys)
+        self.assertNotIn("oldpayment",keys)
 
     async def test_private_admin_qr_check(self):
         u,c,m=self.update()
@@ -64,7 +97,9 @@ class PaymentClubTests(unittest.IsolatedAsyncioTestCase):
         with patch.dict(os.environ,{"BHARATPE_QR_FILE_ID":"example_file_id","BHARATPE_CHECKOUT":"on"}),patch.object(bot,"LOG_CHANNEL","-100123"),patch.object(bot.price_settings,"stars_plans",AsyncMock(return_value={"month":(99,30)})):
             await bot.plans_command(u,c)
         keys=m.reply_text.await_args.kwargs["reply_markup"].inline_keyboard
-        self.assertTrue({"bharatpe","payplan:month"}.issubset({b.callback_data for row in keys for b in row}))
+        self.assertEqual([b.callback_data for b in keys[0]],["bharatpe"])
+        self.assertEqual([b.callback_data for b in keys[1]],["starplans"])
+        self.assertFalse(any(b.callback_data.startswith("payplan:") for row in keys for b in row))
 
     async def test_qr_enabled_legacy_menu_has_no_duplicate_plan_rows(self):
         u,c,m=self.update(bot.ADMIN+1)
@@ -81,6 +116,8 @@ class PaymentClubTests(unittest.IsolatedAsyncioTestCase):
             await bot.bharatpe_plans(u,c)
         keys=m.reply_text.await_args.kwargs["reply_markup"].inline_keyboard
         self.assertIn("bharatplan:month",[key.callback_data for row in keys for key in row])
+        self.assertIn("starplans",[key.callback_data for row in keys for key in row])
+        self.assertEqual(keys[-1][0].callback_data,"plans")
 
     async def test_qr_requires_configuration_and_private_chat(self):
         for enabled,log,chat in (("off","-100123","private"),("on","","private"),("on","-100123","group")):

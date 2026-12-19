@@ -310,8 +310,9 @@ The compact /start menu has one **⚡ Advanced Features** button for Smart Searc
   offers the original requested file. Active Premium skips verification. The Free
   Access button reports whether Premium is active, verification is OFF, or an
   existing verification is still valid (with remaining time).
-- /plans — Premium durations and Telegram Stars checkout, plus a previous-payment receipt
-  review button when LOG_CHANNEL is configured.
+- /plans — Payment method chooser, with the configured BharatPe option first and a single
+  Telegram Stars button that opens the duration and price submenu; previous-payment review
+  stays available when LOG_CHANNEL is configured.
 - Already paid via BharatPe? Use the previous-payment button, choose the previously
   purchased plan, and submit the actual UTR. Alternatively use /utr PLAN UTR.
   Admin must check the received transaction independently before approving the request.
@@ -484,9 +485,11 @@ Open /commands (or /allcommands) for scoped member/admin command examples. Inval
 
 ## VIP Payment Club and legacy QR diagnostics
 
-The redesigned /plans menu uses the saved Telegram Stars prices and durations
-with native coloured plan buttons, direct checkout, redeem, coupon, My
-VIP, free trial, referral, payment help and the old-receipt review when enabled.
+The /plans menu groups each payment method into one button, showing the configured
+BharatPe option first and Telegram Stars next. The Stars submenu uses saved prices
+and durations with native coloured plan buttons and direct checkout. The main menu
+retains redeem, coupon, My VIP, free trial, referral, payment help and previous-receipt
+review when enabled. Payment eligibility and configuration are unchanged.
 Every Stars plan is still a one-time purchase; a successful Telegram payment
 extends membership and sends the VIP welcome card. No prices are reset.
 

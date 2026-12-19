@@ -1409,6 +1409,8 @@ async def buttons(u,c):
         await verification_help(u,c,movie_id=movie_id)
     elif d=="plans":
         await plans_command(u,c)
+    elif d=="starplans":
+        await star_plans_command(u,c)
     elif d=="oldpayment":
         await previous_payment_help(u,c)
     elif d=="payhelp":
@@ -1924,28 +1926,50 @@ async def plans_command(u,c):
     if u.effective_chat.type!="private":
         await u.effective_message.reply_text("Open the private bot to view Premium.")
         return
-    plans=await price_settings.stars_plans(db_query)
-    buttons=[InlineKeyboardButton(f"💎 {days}D · ⭐ {price}",callback_data="payplan:"+n,
-                                  style="success" if n=="month" else "primary")
-             for n,(price,days) in plans.items()]
-    keys=[buttons[i:i+2] for i in range(0,len(buttons),2)]
+    qr_enabled=bharatpe_enabled()
+    keys=[]
+    if qr_enabled:
+        keys.append([InlineKeyboardButton("📲 BHARATPE QR • MANUAL APPROVAL",callback_data="bharatpe",style="success")])
+    elif LOG_CHANNEL:
+        keys.append([InlineKeyboardButton("🧾 Previous BharatPe receipt / UTR",callback_data="oldpayment")])
+    keys.append([InlineKeyboardButton("⭐ TELEGRAM STARS",callback_data="starplans",style="primary")])
     keys.append([InlineKeyboardButton("🎟️ Redeem Code",callback_data="vf:redeem")])
     keys.append([InlineKeyboardButton("🏷️ Discount Coupon",callback_data="vf:coupon"),InlineKeyboardButton("👑 My VIP",callback_data="vf:vip",style="success")])
     keys.extend(extras.menu()[:1])
-    if bharatpe_enabled():
-        keys.insert(0,[InlineKeyboardButton("📲 BHARATPE QR • MANUAL APPROVAL",callback_data="bharatpe",style="success")])
-    if LOG_CHANNEL:
+    if qr_enabled and LOG_CHANNEL:
         keys.append([InlineKeyboardButton("🧾 Previous BharatPe receipt / UTR",callback_data="oldpayment")])
     keys.append([InlineKeyboardButton("💬 Payment Help",callback_data="payhelp"),InlineKeyboardButton("‹ Back",callback_data="home")])
     await u.effective_message.reply_text(
         "👑 𝐕𝐈𝐏 • 𝐏𝐀𝐘𝐌𝐄𝐍𝐓 𝐂𝐋𝐔𝐁\n"
         "━━━━━━━━━━━━━━━━\n"
         "💎 Verification-free access\n"
-        "⚡ Premium tools & instant activation after payment\n\n"
-        "⭐ 𝐂𝐇𝐎𝐎𝐒𝐄 𝐘𝐎𝐔𝐑 𝐕𝐈𝐏 𝐏𝐋𝐀𝐍\n"
-        "Pay with Telegram Stars (⭐). D = days.\n"
+        "⚡ Premium tools\n\n"
+        "💳 𝐂𝐇𝐎𝐎𝐒𝐄 𝐏𝐀𝐘𝐌𝐄𝐍𝐓 𝐌𝐄𝐓𝐇𝐎𝐃\n"
+        + ("📲 BharatPe: manual admin approval.\n" if qr_enabled else
+           "🧾 BharatPe: previous receipt review only.\n" if LOG_CHANNEL else "")
+        + "⭐ Telegram Stars: automatic activation after confirmed payment.\n\n"
+        "Select a method to see available options.",
+        reply_markup=InlineKeyboardMarkup(keys))
+
+
+async def star_plans_command(u,c):
+    reset_support(c)
+    if u.effective_chat.type!="private":
+        await u.effective_message.reply_text("Open the private bot to view Premium.")
+        return
+    plans=await price_settings.stars_plans(db_query)
+    buttons=[InlineKeyboardButton(f"💎 {days}D · ⭐ {price}",callback_data="payplan:"+n,
+                                  style="success" if n=="month" else "primary")
+             for n,(price,days) in plans.items()]
+    keys=[buttons[i:i+2] for i in range(0,len(buttons),2)]
+    keys.append([InlineKeyboardButton("🏷️ Discount Coupon",callback_data="vf:coupon"),InlineKeyboardButton("💬 Payment Help",callback_data="payhelp")])
+    keys.append([InlineKeyboardButton("‹ Back to Payment Methods",callback_data="plans")])
+    await u.effective_message.reply_text(
+        "⭐ 𝐓𝐄𝐋𝐄𝐆𝐑𝐀𝐌 𝐒𝐓𝐀𝐑𝐒 • 𝐕𝐈𝐏\n"
+        "━━━━━━━━━━━━━━━━\n"
+        "Choose your VIP plan. D = days.\n"
+        "Automatic activation after confirmed payment.\n"
         "One-time payment • No automatic renewal."
-        + ("\n\n📲 BharatPe QR: manual admin approval after payment." if bharatpe_enabled() else "")
         + ("\n\nPlans are currently unavailable. Use Payment Help." if not plans else ""),
         reply_markup=InlineKeyboardMarkup(keys))
 
@@ -1953,7 +1977,7 @@ async def plans_command(u,c):
 async def payment_help(u,c):
     if u.effective_chat.type!="private":
         return
-    keys=[[InlineKeyboardButton("⭐ VIP Plans",callback_data="plans",style="primary"),
+    keys=[[InlineKeyboardButton("💳 Payment Methods",callback_data="plans",style="primary"),
            InlineKeyboardButton("👑 My VIP",callback_data="vf:vip",style="success")]]
     if bharatpe_enabled():
         keys.append([InlineKeyboardButton("📲 BharatPe QR",callback_data="bharatpe",style="success")])
@@ -1962,7 +1986,7 @@ async def payment_help(u,c):
     keys.append([InlineKeyboardButton("💬 Contact Support",callback_data="support")])
     await u.effective_message.reply_text(
         "💳 PAYMENT HELP\n\n"
-        "1. Select a VIP plan and complete Telegram Stars checkout.\n"
+        "1. Select Telegram Stars, then a VIP plan, and complete checkout.\n"
         "2. VIP activates after Telegram confirms the payment. Check My VIP.\n"
         "3. If payment succeeded but VIP is missing, use /paysupport or Contact Support with your actual receipt.\n\n"
         + ("BharatPe QR: pay the displayed amount and send the actual 12-digit UTR. VIP activates only after an admin verifies receipt. " if bharatpe_enabled() else "Older BharatPe receipts can be reviewed by an admin where enabled. ")
@@ -1994,7 +2018,8 @@ async def bharatpe_plans(u,c):
     buttons=[InlineKeyboardButton(f"💎 {days}D · ₹{price}",callback_data=f"bharatplan:{plan}",style="success" if plan=="month" else "primary")
              for plan,price,days in rows if plan in price_settings.BY_NAME]
     keys=[buttons[i:i+2] for i in range(0,len(buttons),2)]
-    keys.append([InlineKeyboardButton("⭐ Telegram Stars",callback_data="plans"),InlineKeyboardButton("💬 Payment Help",callback_data="payhelp")])
+    keys.append([InlineKeyboardButton("⭐ Telegram Stars",callback_data="starplans"),InlineKeyboardButton("💬 Payment Help",callback_data="payhelp")])
+    keys.append([InlineKeyboardButton("‹ Back to Payment Methods",callback_data="plans")])
     await u.effective_message.reply_text(
         "👑 𝐁𝐇𝐀𝐑𝐀𝐓𝐏𝐄 • 𝐕𝐈𝐏\n━━━━━━━━━━━━━━━━\n"
         "Choose a duration to view its QR and exact rupee amount.\n"

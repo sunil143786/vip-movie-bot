@@ -84,7 +84,7 @@ class PriceSettingsTests(unittest.IsolatedAsyncioTestCase):
         u,c,m=self.context("/plans",uid=bot.ADMIN+1)
         rows=[(key,inr,123 if key=="2month" else star,days) for key,_,days,inr,star in prices.PLANS]
         with patch.object(bot,"db_query",AsyncMock(return_value=rows)):
-            await bot.plans_command(u,c)
+            await bot.star_plans_command(u,c)
         buttons=[b for row in m.reply_text.await_args.kwargs["reply_markup"].inline_keyboard for b in row]
         self.assertTrue(any(b.callback_data=="payplan:2month" and "123" in b.text for b in buttons if hasattr(b,"callback_data")))
         u.callback_query=NS(data="payplan:2month",message=m,answer=AsyncMock())
