@@ -167,6 +167,47 @@ async def db_query(query,args=()):
     return await asyncio.to_thread(sql,query,args)
 
 
+# Telegram clears chat actions when a reply arrives; a single action lasts
+# at most five seconds. Refresh only while a real private request is running.
+TYPING_DELAY=0.25
+TYPING_INTERVAL=4.0
+TYPING_TIMEOUT=2.5
+
+
+def private_typing_target(update):
+    chat=getattr(update,"effective_chat",None)
+    user=getattr(update,"effective_user",None)
+    if (getattr(chat,"type",None)!="private" or user is None
+            or getattr(user,"is_bot",False) or chat.id!=user.id):
+        return None
+    message=getattr(update,"message",None)
+    callback=getattr(update,"callback_query",None)
+    if message is None and callback is None:
+        return None
+    if message is not None and (getattr(message,"successful_payment",None)
+                               or getattr(message,"refunded_payment",None)):
+        return None
+    try:
+        return update.get_bot(),chat.id
+    except Exception:
+        return None
+
+
+async def refresh_typing(bot,chat_id):
+    try:
+        # Fast replies need no extra Telegram API call or artificial delay.
+        await asyncio.sleep(TYPING_DELAY)
+        while True:
+            await asyncio.wait_for(bot.send_chat_action(chat_id=chat_id,action="typing"),timeout=TYPING_TIMEOUT)
+            await asyncio.sleep(TYPING_INTERVAL)
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        # Rate limits, network issues and unsupported chats must never affect
+        # the normal command, search or file delivery.
+        logging.debug("Typing status unavailable")
+
+
 class UserUpdateProcessor(BaseUpdateProcessor):
     """Run different users concurrently; preserve ordering of each user's state."""
     def __init__(self,max_concurrent_updates=12):
@@ -197,7 +238,14 @@ class UserUpdateProcessor(BaseUpdateProcessor):
         entry[1]+=1
         try:
             async with entry[0]:
-                await coroutine
+                target=private_typing_target(update)
+                typing_task=asyncio.create_task(refresh_typing(*target)) if target else None
+                try:
+                    await coroutine
+                finally:
+                    if typing_task is not None:
+                        typing_task.cancel()
+                        await asyncio.gather(typing_task,return_exceptions=True)
         finally:
             entry[1]-=1
             if not entry[1]:
