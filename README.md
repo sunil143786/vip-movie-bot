@@ -5,6 +5,10 @@ features. This is a compatibility implementation, not an unmodified clone of
 [Biisal Filter Bot](https://github.com/biisal/biisal-filter-bot).
 Only index and distribute media you own or are authorized to distribute.
 
+## Instagram Reels
+
+Tap **📸 Instagram Reels** on the welcome menu, paste a full public Instagram Reel URL in private chat, or use `/reel https://www.instagram.com/reel/EXAMPLE_ID/` (replace the example with an actual authorized Reel). The bot returns an available progressive MP4 up to 45 MiB. Download only content you own or have permission to save. Private, login-required, restricted, and unavailable Reels cannot be downloaded. The downloader is best-effort and Instagram may block server requests. One job per instance is allowed, with a per-user cooldown and bounded download time, so catalogue processing does not wait for Reel downloads. Temporary files are removed after delivery or failure. No credentials or extra required variables; optionally set `REELS_ENABLED=0` to hide/disable the downloader. Redeploy with the updated requirements to install yt-dlp.
+
 ## Multiple database channels
 
 Open `/admin` → **Database** (or `/channel`). Add a channel by numeric ID or forwarded post, after adding the bot as administrator and confirming you have permission to distribute its media. Registered channels receive automatic indexing of supported new posts by default; **Auto Index** toggles this globally. Use `/index` for older posts, one historical scan at a time. A running scan automatically resumes from the last committed message after redeploy or restart; manual pause/cancel is respected and a temporary startup failure is retried. Removing a channel disables future indexing and cancels its unfinished checkpoint without deleting saved files. Settings persist across restarts, including removal of a channel initially configured by environment variable. Counts show tracked unique files per channel; historical catalogue rows with no recorded source are preserved and can be attributed by re-indexing their channel. The same file can count in multiple channels but appears only once in the catalogue.
