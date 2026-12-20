@@ -3268,7 +3268,7 @@ REEL_HELP=(
     "━━━━━━━━━━━━━━━━\n"
     "✅ Copy a public Reel link from Instagram.\n"
     "✅ Paste the link directly into this private chat.\n"
-    "✅ Receive the MP4 video if available (up to 45 MB).\n\n"
+    "✅ Receive the MP4 video with source audio when available (up to 45 MB).\n\n"
     "Example: https://www.instagram.com/reel/EXAMPLE_ID/\n"
     "Or: /reel https://www.instagram.com/reel/EXAMPLE_ID/\n\n"
     "Download only your own or authorized Reels. Private, login-required "
@@ -3336,7 +3336,9 @@ async def fetch_public_reel(url,folder):
     folder=Path(folder)
     path=folder/"reel.mp4"
     # Linux/Koyeb child file-size limit also covers servers with missing
-    # Content-Length. Select one already-muxed HTTPS MP4; no conversion.
+    # Content-Length. Prefer original separate video/audio streams when
+    # available (some Instagram MP4 variants omit sound), otherwise use
+    # the original direct MP4. FFmpeg merges by stream copy, no re-encoding.
     runner=("import resource,runpy;"
         f"resource.setrlimit(resource.RLIMIT_FSIZE,({REEL_MAX_BYTES},{REEL_MAX_BYTES}));"
         "runpy.run_module('yt_dlp',run_name='__main__')")
@@ -3345,20 +3347,27 @@ async def fetch_public_reel(url,folder):
         "--no-cookies","--no-cookies-from-browser","--no-js-runtimes",
         "--use-extractors","instagram","--no-playlist","--playlist-items","1",
         "--socket-timeout","8","--retries","0","--fragment-retries","0","--extractor-retries","0",
-        "--format","best[ext=mp4][protocol=https]",
+        "--format",("bestvideo[ext=mp4][protocol^=http][url^='https://']+"
+            "bestaudio[ext~='^(m4a|mp4|aac)$'][protocol^=http][url^='https://']/"
+            "best[ext=mp4][protocol=https][acodec^=mp4a]/"
+            "best[ext=mp4][protocol=https][acodec=aac]/"
+            "best[ext=mp4][protocol=https]/bestvideo[ext=mp4][protocol=https]"),
+        "--merge-output-format","mp4",
         "--max-filesize",str(REEL_MAX_BYTES),"--fixup","never",
         "--no-progress","--no-warnings","--output","reel.%(ext)s","--",url]
     env={"PATH":os.environ.get("PATH","/usr/local/bin:/usr/bin:/bin"),
          "HOME":str(folder),"LANG":"C.UTF-8"}
-    proc=await asyncio.create_subprocess_exec(*argv,cwd=str(folder),env=env,
+    proc=await asyncio.create_subprocess_exec(*argv,cwd=str(folder),env=env,start_new_session=True,
         stdin=asyncio.subprocess.DEVNULL,stdout=asyncio.subprocess.DEVNULL,
         stderr=asyncio.subprocess.DEVNULL)
     try:
         rc=await asyncio.wait_for(proc.wait(),REEL_DOWNLOAD_TIMEOUT)
     finally:
         if proc.returncode is None:
+            # Kill FFmpeg descendants as well on timeouts or shutdown.
+            import signal
             try:
-                proc.kill()
+                os.killpg(proc.pid,signal.SIGKILL)
             except ProcessLookupError:
                 pass
             await proc.wait()
@@ -3370,6 +3379,45 @@ async def fetch_public_reel(url,folder):
     if len(header)<12 or header[4:8]!=b"ftyp":
         raise ValueError("Invalid MP4")
     return path
+
+
+async def reel_has_audio(path):
+    """Return True/False for an actual audio stream, or None if probing failed."""
+    proc=None
+    try:
+        proc=await asyncio.create_subprocess_exec(
+            "ffprobe","-v","error","-protocol_whitelist","file,pipe",
+            "-show_entries","stream=codec_type","-of","json","-i",str(path),
+            stdin=asyncio.subprocess.DEVNULL,stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,
+            env={"PATH":os.environ.get("PATH","/usr/local/bin:/usr/bin:/bin"),"LANG":"C.UTF-8"})
+        output,_=await asyncio.wait_for(proc.communicate(),5)
+        if proc.returncode:
+            return None
+        streams=json.loads(output).get("streams",[])
+        if not any(stream.get("codec_type")=="video" for stream in streams):
+            return None
+        return any(stream.get("codec_type")=="audio" for stream in streams)
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        logging.debug("Reel audio check unavailable")
+        return None
+    finally:
+        if proc is not None and proc.returncode is None:
+            try:
+                proc.kill()
+            except ProcessLookupError:
+                pass
+            await proc.wait()
+
+
+def reel_audio_caption(has_audio):
+    if has_audio is True:
+        return "🔊 Audio track included • Tap the video to unmute."
+    if has_audio is False:
+        return "🔇 No audio track available from Instagram."
+    return "🎧 Audio could not be checked • Tap the video to unmute."
 
 
 async def reel_worker(m,url,state,uid):
@@ -3385,13 +3433,14 @@ async def reel_worker(m,url,state,uid):
             logging.debug("Reel progress unavailable")
         with tempfile.TemporaryDirectory(prefix="jk-reel-") as folder:
             path=await fetch_public_reel(url,folder)
+            has_audio=await reel_has_audio(path)
             from telegram import InputFile
             with path.open("rb") as media:
                 # Stream the file handle rather than allocating an entire
                 # additional video-sized bytes object on a small instance.
                 video=InputFile(media,filename="Instagram_Reel.mp4",read_file_handle=False)
                 await m.reply_video(video=video,supports_streaming=True,
-                    caption="✅ 𝐉𝐊 • REEL DOWNLOAD\n📸 Instagram Reel\n💾 Save authorized content only.",
+                    caption="✅ 𝐉𝐊 • REEL DOWNLOAD\n📸 Instagram Reel\n"+reel_audio_caption(has_audio)+"\n💾 Save authorized content only.",
                     connect_timeout=5,pool_timeout=2,read_timeout=30,write_timeout=45)
     except asyncio.CancelledError:
         raise
