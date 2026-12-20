@@ -16,6 +16,7 @@ MEMBER_SECTIONS = (
         ("about", "", "About this bot"),
         ("search", "TITLE", "Search the catalogue"),
         ("movies", "TITLE", "Search catalogue files"),
+        ("reel", "[LINK]", "Download an authorized public Instagram Reel (private chat)"),
         ("smartsearch", "", "Smart search and spelling suggestions"),
         ("details", "[TITLE]", "Catalogue title, file details and trailer search"),
         ("post", "[TITLE]", "Create a text post and manually publish to your authorized channel"),
@@ -226,6 +227,7 @@ def features_text():
         "✅ Official trailer search\n\n"
         "📂 FILE DELIVERY\n"
         "✅ Telegram file delivery\n"
+        "✅ Instagram Reel downloader • paste a public authorized link\n"
         "✅ Auto-delete messages, searches & files\n"
         "✅ Permanent /start welcome & main menu\n"
         "✅ Group search message + result auto-delete (10 minutes)\n"
