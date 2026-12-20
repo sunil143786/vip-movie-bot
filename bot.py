@@ -9,6 +9,7 @@ import psycopg
 import asyncio
 import json
 from functools import partial
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 import media_stream
 import audio_info
@@ -1701,6 +1702,29 @@ async def audio_info_worker(u,c,movie_id,media,service,delivered,progress=None):
         service.busy=False
 
 
+@asynccontextmanager
+async def file_delivery_notice(message,uid):
+    """Best-effort progress for real file sends; never block delivery on UI errors."""
+    notice=None
+    try:
+        notice=await message.reply_text("⏳ Please Wait...\n📂 Preparing your file.")
+    except Exception:
+        logging.debug("File delivery notice unavailable")
+    try:
+        yield
+    finally:
+        if notice is not None:
+            try:
+                deleted=await notice.delete()
+                message_id=getattr(notice,"message_id",None)
+                if deleted and isinstance(message_id,int) and message_id>0:
+                    # The normal auto-delete queue may have recorded this notice.
+                    # Forget only this already-deleted message, never the file.
+                    await db_query("DELETE FROM pending_deletes WHERE chat=%s AND message=%s",(uid,message_id))
+            except Exception:
+                logging.debug("File delivery notice cleanup unavailable")
+
+
 async def deliver_file(u,c,movie_id,batch_key=None):
     if u.effective_chat.type!="private":
         return
@@ -1725,16 +1749,17 @@ async def deliver_file(u,c,movie_id,batch_key=None):
     if fid:
         send={"video":u.effective_message.reply_video,"document":u.effective_message.reply_document,"photo":u.effective_message.reply_photo}.get(kind)
         if send:
-            enabled,minutes=(await db_query("SELECT enabled,minutes FROM delete_settings WHERE id=1"))[0]
-            caption="📂 JK • FILE DELIVERY\n\n"+extras.utf16_limit(n or "Untitled",650)+"\n\n"+("💎 Premium Access" if is_premium else "📁 Catalogue File")
-            if enabled and not is_premium:
-                caption+=f"\n⚠️ This message will be deleted after {minutes} minutes."
-            protected=(await db_query("SELECT protect FROM search_preferences WHERE id=1"))[0][0]
-            keys=await file_action_keys(c,uid,movie_id,n,fid,kind,file_size,protected,enabled,minutes,is_premium)
-            if not is_premium and media_stream.video_candidate(n,kind):
-                caption+=("\n🔒 Browser access disabled by file protection." if protected else "\n🔗 Copy browser links before chat auto-delete. Permanent sharing is controlled by the admin.")
-            caption=extras.add_caption(caption,c)
-            sent=await send(fid,caption=caption,protect_content=protected,reply_markup=InlineKeyboardMarkup(keys),**media_spoilers.send_kwargs(c,kind))
+            async with file_delivery_notice(u.effective_message,uid):
+                enabled,minutes=(await db_query("SELECT enabled,minutes FROM delete_settings WHERE id=1"))[0]
+                caption="📂 JK • FILE DELIVERY\n\n"+extras.utf16_limit(n or "Untitled",650)+"\n\n"+("💎 Premium Access" if is_premium else "📁 Catalogue File")
+                if enabled and not is_premium:
+                    caption+=f"\n⚠️ This message will be deleted after {minutes} minutes."
+                protected=(await db_query("SELECT protect FROM search_preferences WHERE id=1"))[0][0]
+                keys=await file_action_keys(c,uid,movie_id,n,fid,kind,file_size,protected,enabled,minutes,is_premium)
+                if not is_premium and media_stream.video_candidate(n,kind):
+                    caption+=("\n🔒 Browser access disabled by file protection." if protected else "\n🔗 Copy browser links before chat auto-delete. Permanent sharing is controlled by the admin.")
+                caption=extras.add_caption(caption,c)
+                sent=await send(fid,caption=caption,protect_content=protected,reply_markup=InlineKeyboardMarkup(keys),**media_spoilers.send_kwargs(c,kind))
             if not batch_key:
                 vip_reactions.for_update(u,c,"delivery",db_query,is_premium,confirmation=sent)
             if media_stream.video_candidate(n,kind) and not media_stream.eligible(n,kind,file_size):
