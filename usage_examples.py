@@ -12,6 +12,7 @@ EXAMPLES = {
 
     "search": ("TITLE", "/search Example Film 2026", ""),
     "movies": ("TITLE", "/movies Example Film", "Send a title to search."),
+    "reel": ("[LINK]", "/reel https://www.instagram.com/reel/EXAMPLE_ID/", "Replace EXAMPLE_ID with your own or authorized public Reel link. You can also paste the link directly."),
     "details": ("[TITLE]", "/details Example Film 2026", "Use the title and optional year."),
     "request": ("TITLE", "/request Example Film 2026", "Use the movie or series title. Get an alert on matching new uploads."),
     "requestdone": ("REQUEST_ID FILE_ID", "/requestdone 12 42", "Replace both sample IDs; queue a private request notification."),

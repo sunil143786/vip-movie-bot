@@ -373,6 +373,7 @@ def home(username,lang="en"):
         [InlineKeyboardButton(t("⚙️ ꜰᴇᴀᴛᴜʀᴇs","⚙️ सुविधाएँ"),callback_data="features",style="primary"),
          InlineKeyboardButton(t("💎 ɢᴇᴛ ᴠɪᴘ","💎 प्रीमियम लें"),callback_data="plans",style="success")],
         [InlineKeyboardButton(t("ℹ️ ᴀʙᴏᴜᴛ ʙᴏᴛ","ℹ️ जानकारी"),callback_data="about")],
+        *([[InlineKeyboardButton(t("📸 INSTAGRAM REELS","📸 इंस्टाग्राम रील्स"),callback_data="reelmenu",style="primary")]] if reel_enabled() else []),
         [InlineKeyboardButton(t("⚡ ᴀᴅᴠᴀɴᴄᴇᴅ ꜰᴇᴀᴛᴜʀᴇs","⚡ एडवांस सुविधाएँ"),callback_data="advanced",style="primary")],
         [InlineKeyboardButton(t("💬 sᴜᴘᴘᴏʀᴛ","💬 सहायता"),callback_data="support",style="success")],
     ])
@@ -2231,6 +2232,8 @@ async def buttons(u,c):
         await features_page(u,c)
     elif d=="advanced":
         await advanced_page(u,c)
+    elif d=="reelmenu":
+        await reel_menu(u,c)
     elif d=="commands":
         await commands_page(u,c)
     elif d=="about":
@@ -3255,6 +3258,216 @@ async def support_text(u,c,value):
     return True
 
 
+# Instagram downloads are independent of the catalogue. Only one public
+# Reel job per instance, no login/cookies, and no queued background backlog.
+REEL_MAX_BYTES=45*1024*1024
+REEL_DOWNLOAD_TIMEOUT=50
+REEL_COOLDOWN=30
+REEL_HELP=(
+    "📸 𝐉𝐊 • INSTAGRAM REELS\n"
+    "━━━━━━━━━━━━━━━━\n"
+    "✅ Copy a public Reel link from Instagram.\n"
+    "✅ Paste the link directly into this private chat.\n"
+    "✅ Receive the MP4 video if available (up to 45 MB).\n\n"
+    "Example: https://www.instagram.com/reel/EXAMPLE_ID/\n"
+    "Or: /reel https://www.instagram.com/reel/EXAMPLE_ID/\n\n"
+    "Download only your own or authorized Reels. Private, login-required "
+    "and unavailable videos are not supported."
+)
+REEL_UNAVAILABLE=(
+    "❌ Reel unavailable. Instagram may require login or restrict access, "
+    "or the video may exceed 45 MB. Try a different authorized public Reel. "
+    "Private and restricted videos are not supported."
+)
+
+
+def reel_enabled():
+    return os.getenv("REELS_ENABLED","1").strip().lower() not in ("0","false","off","no")
+
+
+def instagram_url(value):
+    # Recognize only the exact Instagram host. Never treat an arbitrary
+    # website, redirect link or user-supplied URL as a download target.
+    try:
+        parsed=urlparse(value.strip())
+        return parsed.scheme.lower()=="https" and parsed.netloc.lower() in (
+            "instagram.com","www.instagram.com","m.instagram.com")
+    except (TypeError,ValueError,AttributeError):
+        return False
+
+
+def canonical_reel(value):
+    import re
+    if not isinstance(value,str) or len(value)>2048 or not instagram_url(value):
+        return None
+    parsed=urlparse(value.strip())
+    if any(ch.isspace() for ch in value.strip()):
+        return None
+    match=re.fullmatch(r"/(?:reel|reels)/([A-Za-z0-9_-]{1,64})/?",parsed.path)
+    if not match:
+        return None
+    # Drop all tracking parameters and fragments; only the post code leaves
+    # the bot. No credentials, host overrides, ports or user info are accepted.
+    return f"https://www.instagram.com/reel/{match.group(1)}/"
+
+
+async def reel_menu(u,c):
+    if u.effective_chat.type!="private":
+        await u.effective_message.reply_text("Open the private bot to download Reels.",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Open Bot",url=f"https://t.me/{c.bot.username}")]]))
+        return
+    if not reel_enabled():
+        await u.effective_message.reply_text("Reel downloader is temporarily unavailable.")
+        return
+    reset_support(c)
+    vip_features.clear_state(c)
+    for key in ("font_until","voice_until","voice_lang"):
+        c.user_data.pop(key,None)
+    await u.effective_message.reply_text(REEL_HELP,disable_web_page_preview=True,
+        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("‹ Back",callback_data="home")]]))
+
+
+async def fetch_public_reel(url,folder):
+    """Run an isolated, bounded downloader, without inherited secrets."""
+    import sys
+    from pathlib import Path
+    if url!=canonical_reel(url):
+        raise ValueError("Invalid Reel URL")
+    folder=Path(folder)
+    path=folder/"reel.mp4"
+    # Linux/Koyeb child file-size limit also covers servers with missing
+    # Content-Length. Select one already-muxed HTTPS MP4; no conversion.
+    runner=("import resource,runpy;"
+        f"resource.setrlimit(resource.RLIMIT_FSIZE,({REEL_MAX_BYTES},{REEL_MAX_BYTES}));"
+        "runpy.run_module('yt_dlp',run_name='__main__')")
+    argv=[sys.executable,"-c",runner,
+        "--ignore-config","--no-plugin-dirs","--no-cache-dir",
+        "--no-cookies","--no-cookies-from-browser","--no-js-runtimes",
+        "--use-extractors","instagram","--no-playlist","--playlist-items","1",
+        "--socket-timeout","8","--retries","0","--fragment-retries","0","--extractor-retries","0",
+        "--format","best[ext=mp4][protocol=https]",
+        "--max-filesize",str(REEL_MAX_BYTES),"--fixup","never",
+        "--no-progress","--no-warnings","--output","reel.%(ext)s","--",url]
+    env={"PATH":os.environ.get("PATH","/usr/local/bin:/usr/bin:/bin"),
+         "HOME":str(folder),"LANG":"C.UTF-8"}
+    proc=await asyncio.create_subprocess_exec(*argv,cwd=str(folder),env=env,
+        stdin=asyncio.subprocess.DEVNULL,stdout=asyncio.subprocess.DEVNULL,
+        stderr=asyncio.subprocess.DEVNULL)
+    try:
+        rc=await asyncio.wait_for(proc.wait(),REEL_DOWNLOAD_TIMEOUT)
+    finally:
+        if proc.returncode is None:
+            try:
+                proc.kill()
+            except ProcessLookupError:
+                pass
+            await proc.wait()
+    if rc or not path.is_file() or not (0<path.stat().st_size<=REEL_MAX_BYTES):
+        raise ValueError("Reel unavailable")
+    # Verify the expected ISO base media file signature before sending.
+    with path.open("rb") as media:
+        header=media.read(12)
+    if len(header)<12 or header[4:8]!=b"ftyp":
+        raise ValueError("Invalid MP4")
+    return path
+
+
+async def reel_worker(m,url,state,uid):
+    import tempfile
+    progress=None
+    failure=None
+    try:
+        try:
+            progress=await m.reply_text("⏳ Please wait... Downloading your Reel.",
+                disable_notification=True,read_timeout=5,connect_timeout=3,write_timeout=5,pool_timeout=1)
+        except Exception:
+            # An optional notification must not prevent a successful result.
+            logging.debug("Reel progress unavailable")
+        with tempfile.TemporaryDirectory(prefix="jk-reel-") as folder:
+            path=await fetch_public_reel(url,folder)
+            from telegram import InputFile
+            with path.open("rb") as media:
+                # Stream the file handle rather than allocating an entire
+                # additional video-sized bytes object on a small instance.
+                video=InputFile(media,filename="Instagram_Reel.mp4",read_file_handle=False)
+                await m.reply_video(video=video,supports_streaming=True,
+                    caption="✅ 𝐉𝐊 • REEL DOWNLOAD\n📸 Instagram Reel\n💾 Save authorized content only.",
+                    connect_timeout=5,pool_timeout=2,read_timeout=30,write_timeout=45)
+    except asyncio.CancelledError:
+        raise
+    except asyncio.TimeoutError:
+        failure="⏳ Reel download timed out. Try a shorter public Reel later."
+    except Exception:
+        # Do not expose the original URL, downloader stderr, or internal details.
+        logging.debug("Reel download unavailable")
+        failure=REEL_UNAVAILABLE
+    finally:
+        try:
+            if failure:
+                if progress:
+                    try:
+                        await progress.edit_text(failure,read_timeout=5,connect_timeout=3,pool_timeout=1)
+                    except Exception:
+                        await m.reply_text(failure,read_timeout=5,connect_timeout=3,pool_timeout=1)
+                else:
+                    await m.reply_text(failure,read_timeout=5,connect_timeout=3,pool_timeout=1)
+            elif progress:
+                await progress.delete(read_timeout=5,connect_timeout=3,pool_timeout=1)
+        except Exception:
+            logging.debug("Reel status update unavailable")
+        finally:
+            state["active"].discard(uid)
+
+
+async def start_reel_download(u,c,value):
+    m=u.effective_message
+    if u.effective_chat.type!="private":
+        await reel_menu(u,c)
+        return
+    if not reel_enabled():
+        await m.reply_text("Reel downloader is temporarily unavailable.")
+        return
+    url=canonical_reel(value)
+    if not url:
+        await m.reply_text("Send a full public Instagram Reel link.\n"
+            "Example: https://www.instagram.com/reel/EXAMPLE_ID/\n"
+            "Open the Reel first; short share redirects and profiles are not supported.",
+            disable_web_page_preview=True)
+        return
+    uid=u.effective_user.id
+    state=c.bot_data.setdefault("_reel_jobs",{"active":set(),"last":{}})
+    now=time.monotonic()
+    if uid in state["active"]:
+        await m.reply_text("⏳ Your Reel is already being downloaded.")
+        return
+    if state["active"]:
+        await m.reply_text("⏳ Reel downloader is busy. Try again shortly. Movie search is still available.")
+        return
+    remaining=REEL_COOLDOWN-(now-state["last"].get(uid,now-REEL_COOLDOWN))
+    if remaining>0:
+        await m.reply_text(f"Please wait {int(remaining)+1} seconds before another Reel.")
+        return
+    state["active"].add(uid)
+    state["last"].pop(uid,None)
+    state["last"][uid]=now
+    while len(state["last"])>256:
+        state["last"].pop(next(iter(state["last"])))
+    task=reel_worker(m,url,state,uid)
+    try:
+        c.application.create_task(task,update=u)
+    except Exception:
+        task.close()
+        state["active"].discard(uid)
+        await m.reply_text("Reel downloader is temporarily unavailable.")
+
+
+async def reel_command(u,c):
+    if not c.args:
+        await reel_menu(u,c)
+    else:
+        await start_reel_download(u,c," ".join(c.args))
+
+
 async def text_search(u,c):
     value=u.effective_message.text.strip()
     if await support_text(u,c,value):
@@ -3308,6 +3521,11 @@ async def text_search(u,c):
             await font_result(u,c,value)
             return
         c.user_data.pop("font_until",None)
+    # Public Instagram links are not catalogue queries. Other input flows
+    # above retain priority; group chatter never starts a Reel download.
+    if u.effective_chat.type=="private" and instagram_url(value):
+        await start_reel_download(u,c,value)
+        return
     # Direct redemption works without a command or prompt and independently of search.
     # Existing explicit support/admin/font/voice/other input flows keep priority.
     if vip_features.private(u) and vip_features.is_redeem_code(value):
@@ -4802,6 +5020,7 @@ def run_bot():
     app.add_handler(CommandHandler("voicecancel",voice_cancel))
     app.add_handler(CommandHandler("search",search))
     app.add_handler(CommandHandler("movies",search))
+    app.add_handler(CommandHandler("reel",reel_command))
     app.add_handler(CommandHandler(["ban","unban","maintenanceon","maintenanceoff","setwelcome","requests","admin","addmovie","deletemovie","addvip","removevip","setprice","setplans","setstars","members","users","broadcast","verifyon","verifyoff","setverify","indexstatus","logtest","index","indexstop","indexpause","indexresume","indexcancel","channel","setskip","fsubadd","fsubremove","fsubon","fsuboff","fsublist","deleteon","deleteoff","setdelete","verifystages","verifystatus","verifyresetme","pmsearchon","pmsearchoff","protecton","protectoff","streamon","streamoff","streamstatus","dashboard"],admin))
     app.add_handler(MessageHandler(filters.ChatType.GROUPS & filters.StatusUpdate.NEW_CHAT_MEMBERS,group_join_message))
     app.add_handler(ChatJoinRequestHandler(join_request))
