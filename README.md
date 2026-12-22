@@ -5,6 +5,14 @@ features. This is a compatibility implementation, not an unmodified clone of
 [Biisal Filter Bot](https://github.com/biisal/biisal-filter-bot).
 Only index and distribute media you own or are authorized to distribute.
 
+## Owner-only Koyeb redeploy
+
+On the main bot, the primary owner (`ADMIN_ID`) can send `/deploy` (alias `/redeploy`) in a private chat, then confirm within 60 seconds. This requests a fresh build of the currently configured Koyeb service and branch. Groups, other members, delegates and clone-mode installations cannot trigger it. Requests are single-use and have a five-minute local cooldown; an accepted request is not proof that the new deployment is healthy.
+
+One-time setup: create a Koyeb API token in your Koyeb account settings and add it as a secret-backed environment variable named `KOYEB_API_TOKEN` on the main service. Koyeb provides `KOYEB_SERVICE_ID` automatically. Keep the token private; do not paste it into Telegram, Git, or log messages. The token can have broad account permissions, so restrict its scope where available and revoke it if exposed. Deploy once from the Koyeb dashboard to load the new settings and code. Never override the built-in service ID. If auto-deploy is enabled, a Git push may already have triggered a deployment.
+
+The command never accepts a user-specified service, branch, URL, or token. It does not wipe the database or change environment settings. The bot must already be reachable; use the hosting dashboard if it is offline. A service restart may briefly interrupt responses or running jobs. Monitor the deployment in Koyeb before starting another.
+
 ## Instagram Reels
 
 Tap **📸 Instagram Reels** on the welcome menu, paste a full public Instagram Reel URL in private chat, or use `/reel https://www.instagram.com/reel/EXAMPLE_ID/` (replace the example with an actual authorized Reel). The bot returns an available MP4 up to 45 MiB. It prefers and merges the original separate video/audio streams when available (FFmpeg stream copy), verifies the output audio track with FFprobe, and labels the result. If Instagram does not expose audio, the caption identifies that limitation. Telegram autoplay may be muted; tap the player to unmute. Download only content you own or have permission to save. Private, login-required, restricted, and unavailable Reels cannot be downloaded. The downloader is best-effort and Instagram may block server requests. One job per instance is allowed, with a per-user cooldown and bounded download time, so catalogue processing does not wait for Reel downloads. Temporary files are removed after delivery or failure. No credentials or extra required variables; optionally set `REELS_ENABLED=0` to hide/disable the downloader. Redeploy with the updated requirements to install yt-dlp.

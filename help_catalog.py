@@ -82,6 +82,8 @@ ADMIN_SECTIONS = (
         ("setcast", "FILE_ID ACTOR, ACTOR", "Set favourite-actor search cast tags for a file"),
         ("backup", "", "Send a private database backup"),
         ("logs", "", "Read recent sanitized bot error logs"),
+        ("deploy", "", "Request Koyeb redeploy with confirmation (primary owner only)"),
+        ("redeploy", "", "Alias for /deploy (primary owner only)"),
         ("logtest", "", "Test the configured log channel"),
         ("speed", "", "Test database and Telegram API response"),
         ("analytics", "", "Advanced daily usage statistics"),
@@ -192,14 +194,14 @@ def command_pages(sections,heading,note=""):
 def admin_sections(primary=True):
     if primary:
         return ADMIN_SECTIONS
-    return tuple((heading,tuple(row for row in rows if row[0] not in {"backup"})) for heading,rows in ADMIN_SECTIONS)
+    return tuple((heading,tuple(row for row in rows if row[0] not in {"backup","deploy","redeploy"})) for heading,rows in ADMIN_SECTIONS)
 
 
 def owner_command_menu(primary_owner=True):
     # Telegram limits each menu scope to 100; retain the new commands and primary actions.
     # /commands still shows EVERY registered command, including less-used commands/aliases.
     commands=command_menu(MEMBER_SECTIONS)+command_menu(admin_sections(primary_owner))
-    secondary={"help","allcommands","movies","fontcancel","voicecancel","supportcancel","verifystages","setskip","verifyresetme","logtest","indexcancel"}
+    secondary={"redeploy","help","allcommands","movies","fontcancel","voicecancel","supportcancel","verifystages","setskip","verifyresetme","logtest","indexcancel"}
     primary=[entry for entry in commands if entry[0] not in secondary]
     return (primary+[entry for entry in commands if entry[0] in secondary])[:100]
 

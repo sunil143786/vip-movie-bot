@@ -17,6 +17,7 @@ import screenshot_preview
 import group_guard
 import force_subscribe
 import clone_setup
+import koyeb_deploy
 import vip_features
 import vip_reactions
 import vip_welcome
@@ -74,6 +75,60 @@ async def logs_command(u,c):
         return
     lines=list(RECENT_ERRORS)[-25:]
     await u.effective_message.reply_text("🛠 BOT ERROR LOGS (current run)\n\n"+("\n".join(lines) if lines else "No warnings or errors recorded.")+"\n\nIndex running: "+str(bool(c.bot_data.get("index_running"))))
+
+async def redeploy_command(u,c):
+    if not koyeb_deploy.owner_private(u,ADMIN,clone_setup.clone_mode()):
+        return
+    if c.args:
+        await u.effective_message.reply_text("Use /deploy without arguments.")
+        return
+    if not koyeb_deploy.config():
+        await u.effective_message.reply_text(
+            "⚠️ Redeploy is not configured. Set KOYEB_API_TOKEN as a private Koyeb secret. "
+            "KOYEB_SERVICE_ID is provided by Koyeb. Activate the setting with one dashboard deployment.")
+        return
+    wait=koyeb_deploy.remaining(c.bot_data)
+    if wait:
+        await u.effective_message.reply_text(f"⏳ A redeploy was requested recently. Wait {wait}s and check Koyeb.")
+        return
+    nonce=koyeb_deploy.issue(c.user_data)
+    await u.effective_message.reply_text(
+        "🚀 REDEPLOY BOT?\n\nThis rebuilds the configured Koyeb service. "
+        "The bot may briefly be unavailable. Confirm within 60 seconds.",
+        reply_markup=InlineKeyboardMarkup([
+            [InlineKeyboardButton("🚀 Confirm Deploy",callback_data=koyeb_deploy.PREFIX+"go:"+nonce)],
+            [InlineKeyboardButton("Cancel",callback_data=koyeb_deploy.PREFIX+"cancel:"+nonce)]
+        ]))
+
+
+async def redeploy_callback(u,c):
+    if not koyeb_deploy.owner_private(u,ADMIN,clone_setup.clone_mode()):
+        return
+    q=u.callback_query
+    decision=koyeb_deploy.consume(c.user_data,q.data)
+    if decision is None:
+        await q.edit_message_text("Confirmation expired or already used. Use /deploy again.")
+        return
+    if decision=="cancel":
+        await q.edit_message_text("❌ Redeploy cancelled.")
+        return
+    credentials=koyeb_deploy.config()
+    if not credentials:
+        await q.edit_message_text("⚠️ Redeploy is not configured.")
+        return
+    if not koyeb_deploy.reserve(c.bot_data):
+        await q.edit_message_text("⏳ A redeploy was requested recently. Check Koyeb and wait.")
+        return
+    await q.edit_message_text("⏳ Sending redeploy request to Koyeb…")
+    result,status=await koyeb_deploy.trigger(credentials)
+    if result=="accepted":
+        message="✅ Redeploy request accepted by Koyeb. Build is pending; check the dashboard for completion."
+    elif result=="uncertain":
+        message="⚠️ Koyeb did not confirm the result. Check the dashboard before trying again."
+    else:
+        message=f"❌ Koyeb rejected redeploy (HTTP {status}). Check the service and API token permissions."
+    await q.edit_message_text(message)
+
 
 async def capture_error(u,c):
     err=c.error
@@ -2025,6 +2080,9 @@ async def buttons(u,c):
     await q.answer()
     uid=u.effective_user.id
     d=q.data
+    if isinstance(d,str) and d.startswith(koyeb_deploy.PREFIX):
+        await redeploy_callback(u,c)
+        return
     if d!="shotmenu" and getattr(c,"user_data",None) is not None:
         c.user_data.pop("screenshot_until",None)
     if d.startswith((group_clone.PREFIX,developer_studio.PREFIX,sponsored_ads.PREFIX)):
@@ -5235,6 +5293,7 @@ def run_bot():
     app.add_handler(CommandHandler(["watchlist","history","redeem","details","alerts","language","smartsearch","vip","coupon","coming","surprise"],vip_user_command))
     app.add_error_handler(capture_error)
     app.add_handler(CommandHandler("logs",logs_command))
+    app.add_handler(CommandHandler(["deploy","redeploy"],redeploy_command))
     app.add_handler(CommandHandler("speed",speed_command))
     app.add_handler(CommandHandler(["trial","refer","status"],extra_command))
     app.add_handler(CommandHandler(["continue","recommend","leaderboard","feedback","tickets","announcements","analytics","duplicates","dbhealth","ticketsadmin","schedules","schedule","schedulecancel","custombroadcast","makecoupon","comingadd","comingremove"],ops_command))
