@@ -367,17 +367,20 @@ def active(uid):
     return bool(sql("SELECT id FROM members WHERE id=%s AND expiry>%s",(uid,int(time.time()))))
 
 def home(username,lang="en"):
-    """Main Telegram keyboard; colours depend on the user's Telegram client."""
+    """Compact two-column Telegram welcome menu."""
     t=lambda en,hi:vip_features.tr(lang,en,hi)
+    media_buttons=[]
+    if reel_enabled():
+        media_buttons.append(InlineKeyboardButton(t("🎞️ REELS","🎞️ रील्स"),callback_data="reelmenu",style="primary"))
+    media_buttons.append(InlineKeyboardButton(t("📸 SCREENSHOT","📸 स्क्रीनशॉट"),callback_data="shotmenu",style="primary"))
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton(t("👥 ᴀᴅᴅ ᴛᴏ ɢʀᴏᴜᴘ","👥 ग्रुप में जोड़ें"),url=f"https://t.me/{username}?startgroup=start",style="success")],
-        [InlineKeyboardButton(t("⚙️ ꜰᴇᴀᴛᴜʀᴇs","⚙️ सुविधाएँ"),callback_data="features",style="primary"),
-         InlineKeyboardButton(t("💎 ɢᴇᴛ ᴠɪᴘ","💎 प्रीमियम लें"),callback_data="plans",style="success")],
-        [InlineKeyboardButton(t("ℹ️ ᴀʙᴏᴜᴛ ʙᴏᴛ","ℹ️ जानकारी"),callback_data="about")],
-        *([[InlineKeyboardButton(t("📸 INSTAGRAM REELS","📸 इंस्टाग्राम रील्स"),callback_data="reelmenu",style="primary")]] if reel_enabled() else []),
-        [InlineKeyboardButton(t("📸 VIDEO SCREENSHOT • VIP","📸 वीडियो स्क्रीनशॉट • VIP"),callback_data="shotmenu",style="primary")],
-        [InlineKeyboardButton(t("⚡ ᴀᴅᴠᴀɴᴄᴇᴅ ꜰᴇᴀᴛᴜʀᴇs","⚡ एडवांस सुविधाएँ"),callback_data="advanced",style="primary")],
-        [InlineKeyboardButton(t("💬 sᴜᴘᴘᴏʀᴛ","💬 सहायता"),callback_data="support",style="success")],
+        [InlineKeyboardButton(t("👥 ADD GROUP","👥 ग्रुप जोड़ें"),url=f"https://t.me/{username}?startgroup=start",style="success"),
+         InlineKeyboardButton(t("💎 GET VIP","💎 प्रीमियम"),callback_data="plans",style="success")],
+        [InlineKeyboardButton(t("⚙️ FEATURES","⚙️ सुविधाएँ"),callback_data="features",style="primary"),
+         InlineKeyboardButton(t("⚡ ADVANCED","⚡ एडवांस"),callback_data="advanced",style="primary")],
+        media_buttons,
+        [InlineKeyboardButton(t("ℹ️ ABOUT","ℹ️ जानकारी"),callback_data="about"),
+         InlineKeyboardButton(t("💬 SUPPORT","💬 सहायता"),callback_data="support",style="success")],
     ])
 
 
