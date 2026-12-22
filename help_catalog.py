@@ -39,6 +39,7 @@ MEMBER_SECTIONS = (
         ("fontcancel", "", "Exit font mode"),
         ("voice", "[hi/en] [TEXT]", "Hindi or English text-to-speech"),
         ("voicecancel", "", "Exit voice mode"),
+        ("screenshot", "", "Create actual video screenshots (active VIP only)"),
     )),
     ("📚 Personal tools & help", (
         ("watchlist", "", "Manage saved movies / favourites"),
@@ -315,3 +316,4 @@ async def sync_menus(bot, admin_id, delegate_ids=()):
     if not all(result is True for result in results):
         logging.warning("One or more Telegram command menus could not be updated")
     return all(result is True for result in results)
+
