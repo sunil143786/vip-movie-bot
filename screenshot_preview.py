@@ -4,6 +4,7 @@ import io
 import json
 import math
 import os
+import re
 import secrets
 import shutil
 import tempfile
@@ -18,7 +19,9 @@ from media_stream import CHUNK, byte_range, range_chunks
 COUNT = 5
 SMALL_FILE = 20 * 1024 * 1024
 READ_LIMIT = 96 * 1024 * 1024
-TIME_LIMIT = 100
+TIME_LIMIT = 120
+SCAN_TIMEOUT = 42
+BATCH_CHUNKS = 8
 COOLDOWN = 30
 FORMATS = {".mp4": "mov", ".m4v": "mov", ".mov": "mov",
            ".mkv": "matroska", ".webm": "matroska", ".avi": "avi"}
@@ -104,12 +107,17 @@ def make_sheet(frames, width, height):
     return result.getvalue()
 
 
-async def extract(source, fmt, remote=False):
+async def extract(source, fmt, remote=False, deadline=None):
     opts = input_args(fmt, remote)
+    # Reserve time to compose and deliver partial results before the outer timeout.
+    def remaining(limit):
+        return min(limit, deadline-time.monotonic()-2) if deadline is not None else limit
+    if remaining(18)<=0:
+        raise ScreenshotError("Video processing budget exhausted.")
     raw = await run_tool(["ffprobe", "-v", "error", "-max_alloc", "134217728",
         *opts, "-select_streams", "V:0",
         "-show_entries", "stream=width,height,duration:format=duration",
-        "-of", "json", str(source)], 18)
+        "-of", "json", str(source)], remaining(18))
     try:
         meta = json.loads(raw)
         stream = meta["streams"][0]
@@ -122,13 +130,15 @@ async def extract(source, fmt, remote=False):
         raise ScreenshotError("Video metadata unavailable.") from exc
     frames = []
     for point in points:
+        if remaining(12)<=0:
+            break
         try:
             image = await run_tool(["ffmpeg", "-hide_banner", "-nostdin", "-loglevel", "error",
                 "-max_alloc", "134217728", "-threads", "1", "-filter_threads", "1",
                 "-ss", f"{point:.3f}", *opts, "-i", str(source),
                 "-map", "0:V:0", "-an", "-sn", "-dn", "-frames:v", "1",
                 "-vf", "scale=640:360:force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1",
-                "-c:v", "mjpeg", "-q:v", "2", "-threads", "1", "-f", "image2pipe", "pipe:1"], 12)
+                "-c:v", "mjpeg", "-q:v", "2", "-threads", "1", "-f", "image2pipe", "pipe:1"], remaining(12))
             if not (image.startswith(b"\xff\xd8") and image.endswith(b"\xff\xd9") and len(image) <= 1024*1024):
                 raise ScreenshotError("Invalid decoded frame.")
             frames.append((point, image))
@@ -140,36 +150,146 @@ async def extract(source, fmt, remote=False):
     return await asyncio.to_thread(make_sheet, frames, width, height), len(frames), width, height
 
 
+async def scan_frames(source, fmt, timeout=SCAN_TIMEOUT, keyframes=True):
+    """Decode early real frames in one pass and keep completed JPEGs on timeout.
+
+    Keyframes avoid decoding every frame of a large HEVC/H.264 movie.
+    showinfo reports actual presentation timestamps and source dimensions.
+    No ffprobe or separate seek is needed for the streamed-video fast path.
+    """
+    with tempfile.TemporaryDirectory(prefix="jk-frame-") as folder:
+        target=Path(folder)/"frame-%02d.jpg"
+        filters=("showinfo,scale=640:360:force_original_aspect_ratio=decrease:"
+                 "force_divisible_by=2,setsar=1")
+        if not keyframes:
+            # Keep the first decoded frame, then sample approximately once/sec.
+            filters="select=isnan(prev_selected_t)+gte(t-prev_selected_t\\,1),"+filters
+        args=["ffmpeg","-hide_banner","-nostdin","-nostats","-loglevel","info",
+              "-max_alloc","134217728","-max_pixels","16800000","-threads","1",
+              "-filter_threads","1"]
+        if keyframes:
+            args += ["-skip_frame","nokey"]
+        args += [*input_args(fmt,True),"-i",str(source),"-map","0:V:0",
+                 "-an","-sn","-dn","-vf",filters,"-fps_mode","passthrough",
+                 "-frames:v",str(COUNT),"-c:v","mjpeg","-q:v","3","-threads","1",
+                 "-f","image2",str(target)]
+        proc=await asyncio.create_subprocess_exec(
+            *args,stdout=asyncio.subprocess.DEVNULL,stderr=asyncio.subprocess.PIPE,
+            env={"PATH":os.environ.get("PATH","/usr/bin:/bin"),"LANG":"C"})
+        info={}
+        async def read_info():
+            # Only retain the expected first five frame records; consume all
+            # other diagnostics without accumulating unbounded decoder output.
+            regex=re.compile(rb"\bn:\s*(\d+).*?\bpts_time:([^\s]+).*?\bs:(\d+)x(\d+)")
+            async for line in proc.stderr:
+                match=regex.search(line) if b"showinfo" in line else None
+                if not match:
+                    continue
+                try:
+                    index=int(match[1])
+                    stamp=float(match[2])
+                    width,height=int(match[3]),int(match[4])
+                    if index<COUNT and math.isfinite(stamp) and width>0 and height>0 and width*height<=16_800_000:
+                        info[index]=(max(0,stamp),width,height)
+                except (ValueError,OverflowError):
+                    continue
+        collector=asyncio.create_task(read_info())
+        try:
+            try:
+                await asyncio.wait_for(proc.wait(),timeout=max(0.1,timeout))
+            except TimeoutError:
+                # The output file muxer finishes each screenshot independently.
+                # Do not throw away frames already produced before timeout.
+                pass
+        finally:
+            if proc.returncode is None:
+                try:
+                    proc.kill()
+                except ProcessLookupError:
+                    pass
+                await proc.wait()
+            await collector
+        frames=[]
+        width=height=0
+        for index,(stamp,w,h) in sorted(info.items()):
+            path=Path(folder)/f"frame-{index+1:02d}.jpg"
+            try:
+                if not path.is_file() or not 0<path.stat().st_size<=1024*1024:
+                    continue
+                data=path.read_bytes()
+                if not (data.startswith(b"\xff\xd8") and data.endswith(b"\xff\xd9")):
+                    continue
+                # Verify individual JPEGs, especially the final file on timeout.
+                with Image.open(io.BytesIO(data)) as check:
+                    check.verify()
+                frames.append((stamp,data))
+                if not width:
+                    width,height=w,h
+            except (OSError,ValueError):
+                continue
+        if not frames:
+            raise ScreenshotError("No actual frames decoded.")
+        return await asyncio.to_thread(make_sheet,frames,width,height),len(frames),width,height
+
+
 class RangeReader:
     """Read on demand without downloading a multi-GB video or exposing a public URL."""
     def __init__(self, stream, client, file_id, size):
         self.stream, self.client, self.file_id, self.size = stream, client, file_id, size
         self.remaining = READ_LIMIT
         self.cache = OrderedDict()
-        self.lock = asyncio.Lock()
 
-    async def block(self, index):
-        async with self.lock:
+    async def blocks(self, first, last):
+        # Keep one Telegram transfer open for a consecutive run of chunks.
+        # Opening a separate stream for every MiB caused high seek overhead.
+        index=first
+        while index<=last:
             if index in self.cache:
                 self.cache.move_to_end(index)
-                return self.cache[index]
-            start = index * CHUNK
-            length = min(CHUNK, self.size - start)
-            if length <= 0 or self.remaining < length or self.stream.slots.locked():
-                raise ScreenshotError("Media read budget reached or server busy.")
-            self.remaining -= length
-            async with self.stream.slots:
-                chunks = range_chunks(self.client, self.file_id, self.size, start, start + length - 1)
+                yield self.cache[index]
+                index+=1
+                continue
+            stop=min(last,index+BATCH_CHUNKS-1)
+            for cached in range(index+1,stop+1):
+                if cached in self.cache:
+                    stop=cached-1
+                    break
+            if self.remaining<=0:
+                raise ScreenshotError("Media read budget reached.")
+            try:
+                await asyncio.wait_for(self.stream.slots.acquire(),timeout=4)
+            except TimeoutError as exc:
+                raise ScreenshotError("Media server busy.") from exc
+            chunks=range_chunks(self.client,self.file_id,self.size,index*CHUNK,min(self.size,(stop+1)*CHUNK)-1)
+            try:
+                while index<=stop:
+                    length=min(CHUNK,self.size-index*CHUNK)
+                    # Reserve budget before awaiting a network operation. This
+                    # remains safe if FFmpeg briefly opens overlapping ranges.
+                    if length<=0 or self.remaining<length:
+                        raise ScreenshotError("Media read budget reached.")
+                    self.remaining-=length
+                    chunk=await asyncio.wait_for(anext(chunks),timeout=10)
+                    if len(chunk)!=length:
+                        raise ScreenshotError("Incomplete media data.")
+                    self.cache[index]=chunk
+                    self.cache.move_to_end(index)
+                    while len(self.cache)>8:
+                        self.cache.popitem(last=False)
+                    yield chunk
+                    index+=1
+            finally:
                 try:
-                    chunk = await asyncio.wait_for(anext(chunks), timeout=10)
-                finally:
                     await chunks.aclose()
-            if len(chunk) != length:
-                raise ScreenshotError("Incomplete media data.")
-            self.cache[index] = chunk
-            while len(self.cache) > 8:
-                self.cache.popitem(last=False)
-            return chunk
+                finally:
+                    self.stream.slots.release()
+
+    async def block(self,index):
+        chunks=self.blocks(index,index)
+        try:
+            return await anext(chunks)
+        finally:
+            await chunks.aclose()
 
     async def serve(self, request):
         try:
@@ -184,14 +304,17 @@ class RangeReader:
         await response.prepare(request)
         try:
             if request.method != "HEAD":
-                while start <= end:
-                    chunk = await self.block(start // CHUNK)
-                    offset = start % CHUNK
-                    piece = chunk[offset:offset + end-start+1]
-                    if not piece:
-                        raise ScreenshotError("Incomplete range.")
-                    await asyncio.wait_for(response.write(piece), timeout=5)
-                    start += len(piece)
+                chunks=self.blocks(start//CHUNK,end//CHUNK)
+                try:
+                    async for chunk in chunks:
+                        offset=start%CHUNK
+                        piece=chunk[offset:offset+end-start+1]
+                        if not piece:
+                            raise ScreenshotError("Incomplete range.")
+                        await asyncio.wait_for(response.write(piece),timeout=5)
+                        start+=len(piece)
+                finally:
+                    await chunks.aclose()
             await response.write_eof()
         except asyncio.CancelledError:
             raise
@@ -206,6 +329,7 @@ class RangeReader:
 async def read_screenshots(bot, stream, file_id, name, kind, size, delivery_ref=None):
     if not candidate(name, kind) or not isinstance(size, int) or not 0 < size <= 4 * 1024**3:
         raise ScreenshotError("Unsupported file or missing size.")
+    deadline=time.monotonic()+TIME_LIMIT
     async with asyncio.timeout(TIME_LIMIT):
         if size <= SMALL_FILE:
             try:
@@ -217,12 +341,10 @@ async def read_screenshots(bot, stream, file_id, name, kind, size, delivery_ref=
                         raise ScreenshotError("Incomplete download.")
                     with path.open("rb") as f:
                         fmt = demuxer(name, kind, f.read(16))
-                    return await extract(path, fmt)
-            except (ScreenshotError, TimeoutError):
-                raise
+                    return await extract(path,fmt,deadline=deadline)
             except Exception:
                 if stream is None:
-                    raise ScreenshotError("Telegram media download unavailable.") from None
+                    raise ScreenshotError("Telegram media download or decoding unavailable.") from None
         if stream is None:
             raise ScreenshotError("Large videos need the existing Telegram media service.")
         client = await asyncio.wait_for(stream.get_client(), timeout=30)
@@ -231,14 +353,14 @@ async def read_screenshots(bot, stream, file_id, name, kind, size, delivery_ref=
             prefix = await reader.block(0)
         except Exception:
             # Refresh a stale file reference only using the same verified message.
-            if not delivery_ref:
-                raise
-            from audio_info import refreshed_file_id
-            fresh = await refreshed_file_id(client, delivery_ref)
-            if not fresh or fresh == file_id:
-                raise
-            reader.file_id = fresh
-            prefix = await reader.block(0)
+            if delivery_ref:
+                from audio_info import refreshed_file_id
+                fresh=await refreshed_file_id(client,delivery_ref)
+                if fresh:
+                    reader.file_id=fresh
+            # A temporary Telegram timeout can occur even if the file ID is
+            # still valid. Retry the same verified source once.
+            prefix=await reader.block(0)
         fmt = demuxer(name, kind, prefix)
         app = web.Application()
         route = "/" + secrets.token_urlsafe(24)
@@ -247,7 +369,16 @@ async def read_screenshots(bot, stream, file_id, name, kind, size, delivery_ref=
         try:
             await runner.setup()
             await web.TCPSite(runner, "127.0.0.1", 0).start()
-            return await extract(f"http://127.0.0.1:{runner.addresses[0][1]}{route}", fmt, remote=True)
+            source=f"http://127.0.0.1:{runner.addresses[0][1]}{route}"
+            try:
+                return await scan_frames(source,fmt,timeout=min(SCAN_TIMEOUT,deadline-time.monotonic()-6))
+            except ScreenshotError:
+                # Some codecs have sparse keyframes or reject skip_frame.
+                # Try normal decoding with only the time left in the job.
+                remaining=deadline-time.monotonic()-6
+                if remaining<=1:
+                    raise
+                return await scan_frames(source,fmt,timeout=min(30,remaining),keyframes=False)
         finally:
             await runner.cleanup()
 

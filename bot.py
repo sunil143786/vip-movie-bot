@@ -2514,7 +2514,7 @@ async def screenshot_menu(u,c):
         "📸 JK • VIDEO SCREENSHOT\n━━━━━━━━━━━━━━━━\n"
         "💎 Premium Access\n\nSend your own or authorized MP4, MKV, MOV, WEBM or AVI video as a video or document.\n"
         "Receive up to 5 actual video frames, with timestamps and original resolution.\n\n"
-        "Large files use the existing media service; processing may take up to 100 seconds.",
+        "Large videos use a fast preview of early frames; processing may take up to 120 seconds.",
         reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("‹ Cancel",callback_data="shotcancel")]]))
 
 
@@ -2607,11 +2607,13 @@ async def screenshot_worker(u,c,jobs,progress,media,name,kind,size,stream,movie_
     uid=u.effective_user.id
     m=u.effective_message
     status="failed"
+    stage="Decode"
     try:
         image,count,width,height=await screenshot_preview.read_screenshots(
             c.bot,stream,media.file_id,name,kind,size,
             (uid,m.message_id,getattr(media,"file_unique_id",None)))
         # The job may have run while premium was revoked or access settings changed.
+        stage="AccessCheck"
         gate=await db_query("SELECT EXISTS(SELECT 1 FROM members WHERE id=%s AND expiry>%s),EXISTS(SELECT 1 FROM banned_users WHERE uid=%s),maintenance FROM bot_preferences WHERE id=1",(uid,int(time.time()),uid))
         if not gate or not gate[0][0] or (not is_admin(uid) and (gate[0][1] or gate[0][2])):
             await audio_info_result(m,progress,"Screenshot cancelled: access changed.")
@@ -2628,6 +2630,7 @@ async def screenshot_worker(u,c,jobs,progress,media,name,kind,size,stream,movie_
         caption=f"📸 JK • VIDEO SCREENSHOT\n💎 Premium Access\n✅ Actual frames: {count}/5\n📐 Source: {width} × {height}"
         if count<5:
             caption+="\nSome frames could not be decoded within the media limits."
+        stage="PhotoSend"
         await c.bot.send_photo(uid,output,caption=caption,protect_content=True,
             read_timeout=15,write_timeout=15,connect_timeout=5)
         status=f"completed_{count}_frames"
@@ -2638,7 +2641,7 @@ async def screenshot_worker(u,c,jobs,progress,media,name,kind,size,stream,movie_
     except asyncio.CancelledError:
         raise
     except Exception as exc:
-        kind_error=type(exc).__name__
+        kind_error=f"Screenshot{stage}{type(exc).__name__}"
         logging.warning("Screenshot processing unavailable (%s)",kind_error,extra={"safe_error_kind":kind_error})
         try:
             await audio_info_result(m,progress,"❌ Actual screenshots could not be generated. Try a smaller supported video or request the file again.")
