@@ -13,6 +13,7 @@ from contextlib import asynccontextmanager
 from types import SimpleNamespace
 import media_stream
 import mini_app
+import web_portal
 import daily_quota
 import group_guard
 import force_subscribe
@@ -325,6 +326,7 @@ def setup():
     sql("CREATE TABLE IF NOT EXISTS stream_grants (digest TEXT PRIMARY KEY, uid BIGINT NOT NULL, movie_id BIGINT NOT NULL, expiry BIGINT NOT NULL, file_digest TEXT NOT NULL)")
     sql("ALTER TABLE stream_grants ALTER COLUMN expiry DROP NOT NULL")
     sql("ALTER TABLE stream_grants ADD COLUMN IF NOT EXISTS share_epoch BIGINT")
+    sql("ALTER TABLE stream_grants ADD COLUMN IF NOT EXISTS mini_app BOOLEAN NOT NULL DEFAULT FALSE")
     sql("CREATE INDEX IF NOT EXISTS stream_grants_expiry ON stream_grants(expiry)")
     # Keep historical usage table for compatibility with existing backups; no active writes.
     sql("CREATE TABLE IF NOT EXISTS ai_photo_usage (day DATE PRIMARY KEY, total INTEGER NOT NULL, user_counts JSONB NOT NULL)")
@@ -409,6 +411,7 @@ def setup():
     extras.setup(sql)
     operations.setup(sql)
     price_settings.setup(sql)
+    web_portal.setup(sql)
     member_plus.setup(sql)
     clone_setup.setup(sql)
 
@@ -672,6 +675,8 @@ async def complete_verification(u,c,token):
         keys=[[InlineKeyboardButton("📂 Get File",callback_data=f"movie:{movie_id}")]]
     else:
         keys=[]
+    if not movie_id and not batch_key and mini_app.url(media_stream.browser_base()):
+        keys.append([mini_app.button(mini_app.url(media_stream.browser_base()))])
     keys.append([InlineKeyboardButton("🏠 Home",callback_data="home")])
     is_premium=(await asyncio.to_thread(active, uid))
     if not policy[0] or is_premium:
@@ -752,6 +757,14 @@ async def start(u,c):
             await u.effective_message.reply_text("Private searching is disabled.")
             return
         await listing(u.effective_message,c,name=query,strict=True)
+        return
+    if u.message and c.args and c.args[0].startswith("weblink_"):
+        try:
+            linked=await web_portal.link_account(db_query,uid,c.args[0][8:])
+        except Exception:
+            linked=False
+            logging.warning("Website account link unavailable")
+        await u.effective_message.reply_text("✅ Website linked. Existing VIP and daily allowance now sync with this bot." if linked else "Link expired or an account is already linked. Sign in to the website and request a new link.")
         return
     if u.message and c.args and c.args[0].startswith("mini_"):
         value=c.args[0][5:]
@@ -2336,6 +2349,17 @@ async def buttons(u,c):
         await voice_choose(u,c,d.split(":",1)[1])
     elif d=="voicecancel":
         await voice_cancel(u,c)
+    elif d.startswith("webpay:"):
+        if not is_admin(uid) or (q.message.chat.type!="private" and str(q.message.chat_id)!=LOG_CHANNEL):
+            return
+        parts=d.split(":")
+        if len(parts)!=3 or parts[1] not in ("yes","no") or not parts[2].isascii() or not parts[2].isdigit() or len(parts[2])>18:
+            return
+        rows=await web_portal.review_payment(db_query,int(parts[2]),parts[1]=="yes")
+        await q.message.reply_text(("Website payment approved; VIP updated." if parts[1]=="yes" else "Website payment rejected.") if rows else "Already processed or unavailable.")
+        if rows:
+            try: await q.edit_message_reply_markup(reply_markup=None)
+            except Exception: pass
     elif d.startswith("payreview:"):
         if not is_admin(uid) or str(q.message.chat_id)!=LOG_CHANNEL:
             return
@@ -2347,9 +2371,9 @@ async def buttons(u,c):
             return
         if action=="yes":
             now=int(time.time())
-            rows=sql("WITH approved AS (UPDATE payment_requests SET status='approved' WHERE id=%s AND status='pending' RETURNING uid,days,plan,price), grant_vip AS (INSERT INTO members(id,expiry) SELECT uid,%s+days*86400::bigint FROM approved ON CONFLICT(id) DO UPDATE SET expiry=GREATEST(members.expiry,%s)+(EXCLUDED.expiry-%s) RETURNING id,expiry) SELECT g.id,g.expiry,a.days,a.plan,a.price FROM grant_vip g JOIN approved a ON a.uid=g.id",(int(rid),now,now,now))
+            rows=sql("WITH approved AS (UPDATE payment_requests SET status='approved' WHERE id=%s AND status='pending' AND web_account_id IS NULL RETURNING uid,days,plan,price), grant_vip AS (INSERT INTO members(id,expiry) SELECT uid,%s+days*86400::bigint FROM approved ON CONFLICT(id) DO UPDATE SET expiry=GREATEST(members.expiry,%s)+(EXCLUDED.expiry-%s) RETURNING id,expiry) SELECT g.id,g.expiry,a.days,a.plan,a.price FROM grant_vip g JOIN approved a ON a.uid=g.id",(int(rid),now,now,now))
         else:
-            rows=sql("UPDATE payment_requests SET status='rejected' WHERE id=%s AND status='pending' RETURNING uid",(int(rid),))
+            rows=sql("UPDATE payment_requests SET status='rejected' WHERE id=%s AND status='pending' AND web_account_id IS NULL RETURNING uid",(int(rid),))
         if not rows:
             await q.message.reply_text("Already processed.")
             return
@@ -4643,6 +4667,8 @@ async def maintenance_worker(app):
         try:
             await db_query("DELETE FROM stream_grants g WHERE expiry<=%s OR NOT EXISTS(SELECT 1 FROM catalogue c WHERE c.id=g.movie_id)",(now,))
             await db_query("DELETE FROM daily_file_quota WHERE day<%s",(daily_quota.day(now)-7,))
+            for table in ("web_sessions","web_link_tokens","web_verify_tokens","web_download_grants","web_quotes"):
+                await db_query("DELETE FROM "+table+" WHERE expires<=%s",(now,))
             await db_query("DELETE FROM group_welcome_claims WHERE joined<%s",(now-86400,))
             await db_query("DELETE FROM group_guard_activity WHERE day<%s",(now//86400-90,))
             await db_query("DELETE FROM group_guard_warnings WHERE updated<%s",(now-90*86400,))
@@ -4675,6 +4701,35 @@ async def maintenance_worker(app):
         except Exception:
             logging.warning("Operations maintenance unavailable")
         await asyncio.sleep(300)
+
+async def website_command(u,c):
+    if not vip_features.private(u):
+        return
+    link=web_portal.url(media_stream.browser_base())
+    if not link:
+        await u.effective_message.reply_text("Website is temporarily unavailable.")
+        return
+    await u.effective_message.reply_text("🌐 JK CINEMA WEBSITE\nShare this public website link. Telegram is optional.\n"+link,
+        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🌐 OPEN WEBSITE",url=link,style="success")]]))
+
+
+async def webprice_command(u,c):
+    if not vip_features.private(u) or not is_admin(u.effective_user.id):
+        return
+    await u.effective_message.reply_text(await web_portal.set_web_price(db_query,c.args or []))
+
+
+async def webpayments_command(u,c):
+    if not vip_features.private(u) or not is_admin(u.effective_user.id):
+        return
+    rows=await db_query("SELECT p.id,a.username,p.price,p.days,p.utr FROM payment_requests p JOIN web_accounts a ON a.id=p.web_account_id WHERE p.status='pending' ORDER BY p.id LIMIT 15")
+    if not rows:
+        await u.effective_message.reply_text("No pending website payments.")
+        return
+    for rid,username,price,days,utr in rows:
+        await u.effective_message.reply_text(f"🌐 Website Payment #{rid}\nAccount: {username}\n₹{price} • {days} days\nUTR: {utr}\nVerify actual receipt before approval.",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("✅ Approve",callback_data=f"webpay:yes:{rid}"),InlineKeyboardButton("❌ Reject",callback_data=f"webpay:no:{rid}")]]))
+
 
 async def mini_app_command(u,c):
     if not vip_features.private(u):
@@ -5060,7 +5115,7 @@ def run_bot():
     with connection as db:
         clone_setup.claim_database(db,bot_id,is_clone)
     setup()
-    use_stream=media_stream.configured() or group_clone.configured(media_stream.browser_base()) or mini_app.configured(media_stream.browser_base())
+    use_stream=media_stream.configured() or group_clone.configured(media_stream.browser_base()) or mini_app.configured(media_stream.browser_base()) or web_portal.enabled(media_stream.browser_base())
     builder=Application.builder().bot(chat_cleanup.make_bot(token,db_query,CLEANUP_EXCLUDED,ADMIN)).concurrent_updates(UserUpdateProcessor()).post_init(startup).post_stop(shutdown_delete)
     app=(builder.updater(None) if use_stream else builder).build()
     app.add_handler(MessageHandler(filters.UpdateType.MESSAGE & (filters.ChatType.PRIVATE | filters.ChatType.GROUPS),chat_cleanup.incoming_handler(db_query,CLEANUP_EXCLUDED)),group=-5)
@@ -5095,6 +5150,9 @@ def run_bot():
     app.add_handler(CommandHandler("backup",backup_command))
     app.add_handler(CommandHandler("start",start))
     app.add_handler(CommandHandler(["app","cinema"],mini_app_command))
+    app.add_handler(CommandHandler("website",website_command))
+    app.add_handler(CommandHandler("webpayments",webpayments_command))
+    app.add_handler(CommandHandler("webprice",webprice_command))
     app.add_handler(CommandHandler("limit",file_limit_command))
     app.add_handler(CommandHandler(["help","features"],features_page))
     app.add_handler(CommandHandler(["commands","allcommands"],commands_page))

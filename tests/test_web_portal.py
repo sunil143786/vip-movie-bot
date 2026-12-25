@@ -1,0 +1,72 @@
+import asyncio
+import unittest
+from unittest.mock import AsyncMock
+from types import SimpleNamespace as NS
+from aiohttp import web
+from aiohttp.test_utils import TestClient,TestServer
+import web_portal as p
+
+BASE="https://example.test"
+class PortalTests(unittest.IsolatedAsyncioTestCase):
+    def test_password_hash(self):
+        hashed=p.password_hash("long-password")
+        self.assertNotIn("long-password",hashed)
+        self.assertTrue(p.check_password("long-password",hashed))
+        self.assertFalse(p.check_password("wrong",hashed))
+        self.assertNotEqual(hashed,p.password_hash("long-password"))
+    async def test_register_and_public_page(self):
+        db=AsyncMock(side_effect=[[(42,)],[]])
+        portal=p.Portal(NS(),db,BASE,None)
+        app=web.Application();portal.attach(app)
+        async with TestClient(TestServer(app)) as client:
+            page=await client.get("/cinema")
+            self.assertEqual(page.status,200)
+            self.assertIn("Telegram is not required",await page.text())
+            self.assertNotIn("X-Robots-Tag",page.headers)
+            sitemap=await client.get("/sitemap.xml");self.assertIn(BASE+"/cinema",await sitemap.text())
+            robots=await client.get("/robots.txt");self.assertIn("Disallow: /webdownload/",await robots.text())
+            fail=await client.post("/cinema/auth",json={"action":"register","username":"sample","password":"long-password"})
+            self.assertEqual(fail.status,403);db.assert_not_awaited()
+            r=await client.post("/cinema/auth",headers={"Origin":BASE},json={"action":"register","username":"sample","password":"long-password"})
+            self.assertEqual(r.status,200);cookie=r.headers["Set-Cookie"]
+            self.assertIn("HttpOnly",cookie);self.assertIn("Secure",cookie);self.assertIn("SameSite=Lax",cookie)
+            self.assertNotIn("long-password",str(db.await_args_list))
+    async def test_download_denied_and_quota_grant_is_atomic(self):
+        db=AsyncMock(side_effect=[[("sample.mp4","authorized-fid","video",100)],[]])
+        portal=p.Portal(NS(),db,BASE,NS())
+        account={"id":7}
+        resp=await portal.download(account,{"id":"42"})
+        self.assertEqual(resp.status,403);self.assertIn("daily_file_quota.used<%s",db.await_args.args[0])
+        self.assertIn("web_download_grants",db.await_args.args[0])
+        self.assertEqual(db.await_args.args[1].count("authorized-fid"),1)
+    async def test_website_link_and_admin_payment(self):
+        db=AsyncMock(return_value=[(7,)])
+        self.assertTrue(await p.link_account(db,202,"a"*43))
+        self.assertIn("GREATEST(members.expiry",db.await_args.args[0])
+        self.assertIn("LEAST(15",db.await_args.args[0])
+        await p.review_payment(db,12,True)
+        self.assertIn("FOR UPDATE OF p,a",db.await_args.args[0])
+        self.assertIn("web_account_id",db.await_args.args[0])
+    async def test_site_plans_have_actual_independent_prices(self):
+        db=AsyncMock(side_effect=[[("month",99,45)],[]])
+        portal=p.Portal(NS(),db,BASE,None)
+        reply=await portal.plans({"id":7})
+        import json
+        result=json.loads(reply.text)
+        self.assertEqual(result["plans"],[{"id":"month","label":"45 days","price":99,"days":45}])
+    async def test_website_plan_update_is_independent(self):
+        db=AsyncMock(return_value=[(99,30)])
+        result=await p.set_web_price(db,["month","99"])
+        self.assertIn("Bot prices unchanged",result)
+        self.assertIn("UPDATE web_plan_prices",db.await_args.args[0])
+        self.assertEqual(db.await_args.args[1],(99,"month"))
+        db.reset_mock()
+        result=await p.set_web_price(db,["month","99","30"])
+        self.assertEqual(db.await_args.args[1],(99,30,"month"))
+
+    async def test_account_cookie_and_access(self):
+        portal=p.Portal(NS(),AsyncMock(return_value=[(7,"sample",202,0,99,False,123456,False)]),BASE,None)
+        acct=await portal.account(NS(cookies={p.COOKIE:"a"*43}))
+        self.assertEqual(acct["quota_uid"],202)
+        self.assertEqual(acct["expiry"],123456)
+        self.assertIsNone(await portal.account(NS(cookies={})))

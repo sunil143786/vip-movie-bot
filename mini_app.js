@@ -8,6 +8,39 @@ function openBot(payload){
     if(!tg?.openTelegramLink||!bot)return;
     tg.openTelegramLink("https://t.me/"+bot+"?start="+payload);
 }
+const modal=el("modal"),mc=el("modal-content"),ms=el("modal-status");
+function show(title){el("modal-title").textContent=title;mc.replaceChildren();ms.textContent="";if(!modal.open)modal.showModal()}
+function addText(text){const p=document.createElement("p");p.textContent=text;mc.append(p)}
+function actionBtn(label,fn){const b=document.createElement("button");b.type="button";b.className="modal-action";b.textContent=label;b.addEventListener("click",fn);mc.append(b);return b}
+async function action(data){
+ const r=await fetch("/app/api/action",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({initData:tg.initData,...data}),cache:"no-store"});
+ const value=await r.json();if(!r.ok){const err=new Error(value.error||"Request failed.");err.code=value.code;err.links=value.links;throw err}return value
+}
+function safeLink(value,host){try{const u=new URL(value);return u.protocol==="https:"&&host.includes(u.hostname)?u.href:null}catch{return null}}
+function launch(url){if(tg?.openLink)tg.openLink(url);else window.open(url,"_blank","noopener")}
+async function verification(){
+ show("Free verification");addText("Verify once to unlock eligible free downloads. VIP members skip verification.");
+ const b=actionBtn("START VERIFICATION",async()=>{b.disabled=true;try{const r=await action({action:"verify"});if(r.ok){ms.textContent="Access already verified.";return}const url=safeLink(r.url,["softurl.in","www.softurl.in"]);if(!url)throw new Error("Invalid link.");b.textContent="OPEN VERIFICATION →";b.disabled=false;b.replaceWith(actionBtn("OPEN VERIFICATION →",()=>launch(url)));launch(url)}catch(e){ms.textContent=e.message;b.disabled=false}})
+}
+async function plans(){
+ show("VIP membership");addText("Unlimited files • Skip verification • One membership for the app and bot");
+ try{const r=await action({action:"plans"});for(const p of r.plans){
+ const row=document.createElement("div");row.className="plan";const box=document.createElement("div"),title=document.createElement("strong"),price=document.createElement("small");
+ title.textContent=p.label;price.textContent=p.days+" days • ⭐ "+p.price;box.append(title,price);
+ const b=document.createElement("button");b.textContent="BUY VIP";b.type="button";b.addEventListener("click",async()=>{b.disabled=true;try{const r=await action({action:"invoice",plan:p.id});const url=safeLink(r.invoice,["t.me"]);if(!url)throw new Error("Invalid invoice.");
+ tg.openInvoice(url,result=>{ms.textContent=result==="paid"?"Payment received. Checking server confirmation…":result==="pending"?"Payment pending. Refresh membership later.":"Payment "+result+".";if(result==="paid"||result==="pending"){load();setTimeout(()=>load(),2500)}b.disabled=false});
+ }catch(e){ms.textContent=e.message;b.disabled=false}});row.append(box,b);mc.append(row)}
+ }catch(e){ms.textContent=e.message}
+}
+async function getFile(item,get){
+ if(allowance===0){plans();return}
+ get.disabled=true;get.textContent="PREPARING…";
+ try{const r=await action({action:"download",id:item.id});const url=new URL(r.url);if(url.origin!==location.origin||!/^\/download\/[A-Za-z0-9_-]{43}$/.test(url.pathname))throw new Error("Invalid download link.");
+  get.textContent="OPEN DOWNLOAD";get.disabled=false;get.dataset.link=url.href;launch(url.href);if(allowance!==null){allowance=Math.max(0,allowance-1);el("quota").textContent=allowance+" of 15 files left today";el("meter-fill").style.width=(allowance/15*100)+"%";}
+ }catch(e){get.textContent="DOWNLOAD ↓";get.disabled=false;status.textContent=e.message;if(e.code==="verify")verification();else if(e.code==="limit")plans();else if(e.code==="join"){
+ show("Join required channels");for(const link of e.links||[]){const url=safeLink(link,["t.me"]);if(url)actionBtn("JOIN CHANNEL →",()=>tg.openTelegramLink(url))}addText("Join, close this window and tap Download again.");
+ }}
+}
 function sizeLabel(size){
     if(!size)return "Size unavailable";
     const gb=size/1073741824;
@@ -20,8 +53,8 @@ function card(item){
     const name=document.createElement("h3");name.textContent=item.title;
     const meta=document.createElement("p");meta.textContent=sizeLabel(item.size)+" • "+(item.kind==="video"?"Video":"Media file");
     itemBox.append(name,meta);
-    const get=document.createElement("button");get.className="get";get.type="button";get.textContent="GET FILE →";
-    get.addEventListener("click",()=>{if(allowance===0){openBot("premium");return;}openBot("mini_"+item.id);});
+    const get=document.createElement("button");get.className="get";get.type="button";get.textContent="DOWNLOAD ↓";
+    get.addEventListener("click",()=>{if(get.dataset.link){launch(get.dataset.link);return;}getFile(item,get);});
     if(allowance===0)get.textContent="GET VIP →";
     row.append(tile,itemBox,get);return row;
 }
@@ -57,6 +90,8 @@ document.querySelectorAll("[data-mode]").forEach(button=>button.addEventListener
 el("search").addEventListener("submit",e=>{e.preventDefault();query.blur();load();});
 el("refresh").addEventListener("click",()=>load());
 el("more").addEventListener("click",()=>load(false));
-el("vip").addEventListener("click",()=>openBot("premium"));
+el("vip").addEventListener("click",plans);
+el("verify").addEventListener("click",verification);
+el("modal-close").addEventListener("click",()=>modal.close());
 if(tg){tg.ready();tg.expand();}
 load();

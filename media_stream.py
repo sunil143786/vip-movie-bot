@@ -203,7 +203,7 @@ class StreamService:
             "SELECT c.name,c.file_id,c.kind,c.file_size,g.uid,g.file_digest,"
             "sp.protect,bp.maintenance,EXISTS(SELECT 1 FROM banned_users WHERE uid=g.uid),"
             "vs.enabled,EXISTS(SELECT 1 FROM members WHERE id=g.uid AND expiry>%s),"
-             "EXISTS(SELECT 1 FROM verified_users WHERE uid=g.uid AND expiry>%s),fs.enabled,g.expiry IS NULL "
+             "EXISTS(SELECT 1 FROM verified_users WHERE uid=g.uid AND expiry>%s),fs.enabled,g.expiry IS NULL,g.mini_app,sp.private_enabled "
             "FROM stream_grants g JOIN catalogue c ON c.id=g.movie_id "
             "JOIN search_preferences sp ON sp.id=1 JOIN bot_preferences bp ON bp.id=1 "
             "JOIN verification_settings vs ON vs.id=1 JOIN fsub_settings fs ON fs.id=1 "
@@ -211,7 +211,9 @@ class StreamService:
             "WHERE g.digest=%s AND (g.expiry>%s OR (g.expiry IS NULL AND ss.share_links AND g.share_epoch=ss.share_epoch)) AND ss.enabled",(now,now,digest(token),now))
         if not rows:
             raise web.HTTPNotFound(text="Link unavailable or expired. Request the file again in the bot.")
-        name,fid,kind,size,uid,file_hash,protected,maintenance,banned,verify,premium,verified,fsub,shared=rows[0]
+        name,fid,kind,size,uid,file_hash,protected,maintenance,banned,verify,premium,verified,fsub,shared=rows[0][:14]
+        if len(rows[0])>=16 and rows[0][14] and not rows[0][15] and uid not in self.admin_ids:
+            raise web.HTTPForbidden(text="Private searching is disabled.")
         if protected or not fid or digest(fid)!=file_hash or not eligible(name,kind,size):
             raise web.HTTPForbidden(text="This file is not available for browser access.")
         if shared:
@@ -316,13 +318,13 @@ class StreamService:
                             await asyncio.sleep(min(RETRY_BACKOFF,remaining))
         raise IOError("No readable media reference")
 
-    async def transfer(self,request):
-        name,fid,kind,size=await self.authorize(request.match_info["token"])
+    async def transfer(self,request,authorize=None):
+        name,fid,kind,size=await (authorize(request) if authorize else self.authorize(request.match_info["token"]))
         try:
             start,end,partial=byte_range(request.headers.get("Range"),size)
         except ValueError:
             raise web.HTTPRequestRangeNotSatisfiable(headers={"Content-Range":f"bytes */{size}","Accept-Ranges":"bytes"})
-        headers=media_headers(name,kind,size,start,end,partial,attachment=request.path.startswith("/download/"))
+        headers=media_headers(name,kind,size,start,end,partial,attachment=request.path.startswith(("/download/","/webdownload/")))
         response=web.StreamResponse(status=206 if partial else 200,headers=headers)
         if request.method=="HEAD":
             await response.prepare(request)
@@ -363,7 +365,7 @@ class StreamService:
             return response
 
 
-def create_web_app(ptb,service,secret,factory=None,catalogue=None):
+def create_web_app(ptb,service,secret,factory=None,catalogue=None,portal=None):
     async def health(request):
         return web.Response(text="OK")
 
@@ -408,6 +410,8 @@ def create_web_app(ptb,service,secret,factory=None,catalogue=None):
         factory.attach(application)
     if catalogue is not None:
         catalogue.attach(application)
+    if portal is not None:
+        portal.attach(application)
     return application
 
 
@@ -416,6 +420,7 @@ async def run_webhook_and_media(ptb,sql,admin_id,startup,shutdown):
     secret=os.environ["WEBHOOK_SECRET"]
     import group_clone
     import mini_app
+    import web_portal
     service=StreamService(ptb.bot,sql,admin_id) if configured() else None
     # CLONE_FACTORY_KEY enables the factory only on this original service.
     factory=None
@@ -423,8 +428,9 @@ async def run_webhook_and_media(ptb,sql,admin_id,startup,shutdown):
         main_id=int(os.environ["BOT_TOKEN"].split(":")[0])
         factory=group_clone.Factory(sql,browser_base(),group_clone.factory_key(),main_id,ptb.bot)
         ptb.bot_data["group_clone_factory"]=factory
-    catalogue=mini_app.Catalogue(ptb.bot,sql,admin_id,os.environ["BOT_TOKEN"]) if mini_app.configured(browser_base()) else None
-    web_app=create_web_app(ptb,service,secret,factory,catalogue)
+    catalogue=mini_app.Catalogue(ptb.bot,sql,admin_id,os.environ["BOT_TOKEN"],browser_base(),service) if mini_app.configured(browser_base()) else None
+    portal=web_portal.Portal(ptb.bot,sql,browser_base(),service) if web_portal.enabled(browser_base()) else None
+    web_app=create_web_app(ptb,service,secret,factory,catalogue,portal)
     runner=web.AppRunner(web_app,access_log=None,shutdown_timeout=5)
     stop=asyncio.Event()
     loop=asyncio.get_running_loop()

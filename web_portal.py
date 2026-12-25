@@ -1,0 +1,422 @@
+"""Standalone JK Cinema website: password sessions, browser downloads and VIP linking."""
+import asyncio
+import hashlib
+import html
+import hmac
+import json
+import os
+import re
+import secrets
+import time
+from collections import OrderedDict,deque
+from pathlib import Path
+from urllib.parse import urlparse
+import httpx
+from aiohttp import web
+import daily_quota
+import price_settings
+
+ROOT=Path(__file__).resolve().parent
+HEADERS={"Cache-Control":"private, no-store","Referrer-Policy":"no-referrer","X-Content-Type-Options":"nosniff","X-Robots-Tag":"noindex, nofollow"}
+COOKIE="jk_cinema_session"
+TOKEN=re.compile(r"[A-Za-z0-9_-]{43}")
+USERNAME=re.compile(r"[a-z0-9_]{3,32}")
+SESSION_TTL=14*86400
+GRANT_TTL=3600
+
+def enabled(base):
+    return bool(base and os.getenv("WEBHOOK_SECRET","").strip() and os.getenv("WEB_PORTAL_ENABLED","1").lower() not in ("0","off","false","no"))
+
+def url(base):
+    return base+"/cinema" if enabled(base) else None
+
+def setup(sql):
+    sql("CREATE TABLE IF NOT EXISTS web_accounts (id BIGSERIAL PRIMARY KEY, username TEXT UNIQUE NOT NULL, password_hash TEXT NOT NULL, telegram_uid BIGINT UNIQUE, vip_expiry BIGINT NOT NULL DEFAULT 0, verified_until BIGINT NOT NULL DEFAULT 0, created BIGINT NOT NULL, disabled BOOLEAN NOT NULL DEFAULT FALSE)")
+    sql("CREATE TABLE IF NOT EXISTS web_sessions (digest TEXT PRIMARY KEY, account_id BIGINT NOT NULL REFERENCES web_accounts(id) ON DELETE CASCADE, expires BIGINT NOT NULL)")
+    sql("CREATE INDEX IF NOT EXISTS web_sessions_expiry ON web_sessions(expires)")
+    sql("CREATE TABLE IF NOT EXISTS web_link_tokens (digest TEXT PRIMARY KEY, account_id BIGINT NOT NULL REFERENCES web_accounts(id) ON DELETE CASCADE, expires BIGINT NOT NULL)")
+    sql("CREATE TABLE IF NOT EXISTS web_verify_tokens (digest TEXT PRIMARY KEY, account_id BIGINT NOT NULL REFERENCES web_accounts(id) ON DELETE CASCADE, expires BIGINT NOT NULL)")
+    sql("CREATE TABLE IF NOT EXISTS web_download_grants (digest TEXT PRIMARY KEY, account_id BIGINT NOT NULL REFERENCES web_accounts(id) ON DELETE CASCADE, movie_id BIGINT NOT NULL REFERENCES catalogue(id) ON DELETE CASCADE, file_digest TEXT NOT NULL, expires BIGINT NOT NULL)")
+    sql("CREATE INDEX IF NOT EXISTS web_download_grants_expiry ON web_download_grants(expires)")
+    sql("CREATE TABLE IF NOT EXISTS web_quotes (account_id BIGINT PRIMARY KEY REFERENCES web_accounts(id) ON DELETE CASCADE, plan TEXT NOT NULL, price INT NOT NULL, days INT NOT NULL, expires BIGINT NOT NULL)")
+    sql("ALTER TABLE payment_requests ADD COLUMN IF NOT EXISTS web_account_id BIGINT REFERENCES web_accounts(id)")
+    sql("CREATE INDEX IF NOT EXISTS web_payment_account ON payment_requests(web_account_id,id DESC)")
+    sql("CREATE TABLE IF NOT EXISTS web_plan_prices (name TEXT PRIMARY KEY, price INT NOT NULL CHECK(price>=0), days INT NOT NULL CHECK(days>0))")
+    sql("INSERT INTO web_plan_prices(name,price,days) SELECT name,price,days FROM plans WHERE price>=0 AND days>0 ON CONFLICT DO NOTHING")
+
+def digest(value):
+    return hashlib.sha256(value.encode()).hexdigest()
+
+def password_hash(password,salt=None):
+    salt=salt or secrets.token_bytes(16)
+    key=hashlib.scrypt(password.encode(),salt=salt,n=32768,r=8,p=3,dklen=32,maxmem=64*1024*1024)
+    return salt.hex()+":"+key.hex()
+
+def check_password(password,encoded):
+    try:
+        salt,expected=encoded.split(":")
+        return hmac.compare_digest(password_hash(password,bytes.fromhex(salt)).split(":")[1],expected)
+    except (ValueError,TypeError,AttributeError):
+        return False
+
+def json_response(payload,status=200):
+    return web.json_response(payload,status=status,headers=HEADERS)
+
+def qr_enabled():
+    return bool(os.getenv("BHARATPE_CHECKOUT","off").strip().lower()=="on"
+        and re.fullmatch(r"[A-Za-z0-9_-]{1,1024}",os.getenv("BHARATPE_QR_FILE_ID","").strip())
+        and re.fullmatch(r"-100[0-9]+",os.getenv("LOG_CHANNEL_ID","").strip()))
+
+def account_state(row):
+    # id, username, linked Telegram UID, local expiry, verified, disabled, linked expiry, banned
+    aid,username,uid,local_expiry,verified,disabled,linked_expiry,banned=row
+    return {"id":aid,"username":username,"uid":uid,"quota_uid":uid or -aid,
+            "expiry":(linked_expiry or 0) if uid else local_expiry,"verified":verified,
+            "blocked":bool(disabled or banned)}
+
+class Portal:
+    def __init__(self,bot,db,base,stream):
+        self.bot,self.db,self.base,self.stream=bot,db,base,stream
+        self.auth_slots=asyncio.Semaphore(2)
+        self.limits=OrderedDict()
+        self.qr_cache=None
+
+    def rate(self,key,limit=12):
+        now=time.monotonic()
+        q=self.limits.setdefault(key,deque());self.limits.move_to_end(key)
+        while q and q[0]<now-60:q.popleft()
+        while len(self.limits)>5000:self.limits.popitem(last=False)
+        if len(q)>=limit:return False
+        q.append(now);return True
+
+    async def account(self,request):
+        raw=request.cookies.get(COOKIE,"")
+        if not TOKEN.fullmatch(raw):return None
+        rows=await self.db("SELECT a.id,a.username,a.telegram_uid,a.vip_expiry,a.verified_until,a.disabled,m.expiry,"
+            "EXISTS(SELECT 1 FROM banned_users b WHERE b.uid=a.telegram_uid) FROM web_sessions s JOIN web_accounts a ON a.id=s.account_id "
+            "LEFT JOIN members m ON m.id=a.telegram_uid WHERE s.digest=%s AND s.expires>%s",(digest(raw),int(time.time())))
+        return account_state(rows[0]) if rows else None
+
+    async def body(self,request):
+        # Same-origin JSON only. Cookies are Secure, HttpOnly and SameSite=Lax.
+        if request.headers.get("Origin")!=self.base or request.content_type!="application/json":
+            raise web.HTTPForbidden(text="Open the website and try again.")
+        if request.content_length is not None and request.content_length>12000:
+            raise web.HTTPRequestEntityTooLarge(max_size=12000,actual_size=request.content_length)
+        try:
+            data=await request.json()
+            if not isinstance(data,dict):raise ValueError()
+            return data
+        except Exception:
+            raise web.HTTPBadRequest(text="Invalid request.") from None
+
+    async def auth(self,request):
+        data=await self.body(request)
+        action=data.get("action")
+        username=data.get("username");password=data.get("password")
+        if not isinstance(username,str) or not isinstance(password,str):
+            return json_response({"error":"Enter username and password."},400)
+        username=username.strip().lower()
+        if not USERNAME.fullmatch(username) or not 10<=len(password)<=128:
+            return json_response({"error":"Username: 3–32 letters, numbers or underscore. Password: 10–128 characters."},400)
+        if action not in ("register","login"):
+            return json_response({"error":"Invalid action."},400)
+        if not self.rate(("auth-ip",request.remote),12) or not self.rate(("auth-user",username),6) or self.auth_slots.locked():
+            return json_response({"error":"Too many attempts. Wait one minute."},429)
+        async with self.auth_slots:
+            if action=="register":
+                encoded=await asyncio.to_thread(password_hash,password)
+                rows=await self.db("INSERT INTO web_accounts(username,password_hash,created) VALUES (%s,%s,%s) ON CONFLICT(username) DO NOTHING RETURNING id",(username,encoded,int(time.time())))
+                if not rows:return json_response({"error":"Username unavailable. Choose another."},409)
+                aid=rows[0][0]
+            else:
+                rows=await self.db("SELECT id,password_hash,disabled FROM web_accounts WHERE username=%s",(username,))
+                # Use equivalent scrypt work for unknown usernames.
+                encoded=rows[0][1] if rows else "00"*16+":"+"00"*32
+                valid=await asyncio.to_thread(check_password,password,encoded)
+                if not rows or not valid or rows[0][2]:return json_response({"error":"Invalid username or password."},401)
+                aid=rows[0][0]
+            raw=secrets.token_urlsafe(32)
+            now=int(time.time())
+            old=request.cookies.get(COOKIE,"")
+            if TOKEN.fullmatch(old):
+                await self.db("DELETE FROM web_sessions WHERE digest=%s",(digest(old),))
+            await self.db("INSERT INTO web_sessions(digest,account_id,expires) VALUES (%s,%s,%s)",(digest(raw),aid,now+SESSION_TTL))
+            response=json_response({"ok":True})
+            response.set_cookie(COOKIE,raw,max_age=SESSION_TTL,httponly=True,secure=True,samesite="Lax",path="/")
+            return response
+
+    async def access(self,acct):
+        rows=await self.db("SELECT bp.maintenance,sp.private_enabled,sp.protect,vs.enabled,vs.hours,ss.enabled "
+            "FROM bot_preferences bp CROSS JOIN search_preferences sp CROSS JOIN verification_settings vs CROSS JOIN stream_settings ss "
+            "WHERE bp.id=1 AND sp.id=1 AND vs.id=1 AND ss.id=1")
+        if not rows:raise web.HTTPServiceUnavailable(text="Catalogue unavailable.")
+        maintenance,private,protected,verify,hours,stream=rows[0]
+        if acct["blocked"] or maintenance or not private:
+            raise web.HTTPForbidden(text="Catalogue access is restricted.")
+        return protected,verify,hours,stream
+
+    async def api(self,request):
+        data=await self.body(request)
+        acct=await self.account(request)
+        if not acct:return json_response({"error":"Sign in to continue."},401)
+        if not self.rate(("api",acct["id"]),45):return json_response({"error":"Please wait and retry."},429)
+        action=data.get("action")
+        if action=="logout":
+            await self.db("DELETE FROM web_sessions WHERE digest=%s",(digest(request.cookies[COOKIE]),))
+            r=json_response({"ok":True});r.del_cookie(COOKIE,path="/");return r
+        if acct["blocked"]:return json_response({"error":"Account restricted."},403)
+        if action=="profile":
+            return await self.profile(acct)
+        if action=="plans":
+            return await self.plans(acct)
+        if action=="quote":
+            return await self.quote(acct,data)
+        if action=="receipt":
+            return await self.receipt(acct,data)
+        if action=="link":
+            return await self.link(acct)
+        protected,verify,hours,stream=await self.access(acct)
+        now=int(time.time());vip=acct["expiry"]>now
+        if action=="catalogue":
+            return await self.catalogue(acct,data)
+        if action=="verify":
+            if vip or not verify or acct["verified"]>now:return json_response({"ok":True})
+            if not self.rate(("verify",acct["id"]),2):return json_response({"error":"Wait before requesting another verification link."},429)
+            key=os.getenv("SOFTURL_API","").strip()
+            if not key:return json_response({"error":"Verification is not configured. Contact support."},503)
+            raw=secrets.token_urlsafe(32)
+            try:
+                async with httpx.AsyncClient(timeout=15) as client:
+                    r=await client.get("https://softurl.in/api",params={"api":key,"url":self.base+"/cinema/verify/"+raw});r.raise_for_status()
+                    body=r.json();link=body.get("shortenedUrl","");p=urlparse(link)
+                    if str(body.get("status","")).casefold()!="success" or p.scheme!="https" or p.netloc.lower() not in ("softurl.in","www.softurl.in") or not p.path.strip("/"):raise ValueError()
+            except Exception:
+                return json_response({"error":"Verification link unavailable. Try again."},503)
+            await self.db("DELETE FROM web_verify_tokens WHERE account_id=%s",(acct["id"],))
+            await self.db("INSERT INTO web_verify_tokens(digest,account_id,expires) VALUES (%s,%s,%s)",(digest(raw),acct["id"],now+1800))
+            return json_response({"url":link})
+        if action=="download":
+            if not self.stream or protected or not stream:return json_response({"error":"Browser downloads are disabled or unavailable."},503)
+            if verify and not vip and acct["verified"]<=now:return json_response({"error":"Complete free verification or activate VIP.","code":"verify"},403)
+            return await self.download(acct,data)
+        return json_response({"error":"Invalid action."},400)
+
+    async def profile(self,acct):
+        now=int(time.time());vip=acct["expiry"]>now
+        rows=await self.db("SELECT enabled,hours FROM verification_settings WHERE id=1")
+        verify,hours=rows[0] if rows else (True,0)
+        remaining=None if vip else await daily_quota.remaining(self.db,acct["quota_uid"])
+        return json_response({"username":acct["username"],"linked":bool(acct["uid"]),"vip":vip,"expiry":acct["expiry"],
+            "verified":vip or not verify or acct["verified"]>now,"verify_hours":hours,"remaining":remaining,"limit":daily_quota.LIMIT,
+            "payment":qr_enabled()})
+
+    async def catalogue(self,acct,data):
+        q=data.get("q","");mode=data.get("mode","latest");offset=data.get("offset",0)
+        if mode not in ("latest","trending") or not isinstance(q,str) or len(q)>100 or type(offset) is not int or not 0<=offset<=480:
+            return json_response({"error":"Invalid search."},400)
+        terms=re.findall(r"[^\W_]+",q.casefold())[:8]
+        if q.strip() and not terms:return json_response({"error":"Enter a title."},400)
+        where=["c.file_id IS NOT NULL","c.file_id<>''","c.kind IN ('video','document')","c.file_size>0"]
+        args=[];join="";order="c.id DESC"
+        for term in terms:where.append("c.name ILIKE %s");args.append("%"+term+"%")
+        if mode=="trending":
+            join=" JOIN (SELECT movie_id,COUNT(*) score FROM movie_popularity WHERE day>=%s GROUP BY movie_id) p ON p.movie_id=c.id"
+            args.insert(0,int(time.time())//86400-6);order="p.score DESC,c.id DESC"
+        rows=await self.db("SELECT c.id,c.name,c.kind,c.file_size FROM catalogue c"+join+" WHERE "+" AND ".join(where)+" ORDER BY "+order+" LIMIT %s OFFSET %s",(*args,25,offset))
+        return json_response({"items":[{"id":str(mid),"name":str(name or "Untitled")[:220],"size":size} for mid,name,kind,size in rows[:24]],"more":len(rows)>24 and offset<480})
+
+    async def download(self,acct,data):
+        from media_stream import eligible
+        value=data.get("id")
+        if not isinstance(value,str) or not re.fullmatch(r"[1-9][0-9]{0,18}",value) or int(value)>9223372036854775807:
+            return json_response({"error":"Invalid file."},400)
+        mid=int(value);now=int(time.time())
+        rows=await self.db("SELECT name,file_id,kind,file_size FROM catalogue WHERE id=%s",(mid,))
+        if not rows or not eligible(rows[0][0],rows[0][2],rows[0][3]) or not rows[0][1]:
+            return json_response({"error":"This file is not supported for browser download."},404)
+        name,fid,kind,size=rows[0]
+        raw=secrets.token_urlsafe(32)
+        # Atomic quota charge plus grant; re-read account/linked VIP and current settings inside statement.
+        day=daily_quota.day(now)
+        granted=await self.db(
+            "WITH allowed AS (SELECT a.id,COALESCE(a.telegram_uid,-a.id) quota_uid,"
+            "CASE WHEN a.telegram_uid IS NULL THEN a.vip_expiry>%s ELSE COALESCE(m.expiry,0)>%s END vip "
+            "FROM web_accounts a LEFT JOIN members m ON m.id=a.telegram_uid "
+            "CROSS JOIN bot_preferences bp CROSS JOIN search_preferences sp CROSS JOIN verification_settings vs CROSS JOIN stream_settings ss "
+            "JOIN catalogue c ON c.id=%s AND c.file_id=%s "
+            "WHERE a.id=%s AND NOT a.disabled AND NOT EXISTS(SELECT 1 FROM banned_users b WHERE b.uid=a.telegram_uid) "
+            "AND bp.id=1 AND NOT bp.maintenance AND sp.id=1 AND sp.private_enabled AND NOT sp.protect AND vs.id=1 AND ss.id=1 AND ss.enabled "
+            "AND (NOT vs.enabled OR a.verified_until>%s OR (CASE WHEN a.telegram_uid IS NULL THEN a.vip_expiry>%s ELSE COALESCE(m.expiry,0)>%s END)) FOR UPDATE OF a), "
+            "charged AS (INSERT INTO daily_file_quota(uid,day,used) SELECT quota_uid,%s,1 FROM allowed WHERE NOT vip "
+            "ON CONFLICT(uid,day) DO UPDATE SET used=daily_file_quota.used+1 WHERE daily_file_quota.used<%s RETURNING uid), "
+            "issued AS (INSERT INTO web_download_grants(digest,account_id,movie_id,file_digest,expires) "
+            "SELECT %s,id,%s,%s,%s FROM allowed WHERE vip OR EXISTS(SELECT 1 FROM charged) RETURNING digest) SELECT digest FROM issued",
+            (now,now,mid,fid,acct["id"],now,now,now,day,daily_quota.LIMIT,digest(raw),mid,digest(fid),now+GRANT_TTL))
+        if not granted:return json_response({"code":"limit","error":"Daily limit reached or access changed. Refresh your account or get VIP."},403)
+        return json_response({"url":"/webdownload/"+raw})
+
+    async def authorize(self,request):
+        from media_stream import eligible
+        token=request.match_info["token"]
+        if not TOKEN.fullmatch(token):raise web.HTTPNotFound(text="Invalid link.")
+        acct=await self.account(request)
+        if not acct:raise web.HTTPUnauthorized(text="Sign in to JK Cinema first.")
+        protected,verify,_,stream=await self.access(acct)
+        now=int(time.time())
+        if protected or not stream or (verify and acct["expiry"]<=now and acct["verified"]<=now):
+            raise web.HTTPForbidden(text="Access expired. Reopen JK Cinema.")
+        rows=await self.db("SELECT c.name,c.file_id,c.kind,c.file_size,g.file_digest FROM web_download_grants g JOIN catalogue c ON c.id=g.movie_id WHERE g.digest=%s AND g.account_id=%s AND g.expires>%s",(digest(token),acct["id"],now))
+        if not rows:raise web.HTTPNotFound(text="Link expired. Return to JK Cinema.")
+        name,fid,kind,size,expected=rows[0]
+        if not fid or digest(fid)!=expected or not eligible(name,kind,size):raise web.HTTPForbidden(text="File unavailable.")
+        return name,fid,kind,size
+
+    async def transfer(self,request):
+        if not self.stream:raise web.HTTPServiceUnavailable(text="Browser downloads unavailable.")
+        return await self.stream.transfer(request,authorize=self.authorize)
+
+    async def verification_return(self,request):
+        acct=await self.account(request);raw=request.match_info["token"]
+        if not acct or acct["blocked"] or not TOKEN.fullmatch(raw):raise web.HTTPForbidden(text="Sign into the same JK Cinema account and retry verification.")
+        now=int(time.time())
+        await self.db("WITH consumed AS (DELETE FROM web_verify_tokens WHERE digest=%s AND account_id=%s AND expires>%s RETURNING account_id) "
+            "UPDATE web_accounts a SET verified_until=%s+v.hours*3600 FROM consumed c,verification_settings v WHERE a.id=c.account_id AND v.id=1 AND v.enabled",(digest(raw),acct["id"],now,now))
+        raise web.HTTPSeeOther(location="/cinema")
+
+    async def plans(self,acct):
+        price_rows=await self.db("SELECT name,price,days FROM web_plan_prices ORDER BY days")
+        prices={name:(price,days) for name,price,days in price_rows}
+        orders=await self.db("SELECT id,plan,price,status FROM payment_requests WHERE web_account_id=%s ORDER BY id DESC LIMIT 8",(acct["id"],))
+        return json_response({"enabled":qr_enabled(),"plans":[{"id":key,"label":row[1] if prices[key][1]==row[2] else f"{prices[key][1]} days","price":prices[key][0],"days":prices[key][1]} for key,row in price_settings.BY_NAME.items() if key in prices and prices[key][0]>0 and prices[key][1]>0],
+            "orders":[{"id":rid,"plan":plan,"price":price,"status":state} for rid,plan,price,state in orders]})
+
+    async def quote(self,acct,data):
+        if not qr_enabled():return json_response({"error":"Website QR payments are not configured."},503)
+        key=data.get("plan")
+        if not isinstance(key,str) or key not in price_settings.BY_NAME:return json_response({"error":"Invalid plan."},400)
+        rows=await self.db("SELECT price,days FROM web_plan_prices WHERE name=%s AND price>0 AND days>0",(key,))
+        if not rows:return json_response({"error":"Plan unavailable."},404)
+        price,days=rows[0]
+        await self.db("INSERT INTO web_quotes(account_id,plan,price,days,expires) VALUES (%s,%s,%s,%s,%s) ON CONFLICT(account_id) DO UPDATE SET plan=EXCLUDED.plan,price=EXCLUDED.price,days=EXCLUDED.days,expires=EXCLUDED.expires",(acct["id"],key,price,days,int(time.time())+86400))
+        return json_response({"price":price,"days":days,"qr":"/cinema/qr"})
+
+    async def qr(self,request):
+        acct=await self.account(request)
+        if not acct or acct["blocked"] or not qr_enabled():raise web.HTTPForbidden()
+        fid=os.getenv("BHARATPE_QR_FILE_ID","").strip()
+        if not self.qr_cache or self.qr_cache[0]!=fid:
+            from io import BytesIO
+            from PIL import Image
+            try:
+                f=await self.bot.get_file(fid)
+                if getattr(f,"file_size",0) and f.file_size>2*1024*1024:raise ValueError()
+                raw=await f.download_as_bytearray()
+                if len(raw)>2*1024*1024:raise ValueError()
+                # Decode and re-encode the merchant's original QR, not a derived payee.
+                with Image.open(BytesIO(raw)) as image:
+                    if image.width*image.height>5_000_000:raise ValueError()
+                    dest=BytesIO();image.convert("RGB").save(dest,format="PNG")
+                self.qr_cache=(fid,dest.getvalue())
+            except Exception:
+                raise web.HTTPServiceUnavailable(text="QR unavailable. Do not pay.") from None
+        return web.Response(body=self.qr_cache[1],content_type="image/png",headers=HEADERS)
+
+    async def receipt(self,acct,data):
+        utr=data.get("utr")
+        if not qr_enabled() or not isinstance(utr,str) or not re.fullmatch(r"[0-9]{12}",utr):
+            return json_response({"error":"Enter the actual 12-digit UTR from your payment receipt."},400)
+        if not self.rate(("receipt",acct["id"]),3):return json_response({"error":"Wait before submitting another receipt."},429)
+        rows=await self.db("INSERT INTO payment_requests(uid,plan,price,days,utr,web_account_id) SELECT 0,plan,price,days,%s,account_id FROM web_quotes WHERE account_id=%s AND expires>%s ON CONFLICT(utr) DO NOTHING RETURNING id,plan,price,days",(utr,acct["id"],int(time.time())))
+        if not rows:return json_response({"error":"UTR was already submitted or quote expired. Contact admin."},409)
+        rid,plan,price,days=rows[0]
+        try:
+            from telegram import InlineKeyboardButton as B,InlineKeyboardMarkup as M
+            await self.bot.send_message(int(os.environ["LOG_CHANNEL_ID"]),f"🌐 WEBSITE PAYMENT #{rid}\nAccount: {acct['username']}\nPlan: {days} days • ₹{price}\nUTR: {utr}\nVerify the actual received payment before approval.",reply_markup=M([[B("✅ Approve",callback_data=f"webpay:yes:{rid}"),B("❌ Reject",callback_data=f"webpay:no:{rid}")]]))
+        except Exception:
+            # Request persists for admin /webpayments even when a log notification fails.
+            pass
+        return json_response({"ok":True,"id":rid,"status":"pending"})
+
+    async def link(self,acct):
+        if acct["uid"]:return json_response({"error":"This website account is already linked."},409)
+        raw=secrets.token_urlsafe(32)
+        await self.db("DELETE FROM web_link_tokens WHERE account_id=%s",(acct["id"],))
+        await self.db("INSERT INTO web_link_tokens(digest,account_id,expires) VALUES (%s,%s,%s)",(digest(raw),acct["id"],int(time.time())+600))
+        username=self.bot.username
+        if not re.fullmatch(r"[A-Za-z0-9_]{5,32}",str(username)):return json_response({"error":"Bot unavailable."},503)
+        return json_response({"url":"https://t.me/"+username+"?start=weblink_"+raw})
+
+    def attach(self,application):
+        assets={"/cinema":("web_portal.html","text/html"),"/cinema/style.css":("web_portal.css","text/css"),"/cinema/app.js":("web_portal.js","application/javascript")}
+        async def asset(request):
+            filename,kind=assets[request.path]
+            headers=dict(HEADERS);headers["Content-Security-Policy"]="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+            body=(ROOT/filename).read_text(encoding="utf-8")
+            if request.path=="/cinema":
+                headers.pop("X-Robots-Tag",None)
+                canonical='<link rel="canonical" href="'+html.escape(self.base+"/cinema",quote=True)+'">'
+                verification=os.getenv("GOOGLE_SITE_VERIFICATION","").strip()
+                if re.fullmatch(r"[A-Za-z0-9_-]{10,200}",verification):
+                    canonical+='<meta name="google-site-verification" content="'+verification+'">'
+                body=body.replace("<!--CANONICAL-->",canonical)
+            return web.Response(text=body,content_type=kind,headers=headers)
+        async def robots(request):
+            text="User-agent: *\nAllow: /cinema\nDisallow: /cinema/api\nDisallow: /cinema/auth\nDisallow: /cinema/qr\nDisallow: /cinema/verify/\nDisallow: /app\nDisallow: /webdownload/\nDisallow: /download/\nDisallow: /media/\nDisallow: /watch/\nDisallow: /telegram\nSitemap: "+self.base+"/sitemap.xml\n"
+            return web.Response(text=text,content_type="text/plain")
+        async def sitemap(request):
+            body='<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>'+html.escape(self.base+"/cinema")+'</loc></url></urlset>'
+            return web.Response(text=body,content_type="application/xml")
+        application.router.add_get("/robots.txt",robots)
+        application.router.add_get("/sitemap.xml",sitemap)
+        for path in assets:application.router.add_get(path,asset)
+        application.router.add_post("/cinema/auth",self.auth)
+        application.router.add_post("/cinema/api",self.api)
+        application.router.add_get("/cinema/qr",self.qr)
+        application.router.add_get("/cinema/verify/{token}",self.verification_return)
+        application.router.add_get("/webdownload/{token}",self.transfer)
+
+async def link_account(db,uid,raw):
+    if not TOKEN.fullmatch(raw):return False
+    now=int(time.time());day=daily_quota.day(now)
+    rows=await db("WITH claimed AS (DELETE FROM web_link_tokens WHERE digest=%s AND expires>%s RETURNING account_id), "
+        "locked AS (SELECT a.id,a.vip_expiry FROM web_accounts a JOIN claimed c ON c.account_id=a.id WHERE a.telegram_uid IS NULL AND NOT a.disabled "
+        "AND NOT EXISTS(SELECT 1 FROM web_accounts x WHERE x.telegram_uid=%s) FOR UPDATE OF a), "
+        "linked AS (UPDATE web_accounts a SET telegram_uid=%s,vip_expiry=0 FROM locked l WHERE a.id=l.id RETURNING a.id,l.vip_expiry), "
+        "vip AS (INSERT INTO members(id,expiry) SELECT %s,vip_expiry FROM linked WHERE vip_expiry>%s ON CONFLICT(id) DO UPDATE SET expiry=GREATEST(members.expiry,%s)+(EXCLUDED.expiry-%s) RETURNING id), "
+        "merged AS (INSERT INTO daily_file_quota(uid,day,used) SELECT %s,q.day,q.used FROM linked l JOIN daily_file_quota q ON q.uid=-l.id WHERE q.day=%s "
+        "ON CONFLICT(uid,day) DO UPDATE SET used=LEAST(15,daily_file_quota.used+EXCLUDED.used)) SELECT id FROM linked",
+        (digest(raw),now,uid,uid,uid,now,now,now,uid,day))
+    return bool(rows)
+
+async def review_payment(db,rid,approve):
+    if not approve:
+        return await db("UPDATE payment_requests SET status='rejected' WHERE id=%s AND web_account_id IS NOT NULL AND status='pending' RETURNING id",(rid,))
+    now=int(time.time())
+    return await db("WITH locked AS (SELECT p.id,p.days,p.web_account_id,a.telegram_uid FROM payment_requests p JOIN web_accounts a ON a.id=p.web_account_id "
+        "WHERE p.id=%s AND p.status='pending' AND NOT a.disabled FOR UPDATE OF p,a), "
+        "approved AS (UPDATE payment_requests p SET status='approved' FROM locked l WHERE p.id=l.id RETURNING l.web_account_id,l.telegram_uid,p.days), "
+        "site_vip AS (UPDATE web_accounts a SET vip_expiry=GREATEST(a.vip_expiry,%s)+p.days*86400::bigint FROM approved p WHERE a.id=p.web_account_id AND p.telegram_uid IS NULL RETURNING a.id), "
+        "bot_vip AS (INSERT INTO members(id,expiry) SELECT telegram_uid,%s+days*86400::bigint FROM approved WHERE telegram_uid IS NOT NULL "
+        "ON CONFLICT(id) DO UPDATE SET expiry=GREATEST(members.expiry,%s)+(EXCLUDED.expiry-%s) RETURNING id) SELECT web_account_id FROM approved",
+        (rid,now,now,now,now))
+
+async def set_web_price(db,args):
+    if not args:
+        rows=await db("SELECT name,price,days FROM web_plan_prices ORDER BY days")
+        return "🌐 WEBSITE PLANS (separate from bot)\n"+ "\n".join(f"{key}: ₹{price} • {days} days" for key,price,days in rows)+"\n\n/webprice month 99\n/webprice month 99 30\nPrice 0 disables a plan."
+    if len(args) not in (2,3):
+        return "Use /webprice month 99 or /webprice month 99 30."
+    key=price_settings.normalize(args[0])
+    if key not in price_settings.BY_NAME or not all(v.isascii() and v.isdecimal() and len(v)<=7 for v in args[1:]):
+        return "Invalid plan. Use week, month, 2month, quarter, 6month or year and a whole rupee amount."
+    amount=int(args[1]);duration=int(args[2]) if len(args)==3 else None
+    if amount>1000000 or (duration is not None and not 1<=duration<=3650):
+        return "Price must be 0–1000000 and duration 1–3650 days."
+    if duration is None:
+        rows=await db("UPDATE web_plan_prices SET price=%s WHERE name=%s RETURNING price,days",(amount,key))
+    else:
+        rows=await db("UPDATE web_plan_prices SET price=%s,days=%s WHERE name=%s RETURNING price,days",(amount,duration,key))
+    if not rows:return "Website plan not found."
+    price,days=rows[0]
+    return f"✅ Website {key}: ₹{price} • {days} days. Bot prices unchanged."

@@ -5,10 +5,13 @@ import hmac
 import json
 import os
 import re
+import secrets
 import time
+import httpx
+import price_settings
 from collections import OrderedDict, deque
 from pathlib import Path
-from urllib.parse import parse_qsl
+from urllib.parse import parse_qsl,urlparse
 
 from aiohttp import web
 import daily_quota
@@ -64,11 +67,13 @@ def response(payload,status=200):
     return web.json_response(payload,status=status,headers=HEADERS)
 
 class Catalogue:
-    def __init__(self,bot,db,admins,token):
+    def __init__(self,bot,db,admins,token,base=None,stream=None):
         self.bot=bot
         self.db=db
         self.admins=frozenset((admins,) if isinstance(admins,int) else admins)
         self.token=token
+        self.base=base
+        self.stream=stream
         self.requests=OrderedDict()
         self.slots=asyncio.Semaphore(4)
 
@@ -144,6 +149,94 @@ class Catalogue:
             return response({"items":items,"more":len(rows)>PAGE and offset<MAX_OFFSET,"bot":username,
                              "vip":bool(vip),"unlimited":unlimited,"remaining":remaining,"limit":daily_quota.LIMIT})
 
+    async def action(self,request):
+        try:
+            data=await request.json()
+            if not isinstance(data,dict):raise ValueError()
+            uid=authenticate(data.get("initData"),self.token)
+        except Exception:
+            return response({"error":"Invalid request."},400)
+        if uid is None:return response({"error":"Reopen the app in Telegram."},401)
+        if not self.allow(uid) or self.slots.locked():return response({"error":"Wait a few seconds."},429)
+        async with self.slots:
+            now=int(time.time());admin=uid in self.admins
+            rows=await self.db("SELECT EXISTS(SELECT 1 FROM banned_users WHERE uid=%s),bp.maintenance,sp.private_enabled,sp.protect,vs.enabled,vs.hours,"
+                "EXISTS(SELECT 1 FROM members WHERE id=%s AND expiry>%s),EXISTS(SELECT 1 FROM verified_users WHERE uid=%s AND expiry>%s),fs.enabled,ss.enabled "
+                "FROM bot_preferences bp CROSS JOIN search_preferences sp CROSS JOIN verification_settings vs CROSS JOIN fsub_settings fs CROSS JOIN stream_settings ss "
+                "WHERE bp.id=1 AND sp.id=1 AND vs.id=1 AND fs.id=1 AND ss.id=1",(uid,uid,now,uid,now))
+            if not rows:return response({"error":"Service unavailable."},503)
+            banned,maintenance,private,protected,verify,hours,vip,verified,fsub,stream=rows[0]
+            if not admin and (banned or maintenance or not private):return response({"error":"Access currently restricted."},403)
+            action=data.get("action")
+            if action=="plans":
+                plans=await price_settings.stars_plans(self.db)
+                return response({"plans":[{"id":key,"label":price_settings.BY_NAME[key][1],"price":price,"days":days} for key,(price,days) in plans.items()],"vip":vip})
+            if action=="invoice":
+                plan=data.get("plan")
+                plans=await price_settings.stars_plans(self.db)
+                if not isinstance(plan,str) or plan not in plans:return response({"error":"Plan unavailable."},400)
+                price,days=plans[plan];payload=secrets.token_urlsafe(24)
+                await self.db("INSERT INTO stars_orders(payload,uid,price,days) VALUES (%s,%s,%s,%s)",(payload,uid,price,days))
+                try:
+                    from telegram import LabeledPrice
+                    link=await self.bot.create_invoice_link(title="JK Cinema VIP",description=f"{days} days VIP • one-time payment",payload=payload,provider_token="",currency="XTR",prices=[LabeledPrice("VIP membership",price)])
+                    parsed=urlparse(link)
+                    if parsed.scheme!="https" or parsed.netloc!="t.me":raise ValueError()
+                except Exception:
+                    return response({"error":"Could not create the Telegram Stars invoice."},503)
+                return response({"invoice":link})
+            if action=="verify":
+                if vip or not verify or verified:return response({"ok":True})
+                key=os.getenv("SOFTURL_API","").strip()
+                if not key:return response({"error":"Verification link unavailable."},503)
+                raw=secrets.token_urlsafe(24)
+                try:
+                    async with httpx.AsyncClient(timeout=15) as client:
+                        r=await client.get("https://softurl.in/api",params={"api":key,"url":f"https://t.me/{self.bot.username}?start=verify_{raw}"})
+                        r.raise_for_status();body=r.json();link=body.get("shortenedUrl","");parsed=urlparse(link)
+                        if str(body.get("status","")).casefold()!="success" or parsed.scheme!="https" or parsed.netloc.lower() not in ("softurl.in","www.softurl.in") or not parsed.path.strip("/"):raise ValueError()
+                except Exception:
+                    return response({"error":"Verification link unavailable."},503)
+                await self.db("DELETE FROM verification_tokens WHERE expiry<=%s OR uid=%s",(now,uid))
+                await self.db("INSERT INTO verification_tokens(digest,uid,expiry,stage,movie_id,batch_key) VALUES (%s,%s,%s,1,NULL,NULL)",(hashlib.sha256(raw.encode()).hexdigest(),uid,now+1800))
+                return response({"url":link})
+            if action!="download":return response({"error":"Invalid action."},400)
+            if not self.base or not self.stream or protected or not stream:
+                return response({"error":"Browser download is unavailable or disabled by file protection."},503)
+            if verify and not vip and not verified:return response({"code":"verify","error":"Complete verification or activate VIP."},403)
+            if fsub and not admin:
+                channels=await self.db("SELECT c.id,c.link,EXISTS(SELECT 1 FROM fsub_requests r WHERE r.channel=c.id AND r.uid=%s) FROM fsub_channels c ORDER BY c.id",(uid,))
+                missing=[]
+                try:
+                    import force_subscribe
+                    for cid,link,requested in channels:
+                        member=await self.bot.get_chat_member(cid,uid)
+                        if requested and member.status=="left":continue
+                        if member.status not in ("creator","administrator","member") and not (member.status=="restricted" and member.is_member):
+                            missing.append(force_subscribe.join_link(link))
+                except Exception:
+                    return response({"error":"Channel membership check unavailable."},503)
+                if missing:return response({"code":"join","links":missing,"error":"Join the required channels and retry."},403)
+            value=data.get("id")
+            if not isinstance(value,str) or not re.fullmatch(r"[1-9][0-9]{0,18}",value) or int(value)>9223372036854775807:return response({"error":"Invalid file."},400)
+            from media_stream import eligible,digest
+            mid=int(value);file_rows=await self.db("SELECT name,file_id,kind,file_size FROM catalogue WHERE id=%s",(mid,))
+            if not file_rows or not file_rows[0][1] or not eligible(file_rows[0][0],file_rows[0][2],file_rows[0][3]):
+                return response({"error":"This file cannot be downloaded in a browser."},404)
+            fid=file_rows[0][1];raw=secrets.token_urlsafe(32);day=daily_quota.day(now)
+            issued=await self.db(
+                "WITH allowed AS (SELECT (%s OR EXISTS(SELECT 1 FROM members WHERE id=%s AND expiry>%s)) unlimited "
+                "FROM catalogue c CROSS JOIN bot_preferences bp CROSS JOIN search_preferences sp CROSS JOIN verification_settings vs CROSS JOIN stream_settings ss "
+                "WHERE c.id=%s AND c.file_id=%s AND bp.id=1 AND sp.id=1 AND vs.id=1 AND ss.id=1 AND ss.enabled AND NOT sp.protect "
+                "AND (%s OR (NOT bp.maintenance AND sp.private_enabled AND NOT EXISTS(SELECT 1 FROM banned_users WHERE uid=%s))) "
+                "AND (NOT vs.enabled OR EXISTS(SELECT 1 FROM members WHERE id=%s AND expiry>%s) OR EXISTS(SELECT 1 FROM verified_users WHERE uid=%s AND expiry>%s))), "
+                "charged AS (INSERT INTO daily_file_quota(uid,day,used) SELECT %s,%s,1 FROM allowed WHERE NOT unlimited "
+                "ON CONFLICT(uid,day) DO UPDATE SET used=daily_file_quota.used+1 WHERE daily_file_quota.used<%s RETURNING uid), "
+                "issued AS (INSERT INTO stream_grants(digest,uid,movie_id,expiry,file_digest,mini_app) SELECT %s,%s,%s,%s,%s,TRUE FROM allowed WHERE unlimited OR EXISTS(SELECT 1 FROM charged) RETURNING digest) SELECT digest FROM issued",
+                (admin,uid,now,mid,fid,admin,uid,uid,now,uid,now,uid,day,daily_quota.LIMIT,digest(raw),uid,mid,now+3600,digest(fid)))
+            if not issued:return response({"code":"limit","error":"Free daily limit reached or access changed."},403)
+            return response({"url":self.base+"/download/"+raw})
+
     def attach(self,webapp):
         async def asset(request):
             path,mime=assets[request.path]
@@ -156,3 +249,4 @@ class Catalogue:
         for route in assets:
             webapp.router.add_get(route,asset)
         webapp.router.add_post("/app/api/catalogue",self.page)
+        webapp.router.add_post("/app/api/action",self.action)

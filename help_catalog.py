@@ -10,6 +10,7 @@ MEMBER_SECTIONS = (
     ("🏠 Main menu & search", (
         ("start", "", "Open the welcome menu"),
         ("app", "", "Open the JK Cinema Mini App"),
+        ("website", "", "Get the public JK Cinema website link"),
         ("limit", "", "Check your daily file allowance (15 free; VIP unlimited)"),
         ("help", "", "Show every bot feature"),
         ("features", "", "Show every bot feature"),
