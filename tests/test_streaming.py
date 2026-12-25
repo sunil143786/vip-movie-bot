@@ -149,6 +149,26 @@ class AccessTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(web.HTTPNotFound):
             await svc.authorize(TOKEN)
 
+    async def test_download_retries_saved_reference_on_stale_file(self):
+        data=b"0123456789abcdefghij"
+        async def generate(fid,offset,limit):
+            if fid==FILE:
+                raise IOError("stale file reference")
+            if fid=="fresh-reference":
+                yield data
+        async def query(statement,args):
+            if statement.startswith("SELECT stream_reference"):
+                return [("fresh-reference",202,4,"unique")]
+            return [self.row()]
+        service=stream.StreamService(NS(),query,101)
+        service.get_client=AsyncMock(return_value=NS(stream_media=generate))
+        ptb=NS(bot=NS(),update_queue=asyncio.Queue())
+        async with TestClient(TestServer(stream.create_web_app(ptb,service,"test-secret"))) as client:
+            response=await client.get("/download/"+TOKEN,headers={"Range":"bytes=3-7"})
+            self.assertEqual(response.status,206)
+            self.assertEqual(await response.read(),data[3:8])
+            self.assertTrue(response.headers["Content-Disposition"].startswith("attachment;"))
+
     async def test_real_http_endpoints(self):
         data=b"0123456789abcdefghij"
         async def generate(fid,offset,limit):

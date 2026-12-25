@@ -12,8 +12,6 @@ from functools import partial
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 import media_stream
-import audio_info
-import screenshot_preview
 import group_guard
 import force_subscribe
 import clone_setup
@@ -398,6 +396,10 @@ def setup():
     apply_media_defaults()
     sql("ALTER TABLE catalogue ADD COLUMN IF NOT EXISTS file_size BIGINT")
     sql("ALTER TABLE catalogue ADD COLUMN IF NOT EXISTS unique_file_id TEXT")
+    sql("ALTER TABLE catalogue ADD COLUMN IF NOT EXISTS stream_reference TEXT")
+    sql("ALTER TABLE catalogue ADD COLUMN IF NOT EXISTS stream_reference_source TEXT")
+    sql("ALTER TABLE catalogue ADD COLUMN IF NOT EXISTS stream_reference_chat BIGINT")
+    sql("ALTER TABLE catalogue ADD COLUMN IF NOT EXISTS stream_reference_message BIGINT")
     sql("CREATE UNIQUE INDEX IF NOT EXISTS catalogue_unique_file ON catalogue(unique_file_id)")
     vip_features.setup(sql)
     movie_posts.setup(sql)
@@ -427,13 +429,12 @@ def home(username,lang="en"):
     media_buttons=[]
     if reel_enabled():
         media_buttons.append(InlineKeyboardButton(t("🎞️ REELS","🎞️ रील्स"),callback_data="reelmenu",style="primary"))
-    media_buttons.append(InlineKeyboardButton(t("📸 SCREENSHOT","📸 स्क्रीनशॉट"),callback_data="shotmenu",style="primary"))
     return InlineKeyboardMarkup([
         [InlineKeyboardButton(t("👥 ADD GROUP","👥 ग्रुप जोड़ें"),url=f"https://t.me/{username}?startgroup=start",style="success"),
          InlineKeyboardButton(t("💎 GET VIP","💎 प्रीमियम"),callback_data="plans",style="success")],
         [InlineKeyboardButton(t("⚙️ FEATURES","⚙️ सुविधाएँ"),callback_data="features",style="primary"),
          InlineKeyboardButton(t("⚡ ADVANCED","⚡ एडवांस"),callback_data="advanced",style="primary")],
-        media_buttons,
+        *([media_buttons] if media_buttons else []),
         [InlineKeyboardButton(t("ℹ️ ABOUT","ℹ️ जानकारी"),callback_data="about"),
          InlineKeyboardButton(t("💬 SUPPORT","💬 सहायता"),callback_data="support",style="success")],
     ])
@@ -724,7 +725,6 @@ async def start(u,c):
         c.user_data.pop("voice_until",None)
         c.user_data.pop("voice_lang",None)
         c.user_data.pop("ai_photo",None)
-        c.user_data.pop("screenshot_until",None)
     uid=u.effective_user.id
     ref=extras.referrer_id(c.args[0],uid) if u.message and c.args else None
     joined_at=int(time.time())
@@ -2083,8 +2083,6 @@ async def buttons(u,c):
     if isinstance(d,str) and d.startswith(koyeb_deploy.PREFIX):
         await redeploy_callback(u,c)
         return
-    if d!="shotmenu" and getattr(c,"user_data",None) is not None:
-        c.user_data.pop("screenshot_until",None)
     if d.startswith((group_clone.PREFIX,developer_studio.PREFIX,sponsored_ads.PREFIX)):
         # Callback buttons in old, already-sent messages may remain visible.
         # Only allow legacy cancellation/support actions, never new orders.
@@ -2300,10 +2298,8 @@ async def buttons(u,c):
         await advanced_page(u,c)
     elif d=="reelmenu":
         await reel_menu(u,c)
-    elif d=="shotmenu":
-        await screenshot_menu(u,c)
-    elif d=="shotcancel":
-        await screenshot_cancel(u,c)
+    elif d in ("shotmenu","shotcancel"):
+        await q.message.reply_text("Video Screenshot has been removed.")
     elif d=="commands":
         await commands_page(u,c)
     elif d=="about":
@@ -2404,14 +2400,8 @@ async def buttons(u,c):
         parts=d.split(":")
         if len(parts)==3 and parts[1] in ("watch","download") and parts[2].isascii() and parts[2].isdecimal() and len(parts[2])<=18 and int(parts[2])>0:
             await browser_request(u,c,int(parts[2]),parts[1])
-    elif d.startswith("shotfile:"):
-        value=d.split(":",1)[1]
-        if value.isascii() and value.isdecimal() and len(value)<=19 and 0<int(value)<=9223372036854775807:
-            await screenshot_delivery(u,c,int(value))
-    elif d.startswith("audioinfo:"):
-        value=d.split(":",1)[1]
-        if value.isascii() and value.isdecimal() and 0<int(value)<=9223372036854775807:
-            await audio_info_request(u,c,int(value))
+    elif d.startswith(("shotfile:","audioinfo:")):
+        await q.message.reply_text("This feature has been removed. Request a new file to see the updated buttons.")
     elif d.startswith("movie:"):
         await deliver_file(u,c,int(d.split(":")[1]))
 
@@ -2449,6 +2439,25 @@ def unavailable_media_message(uid,feature,require_web=True):
     elif is_admin(uid):
         text+="\nThe media service is unavailable. Check the latest deployment and bot logs."
     return text
+
+
+async def remember_stream_reference(movie_id,fid,sent,kind):
+    """Remember a fresh reference from a successful authorized Telegram delivery."""
+    media=getattr(sent,kind,None)
+    fresh=getattr(media,"file_id",None)
+    unique=getattr(media,"file_unique_id",None)
+    chat=getattr(sent,"chat_id",None)
+    message=getattr(sent,"message_id",None)
+    if not (isinstance(fresh,str) and fresh and isinstance(unique,str) and unique
+            and isinstance(chat,int) and isinstance(message,int) and message>0):
+        return
+    try:
+        await db_query("UPDATE catalogue SET stream_reference=%s,stream_reference_source=%s,"
+                       "stream_reference_chat=%s,stream_reference_message=%s,unique_file_id=COALESCE(unique_file_id,%s) "
+                       "WHERE id=%s AND file_id=%s AND (unique_file_id IS NULL OR unique_file_id=%s)",
+                       (fresh,fid,chat,message,unique,movie_id,fid,unique))
+    except Exception:
+        logging.warning("Media reference refresh unavailable")
 
 
 async def save_delivered_size(movie_id,fid,media):
@@ -2491,10 +2500,6 @@ async def file_action_keys(c,uid,movie_id,name,fid,kind,size,protected,enabled,m
         # callback controls (never URLs); browser_request rechecks current settings.
         keys=[[InlineKeyboardButton("🔒 Streaming" if protected else "▶️ Streaming",callback_data=f"browser:watch:{movie_id}"),
                InlineKeyboardButton("🔒 Download" if protected else "⬇️ Download",callback_data=f"browser:download:{movie_id}")]]
-    if media_stream.video_candidate(name,kind):
-        keys.append([InlineKeyboardButton("🎧 Audio Info" if is_premium else "🔒 Audio Info • VIP",callback_data=f"audioinfo:{movie_id}",style="primary")])
-    if screenshot_preview.candidate(name,kind):
-        keys.append([InlineKeyboardButton("📸 Screenshot" if is_premium else "🔒 Screenshot • VIP",callback_data=f"shotfile:{movie_id}",style="primary")])
     keys.append(vip_features.delivery_keys(movie_id))
     keys.append(member_plus.file_buttons(movie_id,name))
     if media_stream.video_candidate(name,kind):
@@ -2555,262 +2560,6 @@ async def browser_request(u,c,movie_id,action):
     await m.reply_text("Open or copy your browser link. If permanent sharing is ON, anyone with the link can use it until the admin revokes access.",reply_markup=InlineKeyboardMarkup([[button]]))
 
 
-async def screenshot_menu(u,c):
-    if not support_private(u):
-        return
-    if not await premium_tool_access(u,c,"Video Screenshot"):
-        return
-    if index_wizard_state(c):
-        await u.effective_message.reply_text("Finish the index request or use /indexcancel first.")
-        return
-    reset_support(c)
-    vip_features.clear_state(c)
-    for key in ("font_until","voice_until","voice_lang","ai_photo"):
-        c.user_data.pop(key,None)
-    c.user_data["screenshot_until"]=time.time()+300
-    await u.effective_message.reply_text(
-        "📸 JK • VIDEO SCREENSHOT\n━━━━━━━━━━━━━━━━\n"
-        "💎 Premium Access\n\nSend your own or authorized MP4, MKV, MOV, WEBM or AVI video as a video or document.\n"
-        "Receive up to 5 actual video frames, with timestamps and original resolution.\n\n"
-        "Large videos use a fast preview of early frames; processing may take up to 120 seconds.",
-        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("‹ Cancel",callback_data="shotcancel")]]))
-
-
-async def screenshot_cancel(u,c):
-    if not support_private(u):
-        return
-    c.user_data.pop("screenshot_until",None)
-    await u.effective_message.reply_text("Screenshot mode closed.",
-        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("‹ Back",callback_data="home")]]))
-
-
-async def screenshot_upload(u,c):
-    m=u.effective_message
-    if not support_private(u):
-        return
-    if not await premium_tool_access(u,c,"Video Screenshot"):
-        c.user_data.pop("screenshot_until",None)
-        return
-    if c.user_data.get("screenshot_until",0)<=time.time():
-        c.user_data.pop("screenshot_until",None)
-        await m.reply_text("Screenshot mode expired. Tap Video Screenshot on /start again.")
-        return
-    if getattr(m,"has_protected_content",False):
-        await m.reply_text("Protected content cannot be processed.")
-        return
-    media=getattr(m,"video",None) or getattr(m,"document",None)
-    kind="video" if getattr(m,"video",None) else "document"
-    name=getattr(media,"file_name",None) or ""
-    if not media or not screenshot_preview.candidate(name,kind):
-        await m.reply_text("Send a supported video, not a photo or another document.")
-        return
-    if await start_screenshot_job(u,c,media,name,kind):
-        c.user_data.pop("screenshot_until",None)
-
-
-async def screenshot_delivery(u,c,movie_id):
-    if not support_private(u) or not await premium_tool_access(u,c,"Video Screenshot"):
-        return
-    m=u.effective_message
-    rows=await db_query("SELECT name,file_id,kind,file_size,unique_file_id FROM catalogue WHERE id=%s",(movie_id,))
-    if not rows or not rows[0][1] or not screenshot_preview.candidate(rows[0][0],rows[0][2]):
-        await m.reply_text("This video is unavailable.")
-        return
-    row=rows[0]
-    media=matching_delivery(u,row)
-    if not media:
-        await m.reply_text("Request the video again and tap Screenshot below its delivery.")
-        return
-    if getattr(m,"has_protected_content",False) or (await db_query("SELECT protect FROM search_preferences WHERE id=1"))[0][0]:
-        await m.reply_text("Screenshot is unavailable while file protection is ON.")
-        return
-    if not await subscription_ok(u,c,movie_id):
-        return
-    await start_screenshot_job(u,c,media,row[0],row[2],movie_id,row[1])
-
-
-async def start_screenshot_job(u,c,media,name,kind,movie_id=None,catalogue_id=None):
-    m=u.effective_message
-    uid=u.effective_user.id
-    size=getattr(media,"file_size",None)
-    if not isinstance(size,int) or not 0<size<=4*1024**3:
-        await m.reply_text("File size unavailable or too large (maximum 4 GB).")
-        return False
-    stream=c.bot_data.get("media_service") or c.bot_data.get("audio_mt_service")
-    if size>screenshot_preview.SMALL_FILE and stream is None:
-        await m.reply_text("Large video screenshots temporarily unavailable. Try a video under 20 MB.")
-        return False
-    jobs=c.bot_data.setdefault("screenshot_jobs",screenshot_preview.JobLimit())
-    error=jobs.reserve(uid)
-    if error:
-        await m.reply_text(error)
-        return False
-    progress=None
-    task=None
-    try:
-        progress=await m.reply_text("⏳ Please wait… Generating actual video screenshots.",
-            protect_content=True,read_timeout=8,connect_timeout=5)
-        task=screenshot_worker(u,c,jobs,progress,media,name,kind,size,stream,movie_id,catalogue_id)
-        c.application.create_task(task,update=u)
-        return True
-    except BaseException:
-        if task is not None:
-            task.close()
-        jobs.release()
-        raise
-
-
-async def screenshot_worker(u,c,jobs,progress,media,name,kind,size,stream,movie_id,catalogue_id):
-    import io
-    uid=u.effective_user.id
-    m=u.effective_message
-    status="failed"
-    stage="Decode"
-    try:
-        image,count,width,height=await screenshot_preview.read_screenshots(
-            c.bot,stream,media.file_id,name,kind,size,
-            (uid,m.message_id,getattr(media,"file_unique_id",None)))
-        # The job may have run while premium was revoked or access settings changed.
-        stage="AccessCheck"
-        gate=await db_query("SELECT EXISTS(SELECT 1 FROM members WHERE id=%s AND expiry>%s),EXISTS(SELECT 1 FROM banned_users WHERE uid=%s),maintenance FROM bot_preferences WHERE id=1",(uid,int(time.time()),uid))
-        if not gate or not gate[0][0] or (not is_admin(uid) and (gate[0][1] or gate[0][2])):
-            await audio_info_result(m,progress,"Screenshot cancelled: access changed.")
-            status="access_changed"
-            return
-        if movie_id is not None:
-            current=await db_query("SELECT c.file_id,sp.protect FROM catalogue c CROSS JOIN search_preferences sp WHERE c.id=%s AND sp.id=1",(movie_id,))
-            if not current or current[0][0]!=catalogue_id or current[0][1] or await missing_subscriptions(c.bot,uid):
-                await audio_info_result(m,progress,"Screenshot cancelled: file access changed.")
-                status="access_changed"
-                return
-        output=io.BytesIO(image)
-        output.name="JK_VIP_Screenshots.jpg"
-        caption=f"📸 JK • VIDEO SCREENSHOT\n💎 Premium Access\n✅ Actual frames: {count}/5\n📐 Source: {width} × {height}"
-        if count<5:
-            caption+="\nSome frames could not be decoded within the media limits."
-        stage="PhotoSend"
-        await c.bot.send_photo(uid,output,caption=caption,protect_content=True,
-            read_timeout=15,write_timeout=15,connect_timeout=5)
-        status=f"completed_{count}_frames"
-        try:
-            await progress.delete(read_timeout=5,connect_timeout=5)
-        except Exception:
-            await audio_info_result(m,progress,"✅ Screenshot ready.")
-    except asyncio.CancelledError:
-        raise
-    except Exception as exc:
-        kind_error=f"Screenshot{stage}{type(exc).__name__}"
-        logging.warning("Screenshot processing unavailable (%s)",kind_error,extra={"safe_error_kind":kind_error})
-        try:
-            await audio_info_result(m,progress,"❌ Actual screenshots could not be generated. Try a smaller supported video or request the file again.")
-        except Exception:
-            logging.debug("Screenshot status delivery unavailable")
-    finally:
-        jobs.release()
-        # Only status information goes to the configured admin log channel.
-        # No source filename, media, tokens or download links.
-        try:
-            await asyncio.wait_for(send_log(c,f"#Screenshot User: {uid} | {status}"),timeout=5)
-        except Exception:
-            logging.debug("Screenshot event log unavailable")
-
-
-async def audio_info_request(u,c,movie_id):
-    if not u.effective_user or u.effective_chat.type!="private":
-        return
-    uid=u.effective_user.id
-    m=u.effective_message
-    if not await asyncio.to_thread(active,uid):
-        await m.reply_text("💎 Audio Info is available only to active Premium members.",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("💎 Get VIP",callback_data="plans")]]))
-        return
-    if not await subscription_ok(u,c,movie_id):
-        return
-    rows=await db_query("SELECT name,file_id,kind,file_size,unique_file_id FROM catalogue WHERE id=%s",(movie_id,))
-    if not rows or not rows[0][1] or not media_stream.video_candidate(rows[0][0],rows[0][2]):
-        await m.reply_text("Audio Info unavailable for this file.")
-        return
-    row=rows[0]
-    name,fid,kind=row[:3]
-    delivered=matching_delivery(u,row)
-    if delivered is None:
-        await m.reply_text("Request this file again and tap Audio Info below its delivery.")
-        return
-    # Successful delivery is the most reliable source for large file sizes.
-    size=getattr(delivered,"file_size",None)
-    if not isinstance(size,int) or size<=0:
-        size=await recover_callback_size(u,movie_id,row)
-    if not size:
-        await m.reply_text(audio_info.fallback_info(name,"File size unavailable. Request a new delivery."),protect_content=True)
-        return
-    service=c.bot_data.get("audio_info_service")
-    if not service or not service.available:
-        reason="Actual metadata service unavailable."
-        if is_admin(uid):
-            reason+=" "+unavailable_media_message(uid,"Audio Info",require_web=False)
-        await m.reply_text(audio_info.fallback_info(name,reason),protect_content=True)
-        return
-    cached=service.cached(fid,size)
-    if cached is not None:
-        await m.reply_text(audio_info.format_info(cached),protect_content=True)
-        return
-    if service.busy:
-        await m.reply_text(audio_info.fallback_info(name,"Another audio check is running. Try again shortly."),protect_content=True)
-        return
-    service.busy=True
-    try:
-        progress=await m.reply_text(audio_info.filename_info(name)+"\n\n⏳ Checking actual audio and subtitle tracks (up to 30 seconds)…",protect_content=True)
-        c.application.create_task(audio_info_worker(u,c,movie_id,(name,fid,kind,size),service,delivered,progress),update=u)
-    except BaseException:
-        service.busy=False
-        raise
-
-
-async def audio_info_result(m,progress,text):
-    # Replace the progress message so the final result is easy to find.
-    # If the message was removed or cannot be edited, send a separate result.
-    if progress is not None:
-        try:
-            await progress.edit_text(text)
-            return
-        except Exception:
-            logging.debug("Audio Info status edit unavailable")
-    await m.reply_text(text,protect_content=True)
-
-
-async def audio_info_worker(u,c,movie_id,media,service,delivered,progress=None):
-    uid=u.effective_user.id
-    m=u.effective_message
-    name,fid,kind,size=media
-    try:
-        try:
-            info=await service.inspect(name,fid,kind,size,fresh_id=getattr(delivered,"file_id",None),
-                delivery_ref=(uid,getattr(m,"message_id",None),getattr(delivered,"file_unique_id",None)))
-            result=audio_info.format_info(info)
-        except Exception as exc:
-            error_kind=type(exc.__cause__ or exc).__name__
-            logging.warning("Audio metadata inspection unavailable (%s)",error_kind,extra={"safe_error_kind":error_kind})
-            result=audio_info.fallback_info(name)
-            if is_admin(uid):
-                result+="\nDiagnostic: "+error_kind
-        # Recheck access after reading, including on the fallback path.
-        gate=await db_query("SELECT EXISTS(SELECT 1 FROM members WHERE id=%s AND expiry>%s),EXISTS(SELECT 1 FROM banned_users WHERE uid=%s),maintenance FROM bot_preferences WHERE id=1",(uid,int(time.time()),uid))
-        current=await db_query("SELECT file_id FROM catalogue WHERE id=%s",(movie_id,))
-        if (not gate or not gate[0][0] or (not is_admin(uid) and (gate[0][1] or gate[0][2])) or not current or current[0][0]!=fid):
-            await audio_info_result(m,progress,"Audio Info cancelled: access changed.")
-            return
-        if not await subscription_ok(u,c,movie_id):
-            await audio_info_result(m,progress,"Audio Info cancelled: complete the membership check and try again.")
-            return
-        await audio_info_result(m,progress,result)
-    except asyncio.CancelledError:
-        raise
-    except Exception:
-        logging.warning("Audio Info response unavailable")
-        await audio_info_result(m,progress,"Audio Info could not be completed. Please try again.")
-    finally:
-        service.busy=False
-
-
 @asynccontextmanager
 async def file_delivery_notice(message,uid):
     """Best-effort progress for real file sends; never block delivery on UI errors."""
@@ -2869,6 +2618,8 @@ async def deliver_file(u,c,movie_id,batch_key=None):
                     caption+=("\n🔒 Browser access disabled by file protection." if protected else "\n🔗 Copy browser links before chat auto-delete. Permanent sharing is controlled by the admin.")
                 caption=extras.add_caption(caption,c)
                 sent=await send(fid,caption=caption,protect_content=protected,reply_markup=InlineKeyboardMarkup(keys),**media_spoilers.send_kwargs(c,kind))
+            if not protected and media_stream.video_candidate(n,kind):
+                await remember_stream_reference(movie_id,fid,sent,kind)
             if not batch_key:
                 vip_reactions.for_update(u,c,"delivery",db_query,is_premium,confirmation=sent)
             if media_stream.video_candidate(n,kind) and not media_stream.eligible(n,kind,file_size):
@@ -3335,7 +3086,6 @@ def reset_support(c):
 
 
 async def support_reset_on_command(u,c):
-    c.user_data.pop("screenshot_until",None)
     reset_support(c)
     vip_features.clear_state(c)
 
@@ -3755,7 +3505,6 @@ async def reel_command(u,c):
 
 
 async def text_search(u,c):
-    c.user_data.pop("screenshot_until",None)
     value=u.effective_message.text.strip()
     if await support_text(u,c,value):
         return
@@ -4771,9 +4520,6 @@ async def channel_index(u,c):
 
 async def upload(u,c):
     m=u.effective_message
-    if "screenshot_until" in c.user_data:
-        await screenshot_upload(u,c)
-        return
     caption=(getattr(m,"caption",None) or "").strip()
     if caption=="/verifyvideo":
         if is_admin(u.effective_user.id) and m.chat.type=="private":
@@ -4904,9 +4650,6 @@ async def backup_command(u,c):
         await u.effective_message.reply_text("Backup failed. Check deployment logs.")
 
 async def shutdown_delete(app):
-    audio_stream=app.bot_data.pop("audio_mt_service",None)
-    if audio_stream:
-        await audio_stream.close()
     for key in ("maintenance_task","auto_resume_task","resume_task","schedule_task","fsub_task"):
         task=app.bot_data.get(key)
         if task:
@@ -4970,12 +4713,6 @@ async def startup(app):
         await asyncio.wait_for(help_catalog.sync_menus(app.bot,ADMIN,admin_ids()[1:]),timeout=10)
     except Exception:
         logging.warning("Telegram command menu sync unavailable; /commands remains available")
-    if media_stream.mtproto_configured():
-        stream=app.bot_data.get("media_service")
-        if stream is None:
-            stream=media_stream.StreamService(app.bot,db_query,admin_ids())
-            app.bot_data["audio_mt_service"]=stream
-        app.bot_data["audio_info_service"]=audio_info.AudioInfoService(stream)
     try:
         app.bot_data["fsub_env_status"]=await asyncio.wait_for(
             force_subscribe.sync_environment(app.bot,db_query),timeout=25)
@@ -5312,7 +5049,6 @@ def run_bot():
     app.add_handler(CommandHandler("search",search))
     app.add_handler(CommandHandler("movies",search))
     app.add_handler(CommandHandler("reel",reel_command))
-    app.add_handler(CommandHandler("screenshot",screenshot_menu))
     app.add_handler(CommandHandler(["ban","unban","maintenanceon","maintenanceoff","setwelcome","requests","admin","addmovie","deletemovie","addvip","removevip","setprice","setplans","setstars","members","users","broadcast","verifyon","verifyoff","setverify","indexstatus","logtest","index","indexstop","indexpause","indexresume","indexcancel","channel","setskip","fsubadd","fsubremove","fsubon","fsuboff","fsublist","deleteon","deleteoff","setdelete","verifystages","verifystatus","verifyresetme","pmsearchon","pmsearchoff","protecton","protectoff","streamon","streamoff","streamstatus","dashboard"],admin))
     app.add_handler(MessageHandler(filters.ChatType.GROUPS & filters.StatusUpdate.NEW_CHAT_MEMBERS,group_join_message))
     app.add_handler(ChatJoinRequestHandler(join_request))

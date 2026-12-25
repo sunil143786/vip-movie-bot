@@ -22,10 +22,10 @@ class CompactEntryTests(unittest.TestCase):
             exec(compiled,ctx)
             for lang in ("en","hi","ta","te"):
                 rows=ctx["home"]("TestBot",lang)
-                self.assertEqual([len(r) for r in rows],[2,2,2 if enabled else 1,2])
+                self.assertEqual([len(r) for r in rows],([2,2,1,2] if enabled else [2,2,2]))
                 self.assertEqual(rows[0][0].url,"https://t.me/TestBot?startgroup=start")
                 callbacks=[b.callback_data for row in rows for b in row if hasattr(b,"callback_data")]
-                expected=["plans","features","advanced"]+(["reelmenu"] if enabled else [])+["shotmenu","about","support"]
+                expected=["plans","features","advanced"]+(["reelmenu"] if enabled else [])+["about","support"]
                 self.assertEqual(callbacks,expected)
                 self.assertEqual(rows[0][1].style,"success")
                 self.assertEqual(len(callbacks),len(set(callbacks)))

@@ -93,22 +93,5 @@ class ScreenshotTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("30 seconds",jobs.reserve(1))
             self.assertIsNone(jobs.reserve(2))
 
-    async def test_nonpremium_never_starts_processing(self):
-        tree=ast.parse(Path("bot.py").read_text())
-        funcs=[n for n in tree.body if isinstance(n,ast.AsyncFunctionDef) and n.name in
-               ("screenshot_menu","screenshot_upload","screenshot_delivery")]
-        no_access=AsyncMock(return_value=False)
-        start=AsyncMock()
-        ns={"support_private":lambda u:True,"premium_tool_access":no_access,"start_screenshot_job":start}
-        exec(compile(ast.Module(body=funcs,type_ignores=[]),"bot.py","exec"),ns)
-        update=SimpleNamespace(effective_message=Mock())
-        ctx=SimpleNamespace(user_data={"screenshot_until":100})
-        await ns["screenshot_menu"](update,ctx)
-        await ns["screenshot_upload"](update,ctx)
-        await ns["screenshot_delivery"](update,ctx,1)
-        self.assertEqual(no_access.await_count,3)
-        start.assert_not_awaited()
-        self.assertNotIn("screenshot_until",ctx.user_data)
-
 if __name__ == "__main__":
     unittest.main()

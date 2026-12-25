@@ -246,6 +246,54 @@ class StreamService:
             "Cache-Control":"private, no-store","Referrer-Policy":"no-referrer","X-Content-Type-Options":"nosniff",
             "X-Robots-Tag":"noindex, nofollow","Content-Security-Policy":"default-src 'none'; style-src 'unsafe-inline'; media-src 'self'; frame-ancestors 'none'"})
 
+    async def refresh_candidates(self,client,fid,kind,size):
+        """Use only references recorded for this exact authorized catalogue file."""
+        try:
+            rows=await self.sql(
+                "SELECT stream_reference,stream_reference_chat,stream_reference_message,unique_file_id "
+                "FROM catalogue WHERE file_id=%s AND stream_reference_source=%s AND file_size=%s "
+                "AND stream_reference IS NOT NULL LIMIT 1",(fid,fid,size))
+            if not rows or len(rows[0])!=4:
+                return []
+            fresh,chat,message,unique=rows[0]
+            result=[]
+            if unique and chat and message and hasattr(client,"get_messages"):
+                try:
+                    delivered=await asyncio.wait_for(client.get_messages(chat,message),timeout=5)
+                    media=getattr(delivered,kind,None)
+                    if (not getattr(delivered,"has_protected_content",False)
+                            and getattr(media,"file_unique_id",None)==unique
+                            and getattr(media,"file_size",None)==size):
+                        result.append(getattr(media,"file_id",None))
+                except Exception:
+                    logging.debug("Browser delivery reference refresh unavailable")
+            result.append(fresh)
+            return list(dict.fromkeys(item for item in result if isinstance(item,str) and item and item!=fid))
+        except Exception:
+            logging.debug("Browser saved reference unavailable")
+            return []
+
+    async def open_range(self,client,fid,kind,size,start,end):
+        """Retry a stale source reference before sending response headers."""
+        candidates=[fid]
+        refreshed=False
+        while candidates:
+            candidate=candidates.pop(0)
+            iterator=range_chunks(client,candidate,size,start,end)
+            try:
+                first=await asyncio.wait_for(anext(iterator),timeout=15)
+                return iterator,first
+            except asyncio.CancelledError:
+                await iterator.aclose()
+                raise
+            except Exception as exc:
+                await iterator.aclose()
+                logging.warning("Browser media reference failed (%s)",type(exc).__name__)
+                if not refreshed:
+                    refreshed=True
+                    candidates.extend(await self.refresh_candidates(client,fid,kind,size))
+        raise IOError("No readable media reference")
+
     async def transfer(self,request):
         name,fid,kind,size=await self.authorize(request.match_info["token"])
         try:
@@ -264,8 +312,7 @@ class StreamService:
             iterator=None
             try:
                 client=await self.get_client()
-                iterator=range_chunks(client,fid,size,start,end)
-                first=await asyncio.wait_for(anext(iterator),timeout=40)
+                iterator,first=await self.open_range(client,fid,kind,size,start,end)
             except asyncio.CancelledError:
                 if iterator is not None:
                     await iterator.aclose()

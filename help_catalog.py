@@ -39,7 +39,6 @@ MEMBER_SECTIONS = (
         ("fontcancel", "", "Exit font mode"),
         ("voice", "[hi/en] [TEXT]", "Hindi or English text-to-speech"),
         ("voicecancel", "", "Exit voice mode"),
-        ("screenshot", "", "Create actual video screenshots (active VIP only)"),
     )),
     ("📚 Personal tools & help", (
         ("watchlist", "", "Manage saved movies / favourites"),
@@ -236,7 +235,6 @@ def features_text():
         "✅ Group search message + result auto-delete (10 minutes)\n"
         "✅ Browser Streaming (media server setup required)\n"
         "✅ Browser Download (requires unprotected delivery)\n"
-        "✅ Premium Audio Info (actual audio / subtitle tracks)\n"
         "✅ Custom Caption\n"
         "✅ File protection controls\n\n"
         "💎 VIP & FREE ACCESS\n"
