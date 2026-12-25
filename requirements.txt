@@ -1,6 +1,7 @@
 python-telegram-bot[webhooks]==22.8
 psycopg[binary,pool]>=3.2,<4
 pyrofork==2.3.45
+TgCrypto-pyrofork==1.2.8
 
 Pillow>=11.3,<14
 aiohttp>=3.10,<4

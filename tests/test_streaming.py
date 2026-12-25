@@ -169,6 +169,40 @@ class AccessTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await response.read(),data[3:8])
             self.assertTrue(response.headers["Content-Disposition"].startswith("attachment;"))
 
+    async def test_transient_timeout_retries_same_reference(self):
+        data=b"0123456789abcdefghij"
+        attempts=[]
+        async def generate(fid,offset,limit):
+            attempts.append(fid)
+            if len(attempts)==1:
+                await asyncio.sleep(1)
+            yield data
+        service=stream.StreamService(NS(),AsyncMock(return_value=[]),101)
+        with patch.object(stream,"FIRST_CHUNK_TIMEOUT",0.02),patch.object(stream,"RETRY_BACKOFF",0):
+            iterator,first=await service.open_range(NS(stream_media=generate),FILE,"video",20,3,7)
+            try:
+                self.assertEqual(first,data[3:8])
+                self.assertEqual(attempts,[FILE,FILE])
+            finally:
+                await iterator.aclose()
+
+    async def test_first_chunk_budget_and_transmission_limit(self):
+        self.assertGreaterEqual(stream.FIRST_CHUNK_TIMEOUT,40)
+        self.assertLessEqual(stream.OPEN_RANGE_BUDGET,65)
+        from unittest.mock import Mock
+        from types import ModuleType
+        import sys
+        client=NS(start=AsyncMock(),stop=AsyncMock())
+        fake=ModuleType("pyrogram")
+        fake.Client=Mock(return_value=client)
+        service=stream.StreamService(NS(),AsyncMock(),101)
+        with patch.dict(sys.modules,{"pyrogram":fake}),patch.dict(os.environ,ENV):
+            self.assertIs(await service.get_client(),client)
+            self.assertIs(await service.get_client(),client)
+            fake.Client.assert_called_once()
+            self.assertEqual(fake.Client.call_args.kwargs["max_concurrent_transmissions"],stream.MAX_STREAMS)
+        await service.close()
+
     async def test_real_http_endpoints(self):
         data=b"0123456789abcdefghij"
         async def generate(fid,offset,limit):

@@ -18,6 +18,9 @@ from aiohttp import web
 
 CHUNK=1024*1024
 MAX_STREAMS=2
+FIRST_CHUNK_TIMEOUT=45
+OPEN_RANGE_BUDGET=65
+RETRY_BACKOFF=0.35
 LINK_TTL=3*3600
 TOKEN_RE=re.compile(r"[A-Za-z0-9_-]{43}")
 VIDEO_TYPES={".mp4":"video/mp4",".m4v":"video/mp4",".webm":"video/webm",".mkv":"video/x-matroska",".mov":"video/quicktime"}
@@ -170,7 +173,8 @@ class StreamService:
                 return self.mt
             from pyrogram import Client
             client=Client("jk-browser-stream",api_id=int(os.environ["API_ID"]),api_hash=os.environ["API_HASH"].strip(),
-                          bot_token=os.environ["BOT_TOKEN"],in_memory=True,no_updates=True)
+                          bot_token=os.environ["BOT_TOKEN"],in_memory=True,no_updates=True,
+                          max_concurrent_transmissions=MAX_STREAMS)
             try:
                 await asyncio.wait_for(client.start(),timeout=30)
             except BaseException:
@@ -274,14 +278,18 @@ class StreamService:
             return []
 
     async def open_range(self,client,fid,kind,size,start,end):
-        """Retry a stale source reference before sending response headers."""
+        """Allow cold media-DC auth to finish, with a bounded retry before headers."""
+        deadline=asyncio.get_running_loop().time()+OPEN_RANGE_BUDGET
         candidates=[fid]
         refreshed=False
         while candidates:
+            remaining=deadline-asyncio.get_running_loop().time()
+            if remaining<=0:
+                break
             candidate=candidates.pop(0)
             iterator=range_chunks(client,candidate,size,start,end)
             try:
-                first=await asyncio.wait_for(anext(iterator),timeout=15)
+                first=await asyncio.wait_for(anext(iterator),timeout=min(FIRST_CHUNK_TIMEOUT,remaining))
                 return iterator,first
             except asyncio.CancelledError:
                 await iterator.aclose()
@@ -291,7 +299,21 @@ class StreamService:
                 logging.warning("Browser media reference failed (%s)",type(exc).__name__)
                 if not refreshed:
                     refreshed=True
-                    candidates.extend(await self.refresh_candidates(client,fid,kind,size))
+                    remaining=deadline-asyncio.get_running_loop().time()
+                    if remaining>0:
+                        try:
+                            candidates.extend(await asyncio.wait_for(
+                                self.refresh_candidates(client,fid,kind,size),timeout=min(6,remaining)))
+                        except TimeoutError:
+                            pass
+                    # A network timeout is not proof the file ID is stale.
+                    # Retry the original once after a transient first-byte failure.
+                    if isinstance(exc,(TimeoutError,OSError)):
+                        candidates.append(fid)
+                    if candidates:
+                        remaining=deadline-asyncio.get_running_loop().time()
+                        if remaining>0:
+                            await asyncio.sleep(min(RETRY_BACKOFF,remaining))
         raise IOError("No readable media reference")
 
     async def transfer(self,request):
@@ -321,7 +343,7 @@ class StreamService:
                 if iterator is not None:
                     await iterator.aclose()
                 logging.warning("Browser media fetch unavailable")
-                raise web.HTTPServiceUnavailable(text="Media unavailable. Try Telegram or request a new link.") from None
+                raise web.HTTPServiceUnavailable(text="Telegram media is temporarily unavailable. Retry shortly or download the file in Telegram.",headers={"Retry-After":"10"}) from None
             try:
                 await response.prepare(request)
                 await asyncio.wait_for(response.write(first),timeout=40)
