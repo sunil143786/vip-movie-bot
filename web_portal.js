@@ -12,10 +12,11 @@ async function request(path,data){
 }
 const api=data=>request("/cinema/api",data);
 function applyProfile(p){
- profile=p;$("login").hidden=true;$("app").hidden=false;$("vip").hidden=false;
- $("greeting").textContent="WELCOME, "+p.username.toUpperCase();$("quota").textContent=p.vip?"Unlimited file access":p.remaining+" / "+p.limit+" files left today";
- $("meter-fill").style.width=(p.vip?100:p.remaining/p.limit*100)+"%";$("vip").textContent=p.vip?"◆ VIP ACTIVE":"◆ GET VIP";
- $("verify").textContent=p.verified?"✓ ACCESS VERIFIED":"♻ VERIFY FREE ACCESS";
+ profile=p;$("login").hidden=true;$("app").hidden=false;$("vip").hidden=p.free_mode;
+ $("greeting").textContent="WELCOME, "+p.username.toUpperCase();$("quota").textContent=p.free_mode?"Unlimited free access":p.vip?"Unlimited file access":p.remaining+" / "+p.limit+" files left today";
+ $("meter-fill").style.width=(p.vip||p.free_mode?100:p.remaining/p.limit*100)+"%";$("vip").textContent=p.vip?"◆ VIP ACTIVE":"◆ GET VIP";
+ $("verify").hidden=p.free_mode;$("verify").textContent=p.verified?"✓ ACCESS VERIFIED":"♻ VERIFY FREE ACCESS";
+ $("member-count").textContent=Number(p.registered||0).toLocaleString();$("login-count").textContent=Number(p.signed_in||0).toLocaleString();$("online-count").textContent=Number(p.online||0).toLocaleString();
 }
 function signout(){profile=null;$("app").hidden=true;$("vip").hidden=true;$("login").hidden=false;$("password").value="";if(modal.open)modal.close()}
 async function refreshProfile(){try{applyProfile(await api({action:"profile"}));return true}catch(e){if(e.status===401){signout();return false}throw e}}
@@ -27,17 +28,28 @@ async function auth(action){
  catch(e){$("auth-status").textContent=e.message}finally{$("signin").disabled=$("register").disabled=false}
 }
 $("auth").addEventListener("submit",e=>{e.preventDefault();auth("login")});$("register").addEventListener("click",()=>auth("register"));
-function showModal(title){$("modal-title").textContent=title;content.replaceChildren();mstatus.textContent="";if(!modal.open)modal.showModal()}
+function showModal(title){$("modal-title").textContent=title;stopVideo();content.replaceChildren();mstatus.textContent="";if(!modal.open)modal.showModal()}
 $("close").addEventListener("click",()=>modal.close());
 function size(n){return n>=1073741824?(n/1073741824).toFixed(2)+" GB":(n/1048576).toFixed(1)+" MB"}
+function stopVideo(){for(const v of content.querySelectorAll("video")){v.pause();v.removeAttribute("src");v.load()}}
+modal.addEventListener("close",stopVideo);
 function card(item){
  const row=node("article",undefined,"card"),icon=node("div","▸","tile"),box=node("div",undefined,"item");box.append(node("h3",item.name),node("p",size(item.size)+" • Media file"));
- const get=btn("DOWNLOAD ↓",async()=>{
-  get.disabled=true;get.textContent="PREPARING…";
-  try{const r=await api({action:"download",id:item.id});if(!/^\/webdownload\/[A-Za-z0-9_-]{43}$/.test(r.url))throw new Error("Invalid download link.");
-   const link=node("a","DOWNLOAD ↓","get");link.href=r.url;link.download="";get.replaceWith(link);link.click();refreshProfile().catch(()=>{});
-  }catch(e){$("status").textContent=e.message;if(e.code==="verify")verify();else if(e.code==="limit")plans();get.textContent="DOWNLOAD ↓";get.disabled=false}
- },"get");row.append(icon,box,get);return row
+ const controls=node("div",undefined,"file-actions");let grant=null;
+ async function open(watch){
+  play.disabled=get.disabled=true;const pressed=watch?play:get;pressed.textContent="PREPARING…";
+  try{
+   if(!grant||grant.expires<=Date.now()/1000+5){grant=await api({action:"download",id:item.id});if(!/^\/webdownload\/[A-Za-z0-9_-]{43}$/.test(grant.url)||!/^\/webmedia\/[A-Za-z0-9_-]{43}$/.test(grant.stream_url))throw new Error("Invalid media link.");refreshProfile().catch(()=>{})}
+   if(watch){
+    showModal(item.name);const video=node("video",undefined,"player");video.controls=true;video.playsInline=true;video.preload="metadata";video.src=grant.stream_url;
+    const download=node("a","DOWNLOAD FILE ↓","primary media-download");download.href=grant.url;download.download="";
+    video.addEventListener("error",()=>{mstatus.textContent="This browser could not play the file. Try Download or another browser."});
+    content.append(video,download,node("p","Use the player controls to play, pause or seek. Some formats and codecs require downloading.","note"));
+   }else{const link=node("a");link.href=grant.url;link.download="";document.body.append(link);link.click();link.remove()}
+  }catch(e){grant=null;$("status").textContent=e.message;if(e.code==="verify")verify();else if(e.code==="limit")plans()}
+  finally{play.textContent="▶ WATCH ONLINE";get.textContent="↓ DOWNLOAD";play.disabled=get.disabled=false}
+ }
+ const play=btn("▶ WATCH ONLINE",()=>open(true),"watch"),get=btn("↓ DOWNLOAD",()=>open(false),"get");controls.append(play,get);row.append(icon,box,controls);return row
 }
 async function load(reset=true){
  if(!profile||(!reset&&loading))return;loading=true;const v=++version;if(reset){offset=0;$("results").replaceChildren()};$("more").hidden=true;$("status").textContent="Loading…";
@@ -45,7 +57,7 @@ async function load(reset=true){
  catch(e){if(v===version)$("status").textContent=e.message}finally{if(v===version)loading=false}
 }
 async function verify(){
- showModal("Free verification");content.append(node("p","Complete one verification to unlock free downloads. VIP members skip this step.","note"));const start=btn("START VERIFICATION →",async()=>{
+ showModal("Free verification");content.append(node("p","Complete one verification to unlock free streaming and downloads. VIP members skip this step.","note"));const start=btn("START VERIFICATION →",async()=>{
   start.disabled=true;try{const r=await api({action:"verify"});if(r.ok){await refreshProfile();mstatus.textContent="Access is verified.";return}const u=new URL(r.url);if(u.protocol!=="https:"||!["softurl.in","www.softurl.in"].includes(u.hostname))throw new Error("Invalid verification link.");window.location.assign(u.href)}catch(e){mstatus.textContent=e.message}finally{start.disabled=false}
  },"primary");content.append(start)
 }
@@ -64,7 +76,7 @@ async function plans(){
  }catch(e){mstatus.textContent=e.message}
 }
 function account(){
- showModal("My account");content.append(node("div",profile.username,"status-pill"),node("p",profile.vip?"VIP active until "+new Date(profile.expiry*1000).toLocaleString():"Free membership","note"));
+ showModal("My account");content.append(node("div",profile.username,"status-pill"),node("p",profile.free_mode?"Website free mode is active":profile.vip?"VIP active until "+new Date(profile.expiry*1000).toLocaleString():"Free membership","note"));
  const tools=node("div",undefined,"account-tools");
  if(profile.linked)tools.append(node("p","✓ Telegram account linked. VIP and file allowance are shared.","note"));
  else tools.append(btn("LINK MY TELEGRAM BOT",async()=>{try{const r=await api({action:"link"});const u=new URL(r.url);if(u.protocol!=="https:"||u.hostname!=="t.me")throw new Error("Invalid link.");const a=node("a","OPEN TELEGRAM TO LINK →","primary");a.href=u.href;a.target="_blank";a.rel="noopener";tools.append(a);mstatus.textContent="Tap the link, complete linking in the bot, then refresh."}catch(e){mstatus.textContent=e.message}}));
@@ -75,3 +87,5 @@ function account(){
 document.querySelectorAll("[data-mode]").forEach(b=>b.addEventListener("click",()=>{mode=b.dataset.mode;document.querySelectorAll("[data-mode]").forEach(x=>x.classList.toggle("active",x===b));$("heading").textContent=mode==="latest"?"Latest uploads":"Trending this week";load()}));
 $("search").addEventListener("submit",e=>{e.preventDefault();$("query").blur();load()});$("refresh").addEventListener("click",()=>{refreshProfile().catch(()=>{});load()});$("more").addEventListener("click",()=>load(false));$("vip").addEventListener("click",plans);$("verify").addEventListener("click",verify);$("account").addEventListener("click",account);
 refreshProfile().then(ok=>{if(ok)load()}).catch(e=>$("auth-status").textContent=e.message);
+
+setInterval(()=>{if(profile&&!document.hidden)refreshProfile().catch(()=>{})},60000);

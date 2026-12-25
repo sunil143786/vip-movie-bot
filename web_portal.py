@@ -22,7 +22,7 @@ COOKIE="jk_cinema_session"
 TOKEN=re.compile(r"[A-Za-z0-9_-]{43}")
 USERNAME=re.compile(r"[a-z0-9_]{3,32}")
 SESSION_TTL=14*86400
-GRANT_TTL=3600
+GRANT_TTL=6*3600
 
 def enabled(base):
     return bool(base and os.getenv("WEBHOOK_SECRET","").strip() and os.getenv("WEB_PORTAL_ENABLED","1").lower() not in ("0","off","false","no"))
@@ -34,6 +34,8 @@ def setup(sql):
     sql("CREATE TABLE IF NOT EXISTS web_accounts (id BIGSERIAL PRIMARY KEY, username TEXT UNIQUE NOT NULL, password_hash TEXT NOT NULL, telegram_uid BIGINT UNIQUE, vip_expiry BIGINT NOT NULL DEFAULT 0, verified_until BIGINT NOT NULL DEFAULT 0, created BIGINT NOT NULL, disabled BOOLEAN NOT NULL DEFAULT FALSE)")
     sql("CREATE TABLE IF NOT EXISTS web_sessions (digest TEXT PRIMARY KEY, account_id BIGINT NOT NULL REFERENCES web_accounts(id) ON DELETE CASCADE, expires BIGINT NOT NULL)")
     sql("CREATE INDEX IF NOT EXISTS web_sessions_expiry ON web_sessions(expires)")
+    sql("ALTER TABLE web_sessions ADD COLUMN IF NOT EXISTS last_seen BIGINT NOT NULL DEFAULT 0")
+    sql("CREATE INDEX IF NOT EXISTS web_sessions_seen ON web_sessions(last_seen)")
     sql("CREATE TABLE IF NOT EXISTS web_link_tokens (digest TEXT PRIMARY KEY, account_id BIGINT NOT NULL REFERENCES web_accounts(id) ON DELETE CASCADE, expires BIGINT NOT NULL)")
     sql("CREATE TABLE IF NOT EXISTS web_verify_tokens (digest TEXT PRIMARY KEY, account_id BIGINT NOT NULL REFERENCES web_accounts(id) ON DELETE CASCADE, expires BIGINT NOT NULL)")
     sql("CREATE TABLE IF NOT EXISTS web_download_grants (digest TEXT PRIMARY KEY, account_id BIGINT NOT NULL REFERENCES web_accounts(id) ON DELETE CASCADE, movie_id BIGINT NOT NULL REFERENCES catalogue(id) ON DELETE CASCADE, file_digest TEXT NOT NULL, expires BIGINT NOT NULL)")
@@ -41,6 +43,8 @@ def setup(sql):
     sql("CREATE TABLE IF NOT EXISTS web_quotes (account_id BIGINT PRIMARY KEY REFERENCES web_accounts(id) ON DELETE CASCADE, plan TEXT NOT NULL, price INT NOT NULL, days INT NOT NULL, expires BIGINT NOT NULL)")
     sql("ALTER TABLE payment_requests ADD COLUMN IF NOT EXISTS web_account_id BIGINT REFERENCES web_accounts(id)")
     sql("CREATE INDEX IF NOT EXISTS web_payment_account ON payment_requests(web_account_id,id DESC)")
+    sql("CREATE TABLE IF NOT EXISTS web_access_settings (id INT PRIMARY KEY, free_mode BOOLEAN NOT NULL DEFAULT FALSE)")
+    sql("INSERT INTO web_access_settings(id) VALUES (1) ON CONFLICT DO NOTHING")
     sql("CREATE TABLE IF NOT EXISTS web_plan_prices (name TEXT PRIMARY KEY, price INT NOT NULL CHECK(price>=0), days INT NOT NULL CHECK(days>0))")
     sql("INSERT INTO web_plan_prices(name,price,days) SELECT name,price,days FROM plans WHERE price>=0 AND days>0 ON CONFLICT DO NOTHING")
 
@@ -141,26 +145,28 @@ class Portal:
             old=request.cookies.get(COOKIE,"")
             if TOKEN.fullmatch(old):
                 await self.db("DELETE FROM web_sessions WHERE digest=%s",(digest(old),))
-            await self.db("INSERT INTO web_sessions(digest,account_id,expires) VALUES (%s,%s,%s)",(digest(raw),aid,now+SESSION_TTL))
+            await self.db("INSERT INTO web_sessions(digest,account_id,expires,last_seen) VALUES (%s,%s,%s,%s)",(digest(raw),aid,now+SESSION_TTL,now))
             response=json_response({"ok":True})
             response.set_cookie(COOKIE,raw,max_age=SESSION_TTL,httponly=True,secure=True,samesite="Lax",path="/")
             return response
 
     async def access(self,acct):
-        rows=await self.db("SELECT bp.maintenance,sp.private_enabled,sp.protect,vs.enabled,vs.hours,ss.enabled "
-            "FROM bot_preferences bp CROSS JOIN search_preferences sp CROSS JOIN verification_settings vs CROSS JOIN stream_settings ss "
-            "WHERE bp.id=1 AND sp.id=1 AND vs.id=1 AND ss.id=1")
+        rows=await self.db("SELECT bp.maintenance,sp.private_enabled,sp.protect,vs.enabled,vs.hours,ss.enabled,ws.free_mode "
+            "FROM bot_preferences bp CROSS JOIN search_preferences sp CROSS JOIN verification_settings vs CROSS JOIN stream_settings ss CROSS JOIN web_access_settings ws "
+            "WHERE ws.id=1 AND bp.id=1 AND sp.id=1 AND vs.id=1 AND ss.id=1")
         if not rows:raise web.HTTPServiceUnavailable(text="Catalogue unavailable.")
-        maintenance,private,protected,verify,hours,stream=rows[0]
+        maintenance,private,protected,verify,hours,stream,free=rows[0]
         if acct["blocked"] or maintenance or not private:
             raise web.HTTPForbidden(text="Catalogue access is restricted.")
-        return protected,verify,hours,stream
+        return protected,verify and not free,hours,stream,free
 
     async def api(self,request):
         data=await self.body(request)
         acct=await self.account(request)
         if not acct:return json_response({"error":"Sign in to continue."},401)
         if not self.rate(("api",acct["id"]),45):return json_response({"error":"Please wait and retry."},429)
+        now=int(time.time())
+        await self.db("UPDATE web_sessions SET last_seen=%s WHERE digest=%s AND expires>%s AND last_seen<=%s",(now,digest(request.cookies[COOKIE]),now,now-60))
         action=data.get("action")
         if action=="logout":
             await self.db("DELETE FROM web_sessions WHERE digest=%s",(digest(request.cookies[COOKIE]),))
@@ -176,7 +182,7 @@ class Portal:
             return await self.receipt(acct,data)
         if action=="link":
             return await self.link(acct)
-        protected,verify,hours,stream=await self.access(acct)
+        protected,verify,hours,stream,free=await self.access(acct)
         now=int(time.time());vip=acct["expiry"]>now
         if action=="catalogue":
             return await self.catalogue(acct,data)
@@ -204,12 +210,14 @@ class Portal:
 
     async def profile(self,acct):
         now=int(time.time());vip=acct["expiry"]>now
-        rows=await self.db("SELECT enabled,hours FROM verification_settings WHERE id=1")
-        verify,hours=rows[0] if rows else (True,0)
-        remaining=None if vip else await daily_quota.remaining(self.db,acct["quota_uid"])
-        return json_response({"username":acct["username"],"linked":bool(acct["uid"]),"vip":vip,"expiry":acct["expiry"],
-            "verified":vip or not verify or acct["verified"]>now,"verify_hours":hours,"remaining":remaining,"limit":daily_quota.LIMIT,
-            "payment":qr_enabled()})
+        rows=await self.db("SELECT v.enabled,v.hours,w.free_mode FROM verification_settings v CROSS JOIN web_access_settings w WHERE v.id=1 AND w.id=1")
+        verify,hours,free=rows[0] if rows else (True,0,False)
+        remaining=None if vip or free else await daily_quota.remaining(self.db,acct["quota_uid"])
+        stats=await self.db("SELECT (SELECT COUNT(*) FROM web_accounts WHERE NOT disabled),COUNT(DISTINCT s.account_id),COUNT(DISTINCT CASE WHEN s.last_seen>%s THEN s.account_id END) FROM web_sessions s JOIN web_accounts a ON a.id=s.account_id WHERE NOT a.disabled AND s.expires>%s",(now-300,now))
+        registered,signed_in,online=stats[0] if stats else (0,0,0)
+        return json_response({"free_mode":free,"registered":registered,"signed_in":signed_in,"online":online,"username":acct["username"],"linked":bool(acct["uid"]),"vip":vip,"expiry":acct["expiry"],
+            "verified":vip or free or not verify or acct["verified"]>now,"verify_hours":hours,"remaining":remaining,"limit":daily_quota.LIMIT,
+            "payment":qr_enabled() and not free})
 
     async def catalogue(self,acct,data):
         q=data.get("q","");mode=data.get("mode","latest");offset=data.get("offset",0)
@@ -241,20 +249,20 @@ class Portal:
         day=daily_quota.day(now)
         granted=await self.db(
             "WITH allowed AS (SELECT a.id,COALESCE(a.telegram_uid,-a.id) quota_uid,"
-            "CASE WHEN a.telegram_uid IS NULL THEN a.vip_expiry>%s ELSE COALESCE(m.expiry,0)>%s END vip "
+            "(ws.free_mode OR CASE WHEN a.telegram_uid IS NULL THEN a.vip_expiry>%s ELSE COALESCE(m.expiry,0)>%s END) vip "
             "FROM web_accounts a LEFT JOIN members m ON m.id=a.telegram_uid "
-            "CROSS JOIN bot_preferences bp CROSS JOIN search_preferences sp CROSS JOIN verification_settings vs CROSS JOIN stream_settings ss "
+            "CROSS JOIN bot_preferences bp CROSS JOIN search_preferences sp CROSS JOIN verification_settings vs CROSS JOIN stream_settings ss CROSS JOIN web_access_settings ws "
             "JOIN catalogue c ON c.id=%s AND c.file_id=%s "
             "WHERE a.id=%s AND NOT a.disabled AND NOT EXISTS(SELECT 1 FROM banned_users b WHERE b.uid=a.telegram_uid) "
-            "AND bp.id=1 AND NOT bp.maintenance AND sp.id=1 AND sp.private_enabled AND NOT sp.protect AND vs.id=1 AND ss.id=1 AND ss.enabled "
-            "AND (NOT vs.enabled OR a.verified_until>%s OR (CASE WHEN a.telegram_uid IS NULL THEN a.vip_expiry>%s ELSE COALESCE(m.expiry,0)>%s END)) FOR UPDATE OF a), "
+            "AND ws.id=1 AND bp.id=1 AND NOT bp.maintenance AND sp.id=1 AND sp.private_enabled AND NOT sp.protect AND vs.id=1 AND ss.id=1 AND ss.enabled "
+            "AND (ws.free_mode OR NOT vs.enabled OR a.verified_until>%s OR (CASE WHEN a.telegram_uid IS NULL THEN a.vip_expiry>%s ELSE COALESCE(m.expiry,0)>%s END)) FOR UPDATE OF a), "
             "charged AS (INSERT INTO daily_file_quota(uid,day,used) SELECT quota_uid,%s,1 FROM allowed WHERE NOT vip "
             "ON CONFLICT(uid,day) DO UPDATE SET used=daily_file_quota.used+1 WHERE daily_file_quota.used<%s RETURNING uid), "
             "issued AS (INSERT INTO web_download_grants(digest,account_id,movie_id,file_digest,expires) "
             "SELECT %s,id,%s,%s,%s FROM allowed WHERE vip OR EXISTS(SELECT 1 FROM charged) RETURNING digest) SELECT digest FROM issued",
             (now,now,mid,fid,acct["id"],now,now,now,day,daily_quota.LIMIT,digest(raw),mid,digest(fid),now+GRANT_TTL))
         if not granted:return json_response({"code":"limit","error":"Daily limit reached or access changed. Refresh your account or get VIP."},403)
-        return json_response({"url":"/webdownload/"+raw})
+        return json_response({"url":"/webdownload/"+raw,"stream_url":"/webmedia/"+raw,"expires":now+GRANT_TTL})
 
     async def authorize(self,request):
         from media_stream import eligible
@@ -262,7 +270,7 @@ class Portal:
         if not TOKEN.fullmatch(token):raise web.HTTPNotFound(text="Invalid link.")
         acct=await self.account(request)
         if not acct:raise web.HTTPUnauthorized(text="Sign in to JK Cinema first.")
-        protected,verify,_,stream=await self.access(acct)
+        protected,verify,_,stream,free=await self.access(acct)
         now=int(time.time())
         if protected or not stream or (verify and acct["expiry"]<=now and acct["verified"]<=now):
             raise web.HTTPForbidden(text="Access expired. Reopen JK Cinema.")
@@ -288,14 +296,15 @@ class Portal:
         price_rows=await self.db("SELECT name,price,days FROM web_plan_prices ORDER BY days")
         prices={name:(price,days) for name,price,days in price_rows}
         orders=await self.db("SELECT id,plan,price,status FROM payment_requests WHERE web_account_id=%s ORDER BY id DESC LIMIT 8",(acct["id"],))
-        return json_response({"enabled":qr_enabled(),"plans":[{"id":key,"label":row[1] if prices[key][1]==row[2] else f"{prices[key][1]} days","price":prices[key][0],"days":prices[key][1]} for key,row in price_settings.BY_NAME.items() if key in prices and prices[key][0]>0 and prices[key][1]>0],
+        free=bool(await self.db("SELECT 1 FROM web_access_settings WHERE id=1 AND free_mode"))
+        return json_response({"enabled":qr_enabled() and not free,"plans":[{"id":key,"label":row[1] if prices[key][1]==row[2] else f"{prices[key][1]} days","price":prices[key][0],"days":prices[key][1]} for key,row in price_settings.BY_NAME.items() if key in prices and prices[key][0]>0 and prices[key][1]>0],
             "orders":[{"id":rid,"plan":plan,"price":price,"status":state} for rid,plan,price,state in orders]})
 
     async def quote(self,acct,data):
         if not qr_enabled():return json_response({"error":"Website QR payments are not configured."},503)
         key=data.get("plan")
         if not isinstance(key,str) or key not in price_settings.BY_NAME:return json_response({"error":"Invalid plan."},400)
-        rows=await self.db("SELECT price,days FROM web_plan_prices WHERE name=%s AND price>0 AND days>0",(key,))
+        rows=await self.db("SELECT price,days FROM web_plan_prices WHERE name=%s AND price>0 AND days>0 AND NOT EXISTS(SELECT 1 FROM web_access_settings WHERE id=1 AND free_mode)",(key,))
         if not rows:return json_response({"error":"Plan unavailable."},404)
         price,days=rows[0]
         await self.db("INSERT INTO web_quotes(account_id,plan,price,days,expires) VALUES (%s,%s,%s,%s,%s) ON CONFLICT(account_id) DO UPDATE SET plan=EXCLUDED.plan,price=EXCLUDED.price,days=EXCLUDED.days,expires=EXCLUDED.expires",(acct["id"],key,price,days,int(time.time())+86400))
@@ -304,6 +313,7 @@ class Portal:
     async def qr(self,request):
         acct=await self.account(request)
         if not acct or acct["blocked"] or not qr_enabled():raise web.HTTPForbidden()
+        if await self.db("SELECT 1 FROM web_access_settings WHERE id=1 AND free_mode"):raise web.HTTPForbidden(text="Website access is currently free.")
         fid=os.getenv("BHARATPE_QR_FILE_ID","").strip()
         if not self.qr_cache or self.qr_cache[0]!=fid:
             from io import BytesIO
@@ -351,7 +361,7 @@ class Portal:
         assets={"/cinema":("web_portal.html","text/html"),"/cinema/style.css":("web_portal.css","text/css"),"/cinema/app.js":("web_portal.js","application/javascript")}
         async def asset(request):
             filename,kind=assets[request.path]
-            headers=dict(HEADERS);headers["Content-Security-Policy"]="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+            headers=dict(HEADERS);headers["Content-Security-Policy"]="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; media-src 'self'; img-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
             body=(ROOT/filename).read_text(encoding="utf-8")
             if request.path=="/cinema":
                 headers.pop("X-Robots-Tag",None)
@@ -362,7 +372,7 @@ class Portal:
                 body=body.replace("<!--CANONICAL-->",canonical)
             return web.Response(text=body,content_type=kind,headers=headers)
         async def robots(request):
-            text="User-agent: *\nAllow: /cinema\nDisallow: /cinema/api\nDisallow: /cinema/auth\nDisallow: /cinema/qr\nDisallow: /cinema/verify/\nDisallow: /app\nDisallow: /webdownload/\nDisallow: /download/\nDisallow: /media/\nDisallow: /watch/\nDisallow: /telegram\nSitemap: "+self.base+"/sitemap.xml\n"
+            text="User-agent: *\nAllow: /cinema\nDisallow: /cinema/api\nDisallow: /cinema/auth\nDisallow: /cinema/qr\nDisallow: /cinema/verify/\nDisallow: /app\nDisallow: /webdownload/\nDisallow: /webmedia/\nDisallow: /download/\nDisallow: /media/\nDisallow: /watch/\nDisallow: /telegram\nSitemap: "+self.base+"/sitemap.xml\n"
             return web.Response(text=text,content_type="text/plain")
         async def sitemap(request):
             body='<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>'+html.escape(self.base+"/cinema")+'</loc></url></urlset>'
@@ -375,6 +385,7 @@ class Portal:
         application.router.add_get("/cinema/qr",self.qr)
         application.router.add_get("/cinema/verify/{token}",self.verification_return)
         application.router.add_get("/webdownload/{token}",self.transfer)
+        application.router.add_get("/webmedia/{token}",self.transfer)
 
 async def link_account(db,uid,raw):
     if not TOKEN.fullmatch(raw):return False
@@ -420,3 +431,11 @@ async def set_web_price(db,args):
     if not rows:return "Website plan not found."
     price,days=rows[0]
     return f"✅ Website {key}: ₹{price} • {days} days. Bot prices unchanged."
+
+async def set_free_mode(db,mode=None):
+    if mode is None:
+        rows=await db("SELECT free_mode FROM web_access_settings WHERE id=1")
+    else:
+        # Revoke website grants on switching from unlimited to normal access.
+        rows=await db("WITH changed AS (UPDATE web_access_settings SET free_mode=%s WHERE id=1 AND free_mode<>%s RETURNING free_mode), revoked AS (DELETE FROM web_download_grants WHERE EXISTS(SELECT 1 FROM changed WHERE NOT free_mode)) SELECT free_mode FROM changed UNION ALL SELECT free_mode FROM web_access_settings WHERE id=1 AND NOT EXISTS(SELECT 1 FROM changed)",(mode,mode))
+    return bool(rows and rows[0][0])

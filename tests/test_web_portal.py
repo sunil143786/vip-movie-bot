@@ -48,7 +48,7 @@ class PortalTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("FOR UPDATE OF p,a",db.await_args.args[0])
         self.assertIn("web_account_id",db.await_args.args[0])
     async def test_site_plans_have_actual_independent_prices(self):
-        db=AsyncMock(side_effect=[[("month",99,45)],[]])
+        db=AsyncMock(side_effect=[[("month",99,45)],[],[]])
         portal=p.Portal(NS(),db,BASE,None)
         reply=await portal.plans({"id":7})
         import json
@@ -70,3 +70,43 @@ class PortalTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(acct["quota_uid"],202)
         self.assertEqual(acct["expiry"],123456)
         self.assertIsNone(await portal.account(NS(cookies={})))
+
+    async def test_profile_counts_distinct_signed_in_and_active(self):
+        import json
+        db=AsyncMock(side_effect=[[(False,12,False)],[(3,)],[(20,11,4)]])
+        portal=p.Portal(NS(),db,BASE,None)
+        reply=await portal.profile({"username":"sample","uid":None,"expiry":0,"verified":0,"quota_uid":-7})
+        result=json.loads(reply.text)
+        self.assertEqual((result["registered"],result["signed_in"],result["online"]),(20,11,4))
+        self.assertEqual(result["remaining"],12)
+
+    async def test_media_grant_returns_both_routes_with_same_token(self):
+        import json
+        db=AsyncMock(side_effect=[[("sample.mp4","allowed-fid","video",100)],[("granted",)]])
+        stream=NS(transfer=AsyncMock(return_value=web.Response(text="media")))
+        portal=p.Portal(NS(),db,BASE,stream)
+        reply=await portal.download({"id":7},{"id":"42"})
+        self.assertEqual(reply.status,200)
+        result=json.loads(reply.text)
+        self.assertEqual(result["url"].split("/")[-1],result["stream_url"].split("/")[-1])
+        app=web.Application();portal.attach(app)
+        async with TestClient(TestServer(app)) as c:
+            result_stream=await c.get(result["stream_url"])
+            self.assertEqual(result_stream.status,200)
+            self.assertEqual(stream.transfer.await_args.kwargs["authorize"],portal.authorize)
+            page=await c.get("/cinema")
+            self.assertIn("media-src 'self'",page.headers["Content-Security-Policy"])
+
+    async def test_free_mode_no_quota_or_verification(self):
+        import json
+        db=AsyncMock(side_effect=[[(True,12,True)],[(20,11,4)]])
+        portal=p.Portal(NS(),db,BASE,None)
+        reply=await portal.profile({"username":"sample","uid":None,"expiry":0,"verified":0,"quota_uid":-7})
+        result=json.loads(reply.text)
+        self.assertTrue(result["free_mode"])
+        self.assertTrue(result["verified"])
+        self.assertIsNone(result["remaining"])
+        self.assertFalse(result["payment"])
+        db=AsyncMock(return_value=[(False,)])
+        self.assertFalse(await p.set_free_mode(db,False))
+        self.assertIn("DELETE FROM web_download_grants",db.await_args.args[0])
