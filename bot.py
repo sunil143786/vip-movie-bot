@@ -12,6 +12,8 @@ from functools import partial
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 import media_stream
+import mini_app
+import daily_quota
 import group_guard
 import force_subscribe
 import clone_setup
@@ -308,6 +310,7 @@ class UserUpdateProcessor(BaseUpdateProcessor):
 STARS_PLANS = price_settings.DEFAULT_STARS
 
 def setup():
+    daily_quota.setup(sql)
     vip_reactions.setup(sql)
     sponsored_ads.setup(sql)
     developer_studio.setup(sql)
@@ -423,10 +426,12 @@ def apply_media_defaults():
 def active(uid):
     return bool(sql("SELECT id FROM members WHERE id=%s AND expiry>%s",(uid,int(time.time()))))
 
-def home(username,lang="en"):
+def home(username,lang="en",mini_url=None):
     """Compact two-column Telegram welcome menu."""
     t=lambda en,hi:vip_features.tr(lang,en,hi)
     media_buttons=[]
+    if mini_url:
+        media_buttons.append(mini_app.button(mini_url))
     if reel_enabled():
         media_buttons.append(InlineKeyboardButton(t("🎞️ REELS","🎞️ रील्स"),callback_data="reelmenu",style="primary"))
     return InlineKeyboardMarkup([
@@ -748,6 +753,17 @@ async def start(u,c):
             return
         await listing(u.effective_message,c,name=query,strict=True)
         return
+    if u.message and c.args and c.args[0].startswith("mini_"):
+        value=c.args[0][5:]
+        if not mini_app.configured(media_stream.browser_base()):
+            await u.effective_message.reply_text("Mini App is unavailable. Search in the bot instead.")
+            return
+        if not is_admin(uid) and not (await db_query("SELECT private_enabled FROM search_preferences WHERE id=1"))[0][0]:
+            await u.effective_message.reply_text("Private searching is disabled.")
+            return
+        if value.isascii() and value.isdecimal() and len(value)<=19 and 0<int(value)<=9223372036854775807:
+            await deliver_file(u,c,int(value))
+        return
     if u.message and c.args and c.args[0].startswith("file_"):
         value=c.args[0][5:]
         if u.effective_chat.type=="private" and value.isascii() and value.isdigit() and len(value)<=18:
@@ -791,11 +807,11 @@ async def start(u,c):
         photo=os.getenv("WELCOME_PHOTO_ID","").strip()
         if photo:
             try:
-                await u.effective_message.reply_photo(photo,caption=caption,parse_mode="HTML",reply_markup=home(c.bot.username,lang),**media_spoilers.send_kwargs(c,"photo"))
+                await u.effective_message.reply_photo(photo,caption=caption,parse_mode="HTML",reply_markup=home(c.bot.username,lang,mini_app.url(media_stream.browser_base())),**media_spoilers.send_kwargs(c,"photo"))
                 return
             except Exception:
                 logging.warning("Welcome photo unavailable")
-        await u.effective_message.reply_text(caption,parse_mode="HTML",reply_markup=home(c.bot.username,lang))
+        await u.effective_message.reply_text(caption,parse_mode="HTML",reply_markup=home(c.bot.username,lang,mini_app.url(media_stream.browser_base())))
 
 def size_label(size):
     if size is None:
@@ -2617,7 +2633,25 @@ async def deliver_file(u,c,movie_id,batch_key=None):
                 if not is_premium and media_stream.video_candidate(n,kind):
                     caption+=("\n🔒 Browser access disabled by file protection." if protected else "\n🔗 Copy browser links before chat auto-delete. Permanent sharing is controlled by the admin.")
                 caption=extras.add_caption(caption,c)
-                sent=await send(fid,caption=caption,protect_content=protected,reply_markup=InlineKeyboardMarkup(keys),**media_spoilers.send_kwargs(c,kind))
+                # Only a real file send consumes the daily free allowance.
+                reservation_day=None
+                send_kwargs=dict(caption=caption,protect_content=protected,reply_markup=InlineKeyboardMarkup(keys),**media_spoilers.send_kwargs(c,kind))
+                if not is_premium and not is_admin(uid):
+                    reservation_day=daily_quota.day()
+                    if await daily_quota.reserve(db_query,uid,reservation_day) is None:
+                        await u.effective_message.reply_text(
+                            "🔒 DAILY FILE LIMIT REACHED\nYou have used all 15 free files today. Your allowance resets at 12:00 AM IST.\n💎 VIP members have unlimited file access.",
+                            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("💎 UNLIMITED VIP",callback_data="plans",style="success")]]))
+                        return
+                try:
+                    sent=await send(fid,**send_kwargs)
+                except Exception as exc:
+                    if reservation_day is not None and daily_quota.definite_rejection(exc):
+                        try:
+                            await daily_quota.refund(db_query,uid,reservation_day)
+                        except Exception:
+                            logging.warning("Daily file allowance refund unavailable")
+                    raise
             if not protected and media_stream.video_candidate(n,kind):
                 await remember_stream_reference(movie_id,fid,sent,kind)
             if not batch_key:
@@ -4575,7 +4609,7 @@ async def delete_worker(app):
 
 def backup_payload():
     import json,gzip
-    tables=("support_rate","users","members","plans","catalogue","stars_orders","sponsor_ads","studio_orders","payment_requests","fsub_channels","fsub_settings","fsub_env_state","delete_settings","pending_deletes","verification_settings","verified_users","filter_groups","search_preferences","selected_payment_plan","index_checkpoint","index_channels","database_channel_settings","catalogue_channel_files","vip_reminders","bot_preferences","banned_users","movie_requests","movie_popularity","ai_photo_usage","stream_settings","clone_assignments")+vip_features.BACKUP_TABLES+movie_posts.BACKUP_TABLES+extras.BACKUP_TABLES+operations.BACKUP_TABLES+member_plus.BACKUP_TABLES+group_guard.BACKUP_TABLES
+    tables=("support_rate","users","members","plans","catalogue","stars_orders","sponsor_ads","studio_orders","payment_requests","fsub_channels","fsub_settings","fsub_env_state","delete_settings","pending_deletes","verification_settings","verified_users","filter_groups","search_preferences","selected_payment_plan","index_checkpoint","index_channels","database_channel_settings","catalogue_channel_files","vip_reminders","bot_preferences","banned_users","movie_requests","movie_popularity","ai_photo_usage","stream_settings","clone_assignments")+vip_features.BACKUP_TABLES+movie_posts.BACKUP_TABLES+extras.BACKUP_TABLES+operations.BACKUP_TABLES+member_plus.BACKUP_TABLES+group_guard.BACKUP_TABLES+("daily_file_quota",)
     with psycopg.connect(os.environ["DATABASE_URL"],sslmode="require") as db:
         with db.cursor() as cur:
             cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
@@ -4608,6 +4642,7 @@ async def maintenance_worker(app):
             logging.warning("Automatic backup failed")
         try:
             await db_query("DELETE FROM stream_grants g WHERE expiry<=%s OR NOT EXISTS(SELECT 1 FROM catalogue c WHERE c.id=g.movie_id)",(now,))
+            await db_query("DELETE FROM daily_file_quota WHERE day<%s",(daily_quota.day(now)-7,))
             await db_query("DELETE FROM group_welcome_claims WHERE joined<%s",(now-86400,))
             await db_query("DELETE FROM group_guard_activity WHERE day<%s",(now//86400-90,))
             await db_query("DELETE FROM group_guard_warnings WHERE updated<%s",(now-90*86400,))
@@ -4640,6 +4675,29 @@ async def maintenance_worker(app):
         except Exception:
             logging.warning("Operations maintenance unavailable")
         await asyncio.sleep(300)
+
+async def mini_app_command(u,c):
+    if not vip_features.private(u):
+        return
+    app_url=mini_app.url(media_stream.browser_base())
+    if not app_url:
+        await u.effective_message.reply_text("Cinema App is temporarily unavailable. Use /search instead.")
+        return
+    await u.effective_message.reply_text("🎬 JK CINEMA CLUB\nBrowse the catalogue, trending files and your saved list.",
+        reply_markup=InlineKeyboardMarkup([[mini_app.button(app_url)]]))
+
+
+async def file_limit_command(u,c):
+    if not vip_features.private(u):
+        return
+    uid=u.effective_user.id
+    if is_admin(uid) or await asyncio.to_thread(active,uid):
+        await u.effective_message.reply_text("💎 UNLIMITED FILE ACCESS\nYour daily file limit is unlimited.")
+        return
+    left=await daily_quota.remaining(db_query,uid)
+    await u.effective_message.reply_text(f"📁 DAILY FILE ALLOWANCE\nRemaining: {left}/15 files\nResets at 12:00 AM IST.\nVIP members have unlimited file access.",
+        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("💎 GET VIP",callback_data="plans",style="success")]]))
+
 
 async def backup_command(u,c):
     if u.effective_user.id!=ADMIN or u.effective_chat.type!="private":
@@ -5002,7 +5060,7 @@ def run_bot():
     with connection as db:
         clone_setup.claim_database(db,bot_id,is_clone)
     setup()
-    use_stream=media_stream.configured() or group_clone.configured(media_stream.browser_base())
+    use_stream=media_stream.configured() or group_clone.configured(media_stream.browser_base()) or mini_app.configured(media_stream.browser_base())
     builder=Application.builder().bot(chat_cleanup.make_bot(token,db_query,CLEANUP_EXCLUDED,ADMIN)).concurrent_updates(UserUpdateProcessor()).post_init(startup).post_stop(shutdown_delete)
     app=(builder.updater(None) if use_stream else builder).build()
     app.add_handler(MessageHandler(filters.UpdateType.MESSAGE & (filters.ChatType.PRIVATE | filters.ChatType.GROUPS),chat_cleanup.incoming_handler(db_query,CLEANUP_EXCLUDED)),group=-5)
@@ -5036,6 +5094,8 @@ def run_bot():
     app.add_handler(CommandHandler(["continue","recommend","leaderboard","feedback","tickets","announcements","analytics","duplicates","dbhealth","ticketsadmin","schedules","schedule","schedulecancel","custombroadcast","makecoupon","comingadd","comingremove"],ops_command))
     app.add_handler(CommandHandler("backup",backup_command))
     app.add_handler(CommandHandler("start",start))
+    app.add_handler(CommandHandler(["app","cinema"],mini_app_command))
+    app.add_handler(CommandHandler("limit",file_limit_command))
     app.add_handler(CommandHandler(["help","features"],features_page))
     app.add_handler(CommandHandler(["commands","allcommands"],commands_page))
     app.add_handler(CommandHandler("about",about_page))

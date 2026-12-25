@@ -5,6 +5,12 @@ features. This is a compatibility implementation, not an unmodified clone of
 [Biisal Filter Bot](https://github.com/biisal/biisal-filter-bot).
 Only index and distribute media you own or are authorized to distribute.
 
+## JK Cinema Mini App and daily file allowance
+
+Open **JK CINEMA APP** on /start or send /app in the private bot. The app uses the existing HTTPS Koyeb webhook, validates Telegram signed launch data, and displays latest files, seven-day trending, title search, saved watchlist and today's allowance. Get File opens the normal bot delivery flow with existing force-subscribe, verification and protection. No new required variables. Optional MINI_APP_ENABLED=0 hides/disables the app.
+
+Free users may receive 15 media files per day across search, posts, Mini App and batch delivery. VIP and admins are unlimited. The persistent allowance resets at midnight IST; /limit displays remaining files. Verification and subscription checks precede the reservation, and known Telegram rejections refund it; ambiguous network failures may consume an allowance to prevent duplicate deliveries. Existing shareable browser URLs remain subject to their original policy, not this per-user Telegram delivery allowance. No catalogue rows or memberships are deleted.
+
 ## Owner-only Koyeb redeploy
 
 On the main bot, the primary owner (`ADMIN_ID`) can send `/deploy` (alias `/redeploy`) in a private chat, then confirm within 60 seconds. This requests a fresh build of the currently configured Koyeb service and branch. Groups, other members, delegates and clone-mode installations cannot trigger it. Requests are single-use and have a five-minute local cooldown; an accepted request is not proof that the new deployment is healthy.

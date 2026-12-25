@@ -114,6 +114,7 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
             if q.startswith("SELECT name,description"): return [("Authorized sample","", "file","document","free")]
             if q.startswith("SELECT enabled,minutes"): return [(False,10)]
             if q.startswith("SELECT protect"): return [(False,)]
+            if q.startswith("INSERT INTO daily_file_quota"): return [(1,)]
             return []
         with patch.object(bot,"sql",side_effect=query),patch.object(bot,"active",return_value=False),patch.object(bot,"subscription_ok",AsyncMock(return_value=True)),patch.object(bot,"verification_settings",return_value=(True,12)),patch.object(bot,"verified",return_value=True):
             self.assertTrue(await bot.deliver_file(u,None,1))

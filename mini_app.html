@@ -1,0 +1,11 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="color-scheme" content="dark"><title>JK Cinema Club</title><link rel="stylesheet" href="/app/style.css"><script src="https://telegram.org/js/telegram-web-app.js"></script><script defer src="/app/app.js"></script></head>
+<body><main class="shell">
+<header class="top"><div class="brand"><span class="brand-mark" aria-hidden="true">JK</span><div><strong>JK CINEMA</strong><small>CLUB</small></div></div><button id="vip" class="vip-button" type="button">◆ VIP CLUB</button></header>
+<section class="hero"><div class="hero-orbit" aria-hidden="true"></div><p class="eyebrow">YOUR MEDIA CLUB</p><h1>Discover something<br><em>worth watching.</em></h1><div class="hero-bottom"><div><span class="muted">Your daily allowance</span><strong id="quota">—</strong></div><div class="meter" aria-hidden="true"><span id="meter-fill"></span></div></div></section>
+<form id="search" class="search" role="search"><label class="sr-only" for="query">Search movie or series</label><span aria-hidden="true">⌕</span><input id="query" maxlength="100" autocomplete="off" placeholder="Search movie or series"><button type="submit">FIND</button></form>
+<nav class="tabs" aria-label="Catalogue"><button type="button" data-mode="latest" class="active" aria-pressed="true">✦ Latest</button><button type="button" data-mode="trending" aria-pressed="false">↗ Trending</button><button type="button" data-mode="saved" aria-pressed="false">♡ Saved</button></nav>
+<div class="section-title"><h2 id="heading">Latest uploads</h2><button id="refresh" class="text-button" type="button">↻ Refresh</button></div>
+<p id="status" role="status" aria-live="polite">Connecting to Telegram…</p><div id="results" class="results"></div><button id="more" type="button" class="more" hidden>Load more ↓</button>
+<footer>File delivery, verification and membership are handled by your Telegram bot.</footer>
+</main></body></html>

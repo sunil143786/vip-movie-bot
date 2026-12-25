@@ -363,7 +363,7 @@ class StreamService:
             return response
 
 
-def create_web_app(ptb,service,secret,factory=None):
+def create_web_app(ptb,service,secret,factory=None,catalogue=None):
     async def health(request):
         return web.Response(text="OK")
 
@@ -406,6 +406,8 @@ def create_web_app(ptb,service,secret,factory=None):
         application.router.add_get("/download/{token}",service.transfer)
     if factory is not None:
         factory.attach(application)
+    if catalogue is not None:
+        catalogue.attach(application)
     return application
 
 
@@ -413,6 +415,7 @@ async def run_webhook_and_media(ptb,sql,admin_id,startup,shutdown):
     """Use the existing Koyeb HTTPS webhook and port with extra browser routes."""
     secret=os.environ["WEBHOOK_SECRET"]
     import group_clone
+    import mini_app
     service=StreamService(ptb.bot,sql,admin_id) if configured() else None
     # CLONE_FACTORY_KEY enables the factory only on this original service.
     factory=None
@@ -420,7 +423,8 @@ async def run_webhook_and_media(ptb,sql,admin_id,startup,shutdown):
         main_id=int(os.environ["BOT_TOKEN"].split(":")[0])
         factory=group_clone.Factory(sql,browser_base(),group_clone.factory_key(),main_id,ptb.bot)
         ptb.bot_data["group_clone_factory"]=factory
-    web_app=create_web_app(ptb,service,secret,factory)
+    catalogue=mini_app.Catalogue(ptb.bot,sql,admin_id,os.environ["BOT_TOKEN"]) if mini_app.configured(browser_base()) else None
+    web_app=create_web_app(ptb,service,secret,factory,catalogue)
     runner=web.AppRunner(web_app,access_log=None,shutdown_timeout=5)
     stop=asyncio.Event()
     loop=asyncio.get_running_loop()
