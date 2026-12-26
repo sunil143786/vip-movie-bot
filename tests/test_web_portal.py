@@ -324,6 +324,44 @@ class PortalTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await portal.support(owner,{"account_id":"7","message":"Happy to help"},"support_send")).status,200)
         self.assertEqual(db.await_args.args[1][:3],(7,True,"Happy to help"))
 
+    async def test_owner_payment_list_private_and_paginated(self):
+        import json
+        db=AsyncMock(return_value=[(12,"sample",99,30,"123456789012","pending",True,False)]*31)
+        portal=p.Portal(NS(),db,BASE,None);portal.owner_id=202
+        for account in ({"id":7,"uid":101},{"id":8,"uid":202,"blocked":True}):
+            self.assertEqual((await portal.owner_payments(account,{},"owner_payments")).status,403)
+            self.assertEqual((await portal.owner_payments(account,{"payment_id":"12","decision":"approve","payment_verified":True},"owner_review_payment")).status,403)
+        db.assert_not_awaited()
+        owner={"id":8,"uid":202}
+        self.assertEqual((await portal.owner_payments(owner,{"status":"all"},"owner_payments")).status,400)
+        self.assertEqual((await portal.owner_payments(owner,{"offset":True},"owner_payments")).status,400)
+        response=await portal.owner_payments(owner,{"status":"pending","offset":30},"owner_payments")
+        result=json.loads(response.text)
+        self.assertEqual(len(result["payments"]),30);self.assertTrue(result["more"])
+        self.assertEqual(result["payments"][0],{"id":"12","username":"sample","price":99,"days":30,"utr":"123456789012","status":"pending","linked":True,"disabled":False})
+        sql,args=db.await_args.args
+        self.assertIn("JOIN web_accounts a ON a.id=p.web_account_id",sql)
+        self.assertEqual(args,("pending",30))
+
+    async def test_owner_payment_review_reuses_atomic_website_approval(self):
+        import json
+        db=AsyncMock(return_value=[(7,)])
+        portal=p.Portal(NS(),db,BASE,None);portal.owner_id=202
+        owner={"id":8,"uid":202}
+        for payload in ({"payment_id":"12","decision":"approve"},{"payment_id":"12","decision":"approve","payment_verified":"true"},{"payment_id":"0","decision":"reject"},{"payment_id":"12","decision":"invalid"}):
+            self.assertEqual((await portal.owner_payments(owner,payload,"owner_review_payment")).status,400)
+        db.assert_not_awaited()
+        approved=await portal.owner_payments(owner,{"payment_id":"12","decision":"approve","payment_verified":True},"owner_review_payment")
+        self.assertEqual(json.loads(approved.text),{"ok":True,"status":"approved"})
+        self.assertIn("FOR UPDATE OF p,a",db.await_args.args[0]);self.assertIn("p.status='pending'",db.await_args.args[0])
+        self.assertIn("web_notices",db.await_args.args[0])
+        rejected=await portal.owner_payments(owner,{"payment_id":"13","decision":"reject"},"owner_review_payment")
+        self.assertEqual(json.loads(rejected.text),{"ok":True,"status":"rejected"})
+        self.assertIn("web_account_id IS NOT NULL",db.await_args.args[0])
+        self.assertNotIn("members",db.await_args.args[0])
+        db.return_value=[]
+        self.assertEqual((await portal.owner_payments(owner,{"payment_id":"12","decision":"approve","payment_verified":True},"owner_review_payment")).status,409)
+
     async def test_install_assets(self):
         portal=p.Portal(NS(),AsyncMock(),BASE,None)
         app=web.Application();portal.attach(app)

@@ -193,7 +193,7 @@ document.addEventListener("visibilitychange",()=>{if(!document.hidden&&profile)c
 async function ownerDashboard(){
  if(!profile?.owner_stats)return;showModal("Private owner");
  const owner=profile.username;
- const ownerTools=node("div",undefined,"account-tools");ownerTools.append(btn("◆ MANAGE MEMBERS",()=>manageMembers(),"primary"),btn("OPEN SUPPORT INBOX",()=>supportInbox(),"secondary"));content.append(ownerTools);
+ const ownerTools=node("div",undefined,"account-tools");ownerTools.append(btn("◆ MANAGE MEMBERS",()=>manageMembers(),"primary"),btn("₹ PAYMENT APPROVALS",()=>ownerPayments(),"primary"),btn("OPEN SUPPORT INBOX",()=>supportInbox(),"secondary"));content.append(ownerTools);
  try{
  const r=await api({action:"owner_dashboard"});if(profile?.username!==owner||!profile?.owner_stats||!modal.open||$("modal-title").textContent!=="Private owner")return;
  const s=profile.owner_stats,grid=node("div",undefined,"owner-grid");
@@ -276,6 +276,54 @@ function externalPlayers(box,grant,video){
    input.hidden=true;box.replaceChildren(node("h3","Open in video player"),node("p","Recommended: Use MX Player, PLAYit or VLC for the best viewing experience.","note"),grid,copy,resume,input,node("p","If an app does not open, paste the private link into its Open Network Stream option. Keep this temporary link private; anyone holding it may play until it expires or you sign out.","note"));
   }catch(e){enable.disabled=false;enable.textContent="TRY AGAIN";mstatus.textContent=e.message}
   },"secondary");box.append(enable,node("p","MX Player · PLAYit · VLC","note"));enable.click();
+}
+
+async function ownerPayments(status="pending",offset=0,notice=""){
+ if(!profile?.owner_stats)return;
+ showModal("Payment approvals");
+ const owner=profile.username,view=node("div",undefined,"member-manager");
+ const current=()=>view.isConnected&&modal.open&&$("modal-title").textContent==="Payment approvals"&&profile?.username===owner&&!!profile.owner_stats;
+ view.append(btn("← PRIVATE OWNER",ownerDashboard,"secondary"));
+ const tabs=node("div",undefined,"payment-tabs");
+ for(const [value,label] of [["pending","Pending"],["approved","Approved"],["rejected","Rejected"]]){
+  const tab=btn(label,()=>ownerPayments(value,0),status===value?"primary":"secondary");tab.setAttribute("aria-pressed",String(status===value));tabs.append(tab)
+ }
+ view.append(tabs,btn("↻ REFRESH",()=>ownerPayments(status,offset),"secondary"));
+ if(notice)view.append(node("p",notice,"status-pill"));
+ if(status==="pending")view.append(node("p","Check the actual BharatPe receipt, received amount and UTR before approving. A submitted UTR alone is not proof of payment.","note"));
+ const list=node("div",undefined,"member-list");list.append(node("p","Loading payments…","note"));view.append(list);content.append(view);
+ try{
+  const r=await api({action:"owner_payments",status,offset});if(!current())return;list.replaceChildren();
+  if(!r.payments.length)list.append(node("p","No "+status+" website payments.","note"));
+  for(const payment of r.payments){
+   const card=node("div",undefined,"member-row"),top=node("div",undefined,"member-row-top"),details=node("div");
+   details.append(node("strong",payment.username),node("small","Payment #"+payment.id+" • "+(payment.linked?"Telegram linked":"Website only")));
+   top.append(details,node("span",payment.status.toUpperCase(),"member-link"));card.append(top);
+   card.append(node("h3","₹"+Number(payment.price).toLocaleString("en-IN")+" • "+payment.days+" days"),node("p","UTR: "+payment.utr,"note"));
+   if(payment.status==="pending"){
+    if(payment.disabled)card.append(node("p","Account disabled. Approval unavailable.","note"));
+    const actions=node("div",undefined,"payment-actions");
+    const approve=btn("✓ APPROVE",()=>review("approve"),"primary"),reject=btn("✕ REJECT",()=>review("reject"),"secondary");
+    approve.disabled=payment.disabled;
+    async function review(decision){
+     if(!current()||reject.disabled)return;
+     const accept=decision==="approve";
+     if(accept&&payment.disabled)return;
+     const question=accept?"Confirm you have verified receipt of ₹"+payment.price+" with UTR "+payment.utr+". Activate "+payment.days+" days of VIP for "+payment.username+"?":"Reject payment #"+payment.id+" from "+payment.username+"?";
+     if(!window.confirm(question))return;
+     approve.disabled=true;reject.disabled=true;
+     try{
+      const result=await api({action:"owner_review_payment",payment_id:payment.id,decision,payment_verified:accept});
+      if(current()){await ownerPayments(status,0,"Payment #"+payment.id+" "+result.status+(accept?" • VIP activated.":"."));refreshProfile().catch(()=>{})}
+     }catch(e){if(current()){if(e.status===409){await ownerPayments(status,0,e.message)}else mstatus.textContent=e.message}}
+     finally{approve.disabled=payment.disabled;reject.disabled=false}
+    }
+    actions.append(approve,reject);card.append(actions)
+   }
+   list.append(card)
+  }
+  const nav=node("div",undefined,"quick-actions");if(offset)nav.append(btn("← Previous",()=>ownerPayments(status,Math.max(0,offset-30))));if(r.more)nav.append(btn("Next →",()=>ownerPayments(status,offset+30)));view.append(nav)
+ }catch(e){if(current())mstatus.textContent=e.message}
 }
 
 async function manageMembers(query="",offset=0,notice=""){

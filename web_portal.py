@@ -244,6 +244,8 @@ class Portal:
             return await self.notices(acct)
         if action=="owner_dashboard":
             return await self.owner_dashboard(acct)
+        if action in ("owner_payments","owner_review_payment"):
+            return await self.owner_payments(acct,data,action)
         if action in ("owner_members","owner_grant_vip"):
             return await self.manage_members(acct,data,action)
         if action in ("support_threads","support_read","support_send"):
@@ -386,6 +388,29 @@ class Portal:
             "WHERE g.request_id=%s AND g.account_id=%s AND g.owner_uid=%s AND g.days=%s",(request_id,aid,self.owner_id,days))
         if prior:return json_response({"ok":True,"expiry":int(prior[0][0]),"linked":bool(prior[0][1]),"already_granted":True})
         return json_response({"error":"Member unavailable or request already used."},409)
+
+    async def owner_payments(self,acct,data,action):
+        # Private website receipts, using the same atomic approval path as Telegram.
+        if self.owner_id<=0 or acct["uid"]!=self.owner_id or acct.get("blocked",False):
+            return json_response({"error":"Owner only."},403)
+        if action=="owner_payments":
+            status=data.get("status","pending");offset=data.get("offset",0)
+            if status not in ("pending","approved","rejected") or type(offset) is not int or not 0<=offset<=100000:
+                return json_response({"error":"Invalid payment filter."},400)
+            rows=await self.db("SELECT p.id,a.username,p.price,p.days,p.utr,p.status,a.telegram_uid IS NOT NULL,a.disabled "
+                "FROM payment_requests p JOIN web_accounts a ON a.id=p.web_account_id WHERE p.status=%s "
+                "ORDER BY p.id DESC LIMIT 31 OFFSET %s",(status,offset))
+            return json_response({"payments":[{"id":str(rid),"username":name,"price":price,"days":days,"utr":utr,"status":state,"linked":linked,"disabled":disabled}
+                for rid,name,price,days,utr,state,linked,disabled in rows[:30]],"more":len(rows)>30})
+        raw=data.get("payment_id");decision=data.get("decision")
+        if not isinstance(raw,str) or not re.fullmatch(r"[1-9][0-9]{0,18}",raw) or int(raw)>9223372036854775807 or decision not in ("approve","reject"):
+            return json_response({"error":"Select a valid payment and decision."},400)
+        if decision=="approve" and data.get("payment_verified") is not True:
+            return json_response({"error":"Verify the received amount and UTR before approving."},400)
+        rows=await review_payment(self.db,int(raw),decision=="approve")
+        if not rows:
+            return json_response({"error":"Already processed or unavailable. Refresh payments."},409)
+        return json_response({"ok":True,"status":"approved" if decision=="approve" else "rejected"})
 
     async def owner_dashboard(self,acct):
         if self.owner_id<=0 or acct["uid"]!=self.owner_id or acct.get("blocked",False):
