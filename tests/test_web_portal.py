@@ -266,3 +266,12 @@ class PortalTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("SELECT web_account_id,'payment',days",db.await_args.args[0])
         await p.review_payment(db,12,False)
         self.assertNotIn("web_notices",db.await_args.args[0])
+
+    async def test_google_verification_file_public_exact_contents(self):
+        portal=p.Portal(NS(),AsyncMock(),BASE,None)
+        app=web.Application();portal.attach(app)
+        async with TestClient(TestServer(app)) as c:
+            response=await c.get("/google30b31ce5c2f0cbaa.html")
+            self.assertEqual(response.status,200)
+            self.assertEqual(await response.read(),b"google-site-verification: google30b31ce5c2f0cbaa.html")
+            portal.db.assert_not_awaited()

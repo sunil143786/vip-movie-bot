@@ -445,6 +445,10 @@ class Portal:
         async def sitemap(request):
             body='<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>'+html.escape(self.base+"/cinema")+'</loc></url></urlset>'
             return web.Response(text=body,content_type="application/xml")
+        async def google_verification(request):
+            # Exact Google-issued public ownership file; no login is required.
+            return web.Response(body=(ROOT/"google30b31ce5c2f0cbaa.html").read_bytes(),content_type="text/html",headers=HEADERS)
+        application.router.add_get("/google30b31ce5c2f0cbaa.html",google_verification)
         application.router.add_get("/robots.txt",robots)
         application.router.add_get("/sitemap.xml",sitemap)
         for path in assets:application.router.add_get(path,asset)
