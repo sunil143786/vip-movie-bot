@@ -4735,7 +4735,7 @@ async def setownercode_command(u,c):
         # Best effort: keep an accidentally sent credential out of chat history.
         try:await m.delete()
         except Exception:pass
-        await m.reply_text("Use /setownercode to generate a strong permanent passcode, or /setownercode YOUR_PRIVATE_CODE (16–128 characters, letters and numbers, no spaces).")
+        await m.reply_text("Use /setownercode to generate a strong permanent passcode, or /setownercode YOUR_PRIVATE_CODE (8–128 characters, letters and numbers, at least 6 different characters, no spaces).")
         return
     code=args[0] if args else secrets.token_hex(12).upper()
     while not web_portal.valid_owner_passcode(code):

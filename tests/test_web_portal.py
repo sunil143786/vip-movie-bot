@@ -228,3 +228,12 @@ class PortalTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("Max-Age=0",reply.headers["Set-Cookie"])
             self.assertIn("DELETE FROM web_sessions WHERE digest=%s",db.await_args.args[0])
             self.assertEqual(db.await_args.args[1],(p.digest(raw),))
+
+    async def test_eight_character_custom_owner_passcode(self):
+        db=AsyncMock()
+        code="Ab3dE9xQ"
+        self.assertTrue(p.valid_owner_passcode(code))
+        self.assertFalse(p.valid_owner_passcode("12345678"))
+        self.assertFalse(p.valid_owner_passcode("Ab3dE9x"))
+        await p.set_owner_passcode(db,202,code)
+        self.assertTrue(p.check_password(code,db.await_args.args[1][1]))

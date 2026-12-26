@@ -23,7 +23,7 @@ TOKEN=re.compile(r"[A-Za-z0-9_-]{43}")
 USERNAME=re.compile(r"[a-z0-9_]{3,32}")
 SESSION_TTL=14*86400
 GRANT_TTL=6*3600
-OWNER_CODE_MIN=16
+OWNER_CODE_MIN=8
 OWNER_CODE_MAX=128
 
 def enabled(base):
@@ -545,7 +545,7 @@ def valid_owner_passcode(code):
     return (isinstance(code,str) and OWNER_CODE_MIN<=len(code)<=OWNER_CODE_MAX
         and code.isascii() and all(33<=ord(c)<=126 for c in code)
         and any(c.isalpha() for c in code) and any(c.isdigit() for c in code)
-        and len(set(code))>=8)
+        and len(set(code))>=6)
 
 async def set_owner_passcode(db,owner_uid,code):
     if not isinstance(owner_uid,int) or owner_uid<=0 or not valid_owner_passcode(code):
