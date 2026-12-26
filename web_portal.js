@@ -256,7 +256,7 @@ function externalPlayers(box,grant,video){
   if(video.hasAttribute("src")){video.removeAttribute("src");video.load()}
   resume.hidden=false;
  }
- box.append(node("h3","Open in video player"));
+ box.append(node("h3","Open in video player"),node("p","Recommended: Use MX Player, PLAYit or VLC for the best viewing experience.","note"));
  const enable=btn("LOAD PLAYER OPTIONS",async()=>{
   enable.disabled=true;enable.textContent="Preparing…";
   try{
@@ -273,7 +273,7 @@ function externalPlayers(box,grant,video){
    }
    const input=node("input");input.type="text";input.readOnly=true;input.value=u.href;input.setAttribute("aria-label","Private player URL");
    const copy=btn("COPY PLAYER LINK",async()=>{handoff();try{await navigator.clipboard.writeText(u.href);copy.textContent="COPIED ✓"}catch{input.hidden=false;input.select()}});
-   input.hidden=true;box.replaceChildren(node("h3","Open in video player"),grid,copy,resume,input,node("p","If an app does not open, paste the private link into its Open Network Stream option. Keep this temporary link private; anyone holding it may play until it expires or you sign out.","note"));
+   input.hidden=true;box.replaceChildren(node("h3","Open in video player"),node("p","Recommended: Use MX Player, PLAYit or VLC for the best viewing experience.","note"),grid,copy,resume,input,node("p","If an app does not open, paste the private link into its Open Network Stream option. Keep this temporary link private; anyone holding it may play until it expires or you sign out.","note"));
   }catch(e){enable.disabled=false;enable.textContent="TRY AGAIN";mstatus.textContent=e.message}
   },"secondary");box.append(enable,node("p","MX Player · PLAYit · VLC","note"));enable.click();
 }
