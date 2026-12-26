@@ -413,11 +413,33 @@ async def review_payment(db,rid,approve):
         (rid,now,now,now,now))
 
 async def set_web_price(db,args):
+    help_text=("🌐 WEBSITE PLAN PRICES (separate from bot)\n\n"
+        "/setwebprice WEEK 1MONTH 2MONTH 3MONTH 6MONTH 12MONTH\n"
+        "Example: /setwebprice 21 41 81 149 349 599\n"
+        "Order: 7, 30, 60, 90, 180, 365 days (default durations).\n\n"
+        "One plan: /setwebprice month 99\n"
+        "Custom duration: /setwebprice month 99 30\n"
+        "Price 0 disables a plan. Bot prices remain unchanged.")
     if not args:
         rows=await db("SELECT name,price,days FROM web_plan_prices ORDER BY days")
-        return "🌐 WEBSITE PLANS (separate from bot)\n"+ "\n".join(f"{key}: ₹{price} • {days} days" for key,price,days in rows)+"\n\n/webprice month 99\n/webprice month 99 30\nPrice 0 disables a plan."
+        return help_text+"\n\nCurrent website prices:\n"+"\n".join(f"{key}: ₹{price} • {days} days" for key,price,days in rows)
+    if len(args)==6:
+        try:
+            changes=price_settings.parse_changes(args)
+        except ValueError:
+            return "Invalid price format.\n\n"+help_text
+        params=[]
+        for key,amount in changes.items():
+            params.extend((key,amount,price_settings.BY_NAME[key][2]))
+        placeholders=",".join(["(%s,%s,%s)"]*len(changes))
+        rows=await db("INSERT INTO web_plan_prices(name,price,days) VALUES "+placeholders+
+            " ON CONFLICT(name) DO UPDATE SET price=EXCLUDED.price RETURNING name,price,days",tuple(params))
+        current={key:(price,days) for key,price,days in rows}
+        return "✅ Website plan prices updated. Bot prices unchanged.\n"+"\n".join(
+            f"• {label}: ₹{current[key][0]} • {current[key][1]} days"
+            for key,label,*_ in price_settings.PLANS if key in current)
     if len(args) not in (2,3):
-        return "Use /webprice month 99 or /webprice month 99 30."
+        return "Invalid price format.\n\n"+help_text
     key=price_settings.normalize(args[0])
     if key not in price_settings.BY_NAME or not all(v.isascii() and v.isdecimal() and len(v)<=7 for v in args[1:]):
         return "Invalid plan. Use week, month, 2month, quarter, 6month or year and a whole rupee amount."

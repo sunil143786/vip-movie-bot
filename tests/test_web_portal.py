@@ -110,3 +110,19 @@ class PortalTests(unittest.IsolatedAsyncioTestCase):
         db=AsyncMock(return_value=[(False,)])
         self.assertFalse(await p.set_free_mode(db,False))
         self.assertIn("DELETE FROM web_download_grants",db.await_args.args[0])
+
+    async def test_bulk_web_prices_use_bot_order_without_touching_durations(self):
+        rows=[("week",21,7),("month",41,45),("2month",81,60),("quarter",149,90),("6month",349,180),("year",599,365)]
+        db=AsyncMock(return_value=rows)
+        result=await p.set_web_price(db,["21","41","81","149","349","599"])
+        db.assert_awaited_once()
+        sql,params=db.await_args.args
+        self.assertIn("INSERT INTO web_plan_prices",sql)
+        self.assertIn("DO UPDATE SET price=EXCLUDED.price RETURNING",sql)
+        self.assertEqual(params,("week",21,7,"month",41,30,"2month",81,60,"quarter",149,90,"6month",349,180,"year",599,365))
+        self.assertIn("₹41 • 45 days",result)
+        self.assertIn("Bot prices unchanged",result)
+        db.reset_mock()
+        result=await p.set_web_price(db,["21","oops","81","149","349","599"])
+        self.assertIn("Invalid",result)
+        db.assert_not_awaited()

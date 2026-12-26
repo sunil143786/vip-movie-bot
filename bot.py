@@ -5167,7 +5167,7 @@ def run_bot():
     app.add_handler(CommandHandler(["app","cinema"],mini_app_command))
     app.add_handler(CommandHandler("website",website_command))
     app.add_handler(CommandHandler("webpayments",webpayments_command))
-    app.add_handler(CommandHandler("webprice",webprice_command))
+    app.add_handler(CommandHandler(["webprice","setwebprice","setwebplans"],webprice_command))
     app.add_handler(CommandHandler("webfree",webfree_command))
     app.add_handler(CommandHandler("limit",file_limit_command))
     app.add_handler(CommandHandler(["help","features"],features_page))
