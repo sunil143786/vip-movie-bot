@@ -429,12 +429,23 @@ def apply_media_defaults():
 def active(uid):
     return bool(sql("SELECT id FROM members WHERE id=%s AND expiry>%s",(uid,int(time.time()))))
 
-def home(username,lang="en",mini_url=None):
+def cinema_site_url(uid=None):
+    link=web_portal.url(media_stream.browser_base())
+    if link and uid==ADMIN and not clone_setup.clone_mode():
+        return link+"?owner=1"
+    return link
+
+
+def cinema_site_button(link):
+    return InlineKeyboardButton("🎬 JK CINEMA",url=link,style="success")
+
+
+def home(username,lang="en",site_url=None):
     """Compact two-column Telegram welcome menu."""
     t=lambda en,hi:vip_features.tr(lang,en,hi)
     media_buttons=[]
-    if mini_url:
-        media_buttons.append(mini_app.button(mini_url))
+    if site_url:
+        media_buttons.append(cinema_site_button(site_url))
     if reel_enabled():
         media_buttons.append(InlineKeyboardButton(t("🎞️ REELS","🎞️ रील्स"),callback_data="reelmenu",style="primary"))
     return InlineKeyboardMarkup([
@@ -675,8 +686,9 @@ async def complete_verification(u,c,token):
         keys=[[InlineKeyboardButton("📂 Get File",callback_data=f"movie:{movie_id}")]]
     else:
         keys=[]
-    if not movie_id and not batch_key and mini_app.url(media_stream.browser_base()):
-        keys.append([mini_app.button(mini_app.url(media_stream.browser_base()))])
+    site_url=cinema_site_url(uid)
+    if not movie_id and not batch_key and site_url:
+        keys.append([cinema_site_button(site_url)])
     keys.append([InlineKeyboardButton("🏠 Home",callback_data="home")])
     is_premium=(await asyncio.to_thread(active, uid))
     if not policy[0] or is_premium:
@@ -820,11 +832,11 @@ async def start(u,c):
         photo=os.getenv("WELCOME_PHOTO_ID","").strip()
         if photo:
             try:
-                await u.effective_message.reply_photo(photo,caption=caption,parse_mode="HTML",reply_markup=home(c.bot.username,lang,mini_app.url(media_stream.browser_base())),**media_spoilers.send_kwargs(c,"photo"))
+                await u.effective_message.reply_photo(photo,caption=caption,parse_mode="HTML",reply_markup=home(c.bot.username,lang,cinema_site_url(uid)),**media_spoilers.send_kwargs(c,"photo"))
                 return
             except Exception:
                 logging.warning("Welcome photo unavailable")
-        await u.effective_message.reply_text(caption,parse_mode="HTML",reply_markup=home(c.bot.username,lang,mini_app.url(media_stream.browser_base())))
+        await u.effective_message.reply_text(caption,parse_mode="HTML",reply_markup=home(c.bot.username,lang,cinema_site_url(uid)))
 
 def size_label(size):
     if size is None:
@@ -2435,7 +2447,7 @@ async def buttons(u,c):
     elif d=="trending":
         rows=sql("SELECT c.id,c.name,COUNT(*) FROM movie_popularity p JOIN catalogue c ON c.id=p.movie_id WHERE p.day>=%s GROUP BY c.id,c.name ORDER BY COUNT(*) DESC,c.id DESC LIMIT 10",(int(time.time())//86400-6,))
         if not rows:
-            await q.message.reply_text("No trending files yet.",reply_markup=home(c.bot.username))
+            await q.message.reply_text("No trending files yet.",reply_markup=home(c.bot.username,site_url=cinema_site_url(uid)))
         else:
             await q.message.reply_text("Trending files • last 7 days",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(n[:65]+f" ({count})",callback_data=f"movie:{i}")] for i,n,count in rows]+[[InlineKeyboardButton("Home",callback_data="home")]]))
     elif d=="requestmovie":
@@ -4809,14 +4821,8 @@ async def webpayments_command(u,c):
 
 
 async def mini_app_command(u,c):
-    if not vip_features.private(u):
-        return
-    app_url=mini_app.url(media_stream.browser_base())
-    if not app_url:
-        await u.effective_message.reply_text("Cinema App is temporarily unavailable. Use /search instead.")
-        return
-    await u.effective_message.reply_text("🎬 JK CINEMA CLUB\nBrowse the catalogue, trending files and your saved list.",
-        reply_markup=InlineKeyboardMarkup([[mini_app.button(app_url)]]))
+    # Legacy command aliases now open the standalone website rather than a WebApp.
+    await website_command(u,c)
 
 
 async def file_limit_command(u,c):

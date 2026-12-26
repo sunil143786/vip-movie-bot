@@ -9,7 +9,7 @@ import usage_examples
 MEMBER_SECTIONS = (
     ("🏠 Main menu & search", (
         ("start", "", "Open the welcome menu"),
-        ("app", "", "Open the JK Cinema Mini App"),
+        ("app", "", "Open the JK Cinema browser website"),
         ("website", "", "Get the public JK Cinema website link"),
         ("limit", "", "Check your daily file allowance (15 free; VIP unlimited)"),
         ("help", "", "Show every bot feature"),
@@ -236,7 +236,7 @@ def features_text():
         "✅ Official trailer search\n\n"
         "📂 FILE DELIVERY\n"
         "✅ Telegram file delivery\n"
-        "✅ JK Cinema Mini App • /app\n"
+        "✅ JK Cinema browser website • /app\n"
         "✅ Instagram Reel downloader • paste a public authorized link\n"
         "✅ Auto-delete messages, searches & files\n"
         "✅ Permanent /start welcome & main menu\n"
