@@ -364,18 +364,6 @@ class Portal:
         elif mode=="history":
             join+=" JOIN web_download_history h ON h.movie_id=c.id AND h.account_id=%s";args.append(acct["id"])
             history_column="h.last_requested";order="h.last_requested DESC,c.id DESC"
-        # Use bounded, server-defined filename patterns, never user-supplied regex.
-        quality=data.get("quality","all");language=data.get("language","all");media_type=data.get("type","all");year=data.get("year","all")
-        qualities={"all":"","480p":"480p","720p":"720p","1080p":"1080p","4k":"(4k|2160p|uhd)"}
-        languages={"all":"","hindi":"(hindi|hin)","english":"(english|eng)","dual":"(dual[ ._-]*audio|dual|multi[ ._-]*audio)"}
-        if not all(isinstance(x,str) for x in (quality,language,media_type,year)) or quality not in qualities or language not in languages or media_type not in ("all","movie","series") or (year!="all" and not re.fullmatch(r"(19[0-9]{2}|20[0-9]{2})",year)):
-            return json_response({"error":"Invalid filters."},400)
-        boundary=lambda pattern:"(^|[^[:alnum:]])"+pattern+"([^[:alnum:]]|$)"
-        for pattern in (qualities[quality],languages[language],year if year!="all" else ""):
-            if pattern:where.append("c.name ~* %s");args.append(boundary(pattern))
-        series=boundary("(s[0-9]{1,2}([ ._-]*e[0-9]{1,3})?|season[ ._-]*[0-9]{1,2}|episode[ ._-]*[0-9]{1,3}|ep[ ._-]*[0-9]{1,3}|series)")
-        if media_type!="all":
-            where.append("c.name ~* %s" if media_type=="series" else "NOT (c.name ~* %s)");args.append(series)
         for term in terms:where.append("c.name ILIKE %s");args.append("%"+term+"%")
         rows=await self.db("SELECT c.id,c.name,c.kind,c.file_size,COALESCE(w.position_seconds,0),COALESCE(w.duration_seconds,0),"+history_column+" FROM catalogue c"+join+" WHERE "+" AND ".join(where)+" ORDER BY "+order+" LIMIT %s OFFSET %s",(*args,25,offset))
         return json_response({"items":[{"id":str(mid),"name":str(name or "Untitled")[:220],"size":size,"position":pos,"duration":duration,"last_download":last} for mid,name,kind,size,pos,duration,last in rows[:24]],"more":len(rows)>24 and offset<480})

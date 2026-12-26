@@ -276,19 +276,17 @@ class PortalTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await response.read(),b"google-site-verification: google30b31ce5c2f0cbaa.html")
             portal.db.assert_not_awaited()
 
-    async def test_smart_filters_validated_and_account_scoped(self):
-        db=AsyncMock(return_value=[(42,"Sample.1080p.Hindi.2024.mp4","video",100,20,100,None)])
+    async def test_title_search_and_continue_are_account_scoped(self):
+        db=AsyncMock(return_value=[(42,"Sample.mp4","video",100,20,100,None)])
         portal=p.Portal(NS(),db,BASE,None)
-        result=await portal.catalogue({"id":9},{"quality":"1080p","language":"hindi","type":"movie","year":"2024","mode":"continue","q":"Sample"})
+        result=await portal.catalogue({"id":9},{"mode":"continue","q":"Sample"})
         self.assertEqual(result.status,200)
         sql,args=db.await_args.args
-        self.assertIn("w.account_id=%s",sql);self.assertIn("NOT (c.name ~* %s)",sql)
-        self.assertIn("w.position_seconds>0",sql);self.assertEqual(args[0],9)
-        self.assertTrue(any("1080p" in str(a) for a in args))
-        db.reset_mock()
-        for bad in ({"quality":".*"},{"year":"202A"},{"language":[]},{"type":"x"}):
-            self.assertEqual((await portal.catalogue({"id":9},bad)).status,400)
-        db.assert_not_awaited()
+        self.assertIn("w.account_id=%s",sql)
+        self.assertIn("w.position_seconds>0",sql)
+        self.assertIn("c.name ILIKE %s",sql)
+        self.assertEqual(args[0],9)
+        self.assertIn("%sample%",args)
 
     async def test_history_and_progress_are_account_scoped(self):
         db=AsyncMock(return_value=[])
@@ -329,7 +327,7 @@ class PortalTests(unittest.IsolatedAsyncioTestCase):
         async with TestClient(TestServer(app)) as c:
             page=await c.get("/cinema")
             self.assertIn("manifest-src 'self'",page.headers["Content-Security-Policy"])
-            self.assertIn("Smart Filters",await page.text())
+            self.assertNotIn("Smart Filters",await page.text())
             manifest=await c.get("/cinema/manifest.webmanifest")
             self.assertEqual(manifest.status,200)
             self.assertEqual((await manifest.json(content_type=None))["start_url"],"/cinema")

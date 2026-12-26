@@ -558,6 +558,6 @@ Unlisted legacy admin recovery commands in private chat only: `/ads`, `/adreject
 
 ### JK Cinema web library
 
-Smart Filters combine filename-based quality, language, type and year with title search and library tabs. Series and years are inferred from filenames, not a verified metadata source. Continue Watching saves playback position to the signed-in website account; Download History lists authorized download requests since this update (not completed transfers). Private Owner shows aggregate website metrics only to the linked primary owner. Install App uses the browser's install or home-screen feature and requires internet for media. Existing verification, VIP rules and daily quota still apply, including new playback grants.
+Continue Watching saves playback position to the signed-in website account; Download History lists authorized download requests since this update (not completed transfers). Private Owner shows aggregate website metrics only to the linked primary owner. Install App uses the browser's install or home-screen feature and requires internet for media. Existing verification, VIP rules and daily quota still apply, including new playback grants.
 
 Members can message support from the website. The primary owner can open Support Inbox from Private Owner or Support, read member threads, and reply. Conversations are account-scoped, text-only, and refresh while open. The latest 100 messages appear in each thread.
