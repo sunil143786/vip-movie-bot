@@ -70,7 +70,7 @@ async function load(reset=true){
 async function verify(){
  showModal("Free verification");content.append(node("p","Complete one verification to unlock free streaming and downloads. VIP members skip this step.","note"));const start=btn("START VERIFICATION →",async()=>{
   start.disabled=true;try{const r=await api({action:"verify"});if(r.ok){await refreshProfile();mstatus.textContent="Access is verified.";return}const u=new URL(r.url);if(u.protocol!=="https:"||!["softurl.in","www.softurl.in"].includes(u.hostname))throw new Error("Invalid verification link.");window.location.assign(u.href)}catch(e){mstatus.textContent=e.message}finally{start.disabled=false}
- },"primary");content.append(start)
+ },"secondary");const choices=node("div",undefined,"account-tools");choices.append(start,btn("◆ GET VIP — SKIP VERIFICATION",plans,"primary"));content.append(choices)
 }
 async function quote(plan){
  try{const r=await api({action:"quote",plan});showModal("BharatPe payment");const pic=node("img",undefined,"qr");pic.src=r.qr;pic.alt="Merchant payment QR";const instructions=node("p","Amount: ₹"+r.price+" • "+r.days+" days. Pay the exact amount only after checking the recipient. Enter the actual 12-digit UTR/RRN from your receipt. VIP activates after admin approval.","note");
