@@ -12,12 +12,15 @@ import os
 import re
 import signal
 import time
+from collections import OrderedDict
+from contextlib import asynccontextmanager
 from urllib.parse import quote,urlparse
 
 from aiohttp import web
 
 CHUNK=1024*1024
-MAX_STREAMS=2
+MAX_STREAMS=3
+CACHE_CHUNKS=16
 FIRST_CHUNK_TIMEOUT=45
 OPEN_RANGE_BUDGET=65
 RETRY_BACKOFF=0.35
@@ -132,6 +135,23 @@ def media_headers(name,kind,size,start,end,partial,attachment=False):
     return headers
 
 
+async def while_connected(request,awaitable):
+    """Cancel a slow read when a seek or tab close abandons the HTTP request."""
+    task=asyncio.ensure_future(awaitable)
+    try:
+        while True:
+            done,_=await asyncio.wait((task,),timeout=0.25)
+            if done:
+                return task.result()
+            transport=request.transport
+            if transport is None or transport.is_closing():
+                raise asyncio.CancelledError()
+    finally:
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task,return_exceptions=True)
+
+
 async def range_chunks(client,file_id,size,start,end):
     """Slice an inclusive HTTP byte interval from fixed MTProto chunks."""
     first=start//CHUNK
@@ -166,6 +186,44 @@ class StreamService:
         self.mt=None
         self.lock=asyncio.Lock()
         self.slots=asyncio.Semaphore(MAX_STREAMS)
+        self.chunk_cache=OrderedDict()
+
+    @asynccontextmanager
+    async def stream_slot(self):
+        try:
+            await asyncio.wait_for(self.slots.acquire(),timeout=4)
+        except TimeoutError:
+            raise web.HTTPServiceUnavailable(text="Stream slots are busy. Try again shortly.",headers={"Retry-After":"3"})
+        try:
+            yield
+        finally:
+            self.slots.release()
+
+    async def cached_range(self,client,candidate,fid,size,start,end):
+        """Cache at most sixteen aligned chunks in memory, after authorization."""
+        key=digest(fid)
+        index=start//CHUNK
+        last=end//CHUNK
+        while index<=last:
+            cached=self.chunk_cache.get((key,index))
+            if cached is not None:
+                self.chunk_cache.move_to_end((key,index))
+                yield cached[max(0,start-index*CHUNK):min(len(cached),end-index*CHUNK+1)]
+                index+=1
+                continue
+            # Read aligned full chunks, so a nearby seek can reuse them.
+            upstream=range_chunks(client,candidate,size,index*CHUNK,min(size-1,(last+1)*CHUNK-1))
+            try:
+                async for chunk in upstream:
+                    self.chunk_cache[(key,index)]=chunk
+                    self.chunk_cache.move_to_end((key,index))
+                    while len(self.chunk_cache)>CACHE_CHUNKS:
+                        self.chunk_cache.popitem(last=False)
+                    yield chunk[max(0,start-index*CHUNK):min(len(chunk),end-index*CHUNK+1)]
+                    index+=1
+            finally:
+                await upstream.aclose()
+            return
 
     async def get_client(self):
         async with self.lock:
@@ -289,7 +347,7 @@ class StreamService:
             if remaining<=0:
                 break
             candidate=candidates.pop(0)
-            iterator=range_chunks(client,candidate,size,start,end)
+            iterator=self.cached_range(client,candidate,fid,size,start,end)
             try:
                 first=await asyncio.wait_for(anext(iterator),timeout=min(FIRST_CHUNK_TIMEOUT,remaining))
                 return iterator,first
@@ -330,13 +388,11 @@ class StreamService:
             await response.prepare(request)
             await response.write_eof()
             return response
-        if self.slots.locked():
-            raise web.HTTPServiceUnavailable(text="Both stream slots are busy. Try again shortly.",headers={"Retry-After":"5"})
-        async with self.slots:
+        async with self.stream_slot():
             iterator=None
             try:
                 client=await self.get_client()
-                iterator,first=await self.open_range(client,fid,kind,size,start,end)
+                iterator,first=await while_connected(request,self.open_range(client,fid,kind,size,start,end))
             except asyncio.CancelledError:
                 if iterator is not None:
                     await iterator.aclose()
@@ -351,7 +407,7 @@ class StreamService:
                 await asyncio.wait_for(response.write(first),timeout=40)
                 while True:
                     try:
-                        chunk=await asyncio.wait_for(anext(iterator),timeout=60)
+                        chunk=await while_connected(request,asyncio.wait_for(anext(iterator),timeout=60))
                     except StopAsyncIteration:
                         break
                     await asyncio.wait_for(response.write(chunk),timeout=40)

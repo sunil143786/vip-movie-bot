@@ -47,6 +47,7 @@ def setup(sql):
     sql("CREATE TABLE IF NOT EXISTS web_download_grants (digest TEXT PRIMARY KEY, account_id BIGINT NOT NULL REFERENCES web_accounts(id) ON DELETE CASCADE, movie_id BIGINT NOT NULL REFERENCES catalogue(id) ON DELETE CASCADE, file_digest TEXT NOT NULL, expires BIGINT NOT NULL)")
     sql("CREATE INDEX IF NOT EXISTS web_download_grants_expiry ON web_download_grants(expires)")
     sql("ALTER TABLE web_download_grants ADD COLUMN IF NOT EXISTS download_logged BOOLEAN NOT NULL DEFAULT FALSE")
+    sql("CREATE TABLE IF NOT EXISTS web_external_grants (digest TEXT PRIMARY KEY, parent_digest TEXT NOT NULL REFERENCES web_download_grants(digest) ON DELETE CASCADE, session_digest TEXT NOT NULL REFERENCES web_sessions(digest) ON DELETE CASCADE, expires BIGINT NOT NULL, UNIQUE(parent_digest,session_digest))")
     sql("CREATE TABLE IF NOT EXISTS web_watch_progress (account_id BIGINT NOT NULL REFERENCES web_accounts(id) ON DELETE CASCADE, movie_id BIGINT NOT NULL REFERENCES catalogue(id) ON DELETE CASCADE, source_file_id TEXT NOT NULL, position_seconds INT NOT NULL, duration_seconds INT NOT NULL, updated BIGINT NOT NULL, PRIMARY KEY(account_id,movie_id))")
     sql("CREATE INDEX IF NOT EXISTS web_watch_recent ON web_watch_progress(account_id,updated DESC)")
     sql("CREATE TABLE IF NOT EXISTS web_download_history (account_id BIGINT NOT NULL REFERENCES web_accounts(id) ON DELETE CASCADE, movie_id BIGINT NOT NULL REFERENCES catalogue(id) ON DELETE CASCADE, last_requested BIGINT NOT NULL, requests BIGINT NOT NULL DEFAULT 1, PRIMARY KEY(account_id,movie_id))")
@@ -269,6 +270,9 @@ class Portal:
             await self.db("DELETE FROM web_verify_tokens WHERE account_id=%s",(acct["id"],))
             await self.db("INSERT INTO web_verify_tokens(digest,account_id,expires) VALUES (%s,%s,%s)",(digest(raw),acct["id"],now+1800))
             return json_response({"url":link})
+        if action=="external_player":
+            if not self.stream or protected or not stream or (verify and not vip and acct["verified"]<=now):return json_response({"error":"Access unavailable."},403)
+            return await self.external_player(acct,data,digest(request.cookies[COOKIE]))
         if action=="progress":
             if protected or not stream or (verify and not vip and acct["verified"]<=now):return json_response({"error":"Access unavailable."},403)
             return await self.save_progress(acct,data)
@@ -413,6 +417,51 @@ class Portal:
         if not granted:return json_response({"code":"limit","error":"Daily limit reached or access changed. Refresh your account or get VIP."},403)
         return json_response({"url":"/webdownload/"+raw,"stream_url":"/webmedia/"+raw,"expires":now+GRANT_TTL})
 
+    async def external_player(self,acct,data,session_digest):
+        # External players cannot carry the website cookie. Issue a distinct,
+        # short-lived bearer link scoped to this paid/verified grant and session.
+        from media_stream import media_type,eligible,VIDEO_TYPES
+        token=data.get("token")
+        if not isinstance(token,str) or not TOKEN.fullmatch(token):return json_response({"error":"Invalid playback link."},400)
+        if not self.rate(("external-player",acct["id"]),10):return json_response({"error":"Wait before creating another player link."},429)
+        now=int(time.time());raw=secrets.token_urlsafe(32)
+        rows=await self.db("SELECT c.name,c.file_id,c.kind,c.file_size,g.file_digest FROM web_download_grants g JOIN catalogue c ON c.id=g.movie_id WHERE g.digest=%s AND g.account_id=%s AND g.expires>%s",(digest(token),acct["id"],now))
+        if not rows:return json_response({"error":"Playback link expired."},403)
+        name,fid,kind,size,expected=rows[0]
+        if not fid or digest(fid)!=expected or not eligible(name,kind,size):return json_response({"error":"File unavailable."},403)
+        issued=await self.db("INSERT INTO web_external_grants(digest,parent_digest,session_digest,expires) "
+            "SELECT %s,g.digest,s.digest,LEAST(g.expires,s.expires,%s) FROM web_download_grants g JOIN web_sessions s ON s.account_id=g.account_id "
+            "WHERE g.digest=%s AND g.account_id=%s AND s.digest=%s AND g.expires>%s AND s.expires>%s "
+            "ON CONFLICT(parent_digest,session_digest) DO UPDATE SET digest=EXCLUDED.digest,expires=EXCLUDED.expires RETURNING expires",
+            (digest(raw),now+GRANT_TTL,digest(token),acct["id"],session_digest,now,now))
+        if not issued:return json_response({"error":"Playback link expired."},403)
+        ext=next((ext for ext,typ in VIDEO_TYPES.items() if typ==media_type(name,kind)),".mp4")
+        return json_response({"url":"/externalmedia/"+raw+"/video"+ext,"expires":issued[0][0]})
+
+    async def authorize_external(self,request):
+        from media_stream import eligible
+        token=request.match_info["token"]
+        if not TOKEN.fullmatch(token):raise web.HTTPNotFound(text="Invalid player link.")
+        now=int(time.time())
+        rows=await self.db("SELECT a.id,a.username,a.telegram_uid,a.vip_expiry,a.verified_until,a.disabled,"
+            "CASE WHEN m.expiry=a.vip_reset_expiry THEN 0 ELSE m.expiry END,EXISTS(SELECT 1 FROM banned_users b WHERE b.uid=a.telegram_uid),"
+            "c.name,c.file_id,c.kind,c.file_size,g.file_digest FROM web_external_grants e "
+            "JOIN web_download_grants g ON g.digest=e.parent_digest JOIN web_accounts a ON a.id=g.account_id "
+            "JOIN web_sessions s ON s.digest=e.session_digest AND s.account_id=a.id JOIN catalogue c ON c.id=g.movie_id "
+            "LEFT JOIN members m ON m.id=a.telegram_uid WHERE e.digest=%s AND e.expires>%s AND g.expires>%s AND s.expires>%s "
+            "AND (s.owner_passcode_hash IS NULL OR EXISTS(SELECT 1 FROM web_owner_passcodes p WHERE p.owner_uid=a.telegram_uid AND p.password_hash=s.owner_passcode_hash))",(digest(token),now,now,now))
+        if not rows:raise web.HTTPNotFound(text="Player link expired. Reopen JK Cinema.")
+        acct=account_state(rows[0][:8])
+        protected,verify,_,stream,free=await self.access(acct)
+        name,fid,kind,size,expected=rows[0][8:]
+        if acct["blocked"] or protected or not stream or (verify and acct["expiry"]<=now and acct["verified"]<=now) or not fid or digest(fid)!=expected or not eligible(name,kind,size):
+            raise web.HTTPForbidden(text="Playback access expired.")
+        return name,fid,kind,size
+
+    async def external_transfer(self,request):
+        if not self.stream:raise web.HTTPServiceUnavailable(text="Playback unavailable.")
+        return await self.stream.transfer(request,authorize=self.authorize_external)
+
     async def authorize(self,request):
         from media_stream import eligible
         token=request.match_info["token"]
@@ -533,7 +582,7 @@ class Portal:
                 body=body.replace("<!--CANONICAL-->",canonical)
             return web.Response(text=body,content_type=kind,headers=headers)
         async def robots(request):
-            text="User-agent: *\nAllow: /cinema\nDisallow: /cinema/api\nDisallow: /cinema/auth\nDisallow: /cinema/qr\nDisallow: /cinema/verify/\nDisallow: /app\nDisallow: /webdownload/\nDisallow: /webmedia/\nDisallow: /download/\nDisallow: /media/\nDisallow: /watch/\nDisallow: /telegram\nSitemap: "+self.base+"/sitemap.xml\n"
+            text="User-agent: *\nAllow: /cinema\nDisallow: /cinema/api\nDisallow: /cinema/auth\nDisallow: /cinema/qr\nDisallow: /cinema/verify/\nDisallow: /app\nDisallow: /webdownload/\nDisallow: /webmedia/\nDisallow: /externalmedia/\nDisallow: /download/\nDisallow: /media/\nDisallow: /watch/\nDisallow: /telegram\nSitemap: "+self.base+"/sitemap.xml\n"
             return web.Response(text=text,content_type="text/plain")
         async def sitemap(request):
             body='<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>'+html.escape(self.base+"/cinema")+'</loc></url></urlset>'
@@ -551,6 +600,7 @@ class Portal:
         application.router.add_get("/cinema/verify/{token}",self.verification_return)
         application.router.add_get("/webdownload/{token}",self.transfer)
         application.router.add_get("/webmedia/{token}",self.transfer)
+        application.router.add_get("/externalmedia/{token}/{filename}",self.external_transfer)
 
 async def link_account(db,uid,raw):
     if not TOKEN.fullmatch(raw):return False

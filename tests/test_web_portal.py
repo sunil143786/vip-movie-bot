@@ -337,3 +337,91 @@ class PortalTests(unittest.IsolatedAsyncioTestCase):
                 icon=await c.get(f"/cinema/icon-{n}.png")
                 self.assertEqual(icon.content_type,"image/png")
                 self.assertTrue((await icon.read()).startswith(b"\x89PNG"))
+
+    async def test_external_player_uses_existing_grant_and_session(self):
+        import json
+        token="x"*43
+        db=AsyncMock(side_effect=[[("sample.mkv","fid","document",100,p.digest("fid"))],[(12345,)]])
+        portal=p.Portal(NS(),db,BASE,NS())
+        response=await portal.external_player({"id":7},{"token":token},"session-digest")
+        self.assertEqual(response.status,200)
+        result=json.loads(response.text)
+        self.assertRegex(result["url"],r"^/externalmedia/[A-Za-z0-9_-]{43}/video\.mkv$")
+        sql,args=db.await_args.args
+        self.assertIn("g.account_id=%s",sql);self.assertIn("s.digest=%s",sql)
+        self.assertIn("LEAST(g.expires,s.expires",sql)
+        self.assertEqual(args[2:5],(p.digest(token),7,"session-digest"))
+        self.assertNotIn("daily_file_quota",sql)
+        db.reset_mock();db.side_effect=None;db.return_value=[]
+        self.assertEqual((await portal.external_player({"id":7},{"token":token},"session-digest")).status,403)
+        self.assertEqual(db.await_count,1)
+
+    async def test_external_authorization_rechecks_revocation_and_access(self):
+        token="b"*43
+        row=(7,"member",None,9999999999,0,False,None,False,"sample.mkv","fid","document",100,p.digest("fid"))
+        db=AsyncMock(return_value=[row])
+        portal=p.Portal(NS(),db,BASE,NS())
+        portal.access=AsyncMock(return_value=(False,True,24,True,False))
+        req=NS(match_info={"token":token})
+        self.assertEqual(await portal.authorize_external(req),("sample.mkv","fid","document",100))
+        sql,args=db.await_args.args
+        self.assertIn("JOIN web_sessions",sql);self.assertIn("g.expires>%s",sql);self.assertEqual(args[0],p.digest(token))
+        portal.access.return_value=(True,True,24,True,False)
+        with self.assertRaises(web.HTTPForbidden):await portal.authorize_external(req)
+        db.return_value=[]
+        with self.assertRaises(web.HTTPNotFound):await portal.authorize_external(req)
+
+    async def test_external_endpoint_uses_own_authorizer(self):
+        stream=NS(transfer=AsyncMock(return_value=web.Response(text="media")))
+        portal=p.Portal(NS(),AsyncMock(),BASE,stream)
+        app=web.Application();portal.attach(app)
+        async with TestClient(TestServer(app)) as client:
+            response=await client.get("/externalmedia/"+"a"*43+"/video.mkv")
+            self.assertEqual(response.status,200)
+            self.assertEqual(stream.transfer.await_args.kwargs["authorize"],portal.authorize_external)
+
+    async def test_seek_cache_exact_ranges_and_cancelled_reader(self):
+        import media_stream as m
+        payload=b"A"*m.CHUNK+b"B"*m.CHUNK+b"tail"
+        calls=[]
+        async def stream_media(fid,offset,limit):
+            calls.append((fid,offset,limit))
+            for i in range(offset,offset+limit):yield payload[i*m.CHUNK:(i+1)*m.CHUNK]
+        svc=m.StreamService(NS(),AsyncMock(),1)
+        client=NS(stream_media=stream_media)
+        first=b"".join([x async for x in svc.cached_range(client,"fid","fid",len(payload),m.CHUNK-5,m.CHUNK+7)])
+        self.assertEqual(first,payload[m.CHUNK-5:m.CHUNK+8])
+        again=b"".join([x async for x in svc.cached_range(client,"fid","fid",len(payload),m.CHUNK+2,m.CHUNK+5)])
+        self.assertEqual(again,b"BBBB");self.assertEqual(len(calls),1)
+        tail=b"".join([x async for x in svc.cached_range(client,"fid","fid",len(payload),2*m.CHUNK, len(payload)-1)])
+        self.assertEqual(tail,b"tail");self.assertEqual(len(calls),2)
+        ended=asyncio.Event()
+        async def slow():
+            try:await asyncio.sleep(60)
+            finally:ended.set()
+        with self.assertRaises(asyncio.CancelledError):
+            await m.while_connected(NS(transport=None),slow())
+        self.assertTrue(ended.is_set())
+
+    async def test_real_range_transfer_returns_correct_seek_bytes(self):
+        import media_stream as m
+        payload=b"abcdefghijklmnopqrstuvwxyz"
+        async def generate(fid,offset,limit):
+            yield payload
+        svc=m.StreamService(NS(),AsyncMock(),1)
+        svc.get_client=AsyncMock(return_value=NS(stream_media=generate))
+        authorize=AsyncMock(return_value=("sample.mp4","fid","video",len(payload)))
+        app=web.Application()
+        async def transfer(request):return await svc.transfer(request,authorize=authorize)
+        app.router.add_get("/test",transfer)
+        async with TestClient(TestServer(app)) as client:
+            head=await client.head("/test")
+            self.assertEqual(head.status,200)
+            self.assertEqual(head.headers["Accept-Ranges"],"bytes")
+            for start,end in [(4,8),(15,20)]:
+                response=await client.get("/test",headers={"Range":f"bytes={start}-{end}"})
+                self.assertEqual(response.status,206)
+                self.assertEqual(response.headers["Content-Range"],f"bytes {start}-{end}/{len(payload)}")
+                self.assertEqual(await response.read(),payload[start:end+1])
+        self.assertEqual(len(svc.chunk_cache),1)
+        self.assertEqual(authorize.await_count,3)
