@@ -686,6 +686,27 @@ class PortalTests(unittest.IsolatedAsyncioTestCase):
         await reader.close()
         self.assertEqual(reader.sessions,{})
 
+    async def test_public_share_qr_uses_configured_website_only(self):
+        from unittest.mock import patch
+        from io import BytesIO
+        from PIL import Image
+        portal=p.Portal(NS(),AsyncMock(),BASE,None)
+        app=web.Application();portal.attach(app)
+        async with TestClient(TestServer(app)) as c:
+            with patch.object(p,"website_qr_png",wraps=p.website_qr_png) as encode:
+                response=await c.get("/cinema/share-qr.png?url=https://invalid.example&token=private")
+                self.assertEqual(response.status,200)
+                self.assertEqual(response.content_type,"image/png")
+                encode.assert_called_once_with(BASE+"/cinema")
+                with Image.open(BytesIO(await response.read())) as img:
+                    self.assertEqual(img.width,img.height)
+                    self.assertGreaterEqual(img.width,290)
+                    self.assertEqual(img.getpixel((0,0)),255)
+                    self.assertEqual(img.getpixel((40,40)),0)
+            js=await (await c.get("/cinema/app.js")).text()
+            self.assertIn('tools.append(btn("▦ SHARE WEBSITE QR",shareWebsiteQR,"primary"))',js)
+            self.assertIn('save.download="JK-Cinema-Club-QR.png"',js)
+
     async def test_music_cover_and_payment_support_assets(self):
         portal=p.Portal(NS(),AsyncMock(),BASE,None)
         app=web.Application();portal.attach(app)

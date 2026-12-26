@@ -217,3 +217,10 @@ dialog.vip-payment-modal{--ticket-dark:#0a0e16;background:radial-gradient(ellips
 .payment-support{width:100%;border-color:#967544;color:#f5d483;background:#181b23;min-height:42px}
 .payment-warning{color:#d4c4a8;text-align:center;font-size:11px;line-height:1.4;margin:0}
 @media(min-width:420px){dialog.vip-payment-modal{padding:22px}.payment-steps{font-size:13px}}
+
+/* Public website QR, separate from the merchant payment QR. */
+.share-qr-view{display:grid;gap:12px;text-align:center;padding:5px 0}
+.share-qr-brand{font:700 21px/1.1 Georgia,serif;letter-spacing:.6px;color:#f5d181}
+.share-qr-view .note{margin:0}.share-website-qr{display:block;margin:3px auto;width:min(100%,272px);height:auto;aspect-ratio:1;background:#fff;image-rendering:pixelated;border:5px solid white;border-radius:10px}
+.share-qr-link{font-size:12px;color:#c9bb99;overflow-wrap:anywhere;margin:0}
+.share-qr-view>a{text-decoration:none;text-align:center}.share-qr-view .primary,.share-qr-view .secondary{width:100%;min-height:42px}

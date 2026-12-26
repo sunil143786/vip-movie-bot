@@ -11,6 +11,7 @@ import secrets
 import time
 from collections import OrderedDict,deque
 from pathlib import Path
+from functools import lru_cache
 from urllib.parse import urlparse
 import httpx
 from aiohttp import web
@@ -18,6 +19,25 @@ import daily_quota
 import price_settings
 import web_push
 import verification_log
+
+@lru_cache(maxsize=8)
+def website_qr_png(url):
+    """Generate a standard, locally-rendered QR for the configured public URL."""
+    from io import BytesIO
+    from PIL import Image,ImageDraw
+    from reportlab.graphics.barcode.qrencoder import QRCode,QRErrorCorrectLevel
+    code=QRCode(None,QRErrorCorrectLevel.M)
+    code.addData(url);code.make()
+    border=4;scale=10;side=(code.moduleCount+2*border)*scale
+    image=Image.new("1",(side,side),1)
+    draw=ImageDraw.Draw(image)
+    for y,row in enumerate(code.modules):
+        for x,filled in enumerate(row):
+            if filled:
+                left=(x+border)*scale;top=(y+border)*scale
+                draw.rectangle((left,top,left+scale-1,top+scale-1),fill=0)
+    out=BytesIO();image.save(out,format="PNG")
+    return out.getvalue()
 
 ROOT=Path(__file__).resolve().parent
 HEADERS={"Cache-Control":"private, no-store","Referrer-Policy":"no-referrer","X-Content-Type-Options":"nosniff","X-Robots-Tag":"noindex, nofollow"}
@@ -701,6 +721,20 @@ class Portal:
         await self.db("INSERT INTO web_quotes(account_id,plan,price,days,expires) VALUES (%s,%s,%s,%s,%s) ON CONFLICT(account_id) DO UPDATE SET plan=EXCLUDED.plan,price=EXCLUDED.price,days=EXCLUDED.days,expires=EXCLUDED.expires",(acct["id"],key,price,days,int(time.time())+86400))
         return json_response({"price":price,"days":days,"qr":"/cinema/qr"})
 
+    async def share_qr(self,request):
+        # Public discovery URL only. No payment, private token, user ID or
+        # request-supplied destination is encoded; no third-party QR service.
+        url=self.base.rstrip("/")+"/cinema"
+        try:
+            parsed=urlparse(url)
+            if parsed.scheme!="https" or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment:
+                raise ValueError()
+            png=await asyncio.to_thread(website_qr_png,url)
+        except Exception:
+            raise web.HTTPServiceUnavailable(text="Website QR is temporarily unavailable.") from None
+        headers=dict(HEADERS);headers["Cache-Control"]="public, max-age=3600"
+        return web.Response(body=png,content_type="image/png",headers=headers)
+
     async def qr(self,request):
         acct=await self.account(request)
         if not acct or acct["blocked"] or not qr_enabled():raise web.HTTPForbidden()
@@ -913,6 +947,7 @@ class Portal:
         application.router.add_post("/cinema/auth",self.auth)
         application.router.add_post("/cinema/api",self.api)
         application.router.add_get("/cinema/qr",self.qr)
+        application.router.add_get("/cinema/share-qr.png",self.share_qr)
         application.router.add_get("/cinema/verify/{token}",self.verification_return)
         application.router.add_get("/webdownload/{token}",self.transfer)
         application.router.add_get("/webmedia/{token}",self.transfer)

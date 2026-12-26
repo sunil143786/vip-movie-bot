@@ -253,11 +253,27 @@ async function logout(){
  finally{$("logout").disabled=false}
 }
 $("logout").addEventListener("click",logout);
+function shareWebsiteQR(){
+ if(!profile)return;
+ showModal("Share Website QR");
+ const canonical=document.querySelector('link[rel="canonical"]')?.href||location.origin+"/cinema";
+ const view=node("div",undefined,"share-qr-view"),brand=node("strong","JK CINEMA CLUB","share-qr-brand");
+ const qr=node("img",undefined,"share-website-qr");qr.alt="QR code for the public JK Cinema Club website";
+ const save=node("a","↓ DOWNLOAD QR","primary");save.href="/cinema/share-qr.png";save.download="JK-Cinema-Club-QR.png";save.hidden=true;
+ qr.addEventListener("load",()=>{save.hidden=false});
+ qr.addEventListener("error",()=>{mstatus.textContent="QR unavailable. You can still copy the website link.";save.hidden=true;qr.hidden=true});
+ const link=node("p",canonical,"share-qr-link");
+ const copy=btn("COPY WEBSITE LINK",async()=>{try{await navigator.clipboard.writeText(canonical);mstatus.textContent="Website link copied."}catch{mstatus.textContent=canonical}},"secondary");
+ view.append(brand,node("p","Scan with your phone camera to open the website. No Telegram required.","note"),qr,link,save,copy);
+ if(navigator.share)view.append(btn("SHARE WEBSITE",async()=>{try{await navigator.share({title:"JK Cinema Club",url:canonical})}catch(e){if(e.name!=="AbortError")mstatus.textContent="Sharing unavailable. Copy the link instead."}}));
+ view.append(btn("← MY ACCOUNT",account));content.append(view);qr.src="/cinema/share-qr.png";
+}
 function account(){
  showModal("My account");content.append(node("div",profile.username,"status-pill"),node("p",profile.free_mode?"Website free mode is active":profile.vip?"VIP active until "+new Date(profile.expiry*1000).toLocaleString():"Free membership","note"));
  const tools=node("div",undefined,"account-tools");
  if(profile.linked)tools.append(node("p","✓ Telegram account linked. VIP and file allowance are shared.","note"));
  else tools.append(btn("LINK MY TELEGRAM BOT",async()=>{try{const r=await api({action:"link"});const u=new URL(r.url);if(u.protocol!=="https:"||u.hostname!=="t.me")throw new Error("Invalid link.");const a=node("a","OPEN TELEGRAM TO LINK →","primary");a.href=u.href;a.target="_blank";a.rel="noopener";tools.append(a);mstatus.textContent="Tap the link, complete linking in the bot, then refresh."}catch(e){mstatus.textContent=e.message}}));
+ tools.append(btn("▦ SHARE WEBSITE QR",shareWebsiteQR,"primary"));
  tools.append(btn("SHARE WEBSITE LINK",async()=>{try{await navigator.clipboard.writeText(location.origin+"/cinema");mstatus.textContent="Website link copied."}catch{mstatus.textContent=location.origin+"/cinema"}}));
  tools.append(btn("REFRESH MEMBERSHIP",async()=>{try{await refreshProfile();account()}catch(e){mstatus.textContent=e.message}}));
  tools.append(btn("APP & NOTIFICATION OPTIONS",()=>{modal.close();const settings=document.querySelector(".royal-settings");settings.open=true;settings.scrollIntoView({block:"center"})}));tools.append(btn("SIGN OUT",logout));content.append(tools)

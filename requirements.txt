@@ -9,3 +9,5 @@ cryptography>=44,<50
 yt-dlp>=2025.12.8,<2027
 
 pywebpush>=2,<3
+
+reportlab>=4.4,<5
