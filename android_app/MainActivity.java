@@ -8,6 +8,7 @@ import android.net.Uri;
 import android.graphics.Color;
 import android.widget.TextView;
 import android.view.Gravity;
+import android.view.View;
 
 /** Minimal launcher: use the user's browser for secure login and media playback. */
 public final class MainActivity extends Activity {
@@ -34,7 +35,9 @@ public final class MainActivity extends Activity {
             message.setTextSize(19);
             message.setGravity(Gravity.CENTER);
             message.setPadding(32,32,32,32);
-            message.setOnClickListener(v -> openCinema());
+            message.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) { openCinema(); }
+            });
             setContentView(message);
         }
     }
