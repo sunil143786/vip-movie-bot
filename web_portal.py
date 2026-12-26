@@ -81,6 +81,10 @@ def account_state(row):
 class Portal:
     def __init__(self,bot,db,base,stream):
         self.bot,self.db,self.base,self.stream=bot,db,base,stream
+        try:
+            self.owner_id=int(os.getenv("ADMIN_ID","0"))
+        except ValueError:
+            self.owner_id=0
         self.auth_slots=asyncio.Semaphore(2)
         self.limits=OrderedDict()
         self.qr_cache=None
@@ -213,11 +217,16 @@ class Portal:
         rows=await self.db("SELECT v.enabled,v.hours,w.free_mode FROM verification_settings v CROSS JOIN web_access_settings w WHERE v.id=1 AND w.id=1")
         verify,hours,free=rows[0] if rows else (True,0,False)
         remaining=None if vip or free else await daily_quota.remaining(self.db,acct["quota_uid"])
-        stats=await self.db("SELECT (SELECT COUNT(*) FROM web_accounts WHERE NOT disabled),COUNT(DISTINCT s.account_id),COUNT(DISTINCT CASE WHEN s.last_seen>%s THEN s.account_id END) FROM web_sessions s JOIN web_accounts a ON a.id=s.account_id WHERE NOT a.disabled AND s.expires>%s",(now-300,now))
-        registered,signed_in,online=stats[0] if stats else (0,0,0)
-        return json_response({"free_mode":free,"registered":registered,"signed_in":signed_in,"online":online,"username":acct["username"],"linked":bool(acct["uid"]),"vip":vip,"expiry":acct["expiry"],
+        payload={"free_mode":free,"username":acct["username"],"linked":bool(acct["uid"]),"vip":vip,"expiry":acct["expiry"],
             "verified":vip or free or not verify or acct["verified"]>now,"verify_hours":hours,"remaining":remaining,"limit":daily_quota.LIMIT,
-            "payment":qr_enabled() and not free})
+            "payment":qr_enabled() and not free}
+        # Only the primary owner can see aggregate member/session counts. A
+        # verified Telegram account link is required; ordinary users never receive the data.
+        if self.owner_id>0 and acct["uid"]==self.owner_id and not acct.get("blocked",False):
+            stats=await self.db("SELECT (SELECT COUNT(*) FROM web_accounts WHERE NOT disabled),COUNT(DISTINCT s.account_id),COUNT(DISTINCT CASE WHEN s.last_seen>%s THEN s.account_id END) FROM web_sessions s JOIN web_accounts a ON a.id=s.account_id WHERE NOT a.disabled AND s.expires>%s",(now-300,now))
+            registered,signed_in,online=stats[0] if stats else (0,0,0)
+            payload["owner_stats"]={"registered":registered,"signed_in":signed_in,"online":online}
+        return json_response(payload)
 
     async def catalogue(self,acct,data):
         q=data.get("q","");mode=data.get("mode","latest");offset=data.get("offset",0)

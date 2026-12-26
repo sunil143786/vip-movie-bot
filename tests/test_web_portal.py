@@ -75,9 +75,10 @@ class PortalTests(unittest.IsolatedAsyncioTestCase):
         import json
         db=AsyncMock(side_effect=[[(False,12,False)],[(3,)],[(20,11,4)]])
         portal=p.Portal(NS(),db,BASE,None)
-        reply=await portal.profile({"username":"sample","uid":None,"expiry":0,"verified":0,"quota_uid":-7})
+        portal.owner_id=202
+        reply=await portal.profile({"username":"sample","uid":202,"expiry":0,"verified":0,"quota_uid":202})
         result=json.loads(reply.text)
-        self.assertEqual((result["registered"],result["signed_in"],result["online"]),(20,11,4))
+        self.assertEqual(result["owner_stats"],{"registered":20,"signed_in":11,"online":4})
         self.assertEqual(result["remaining"],12)
 
     async def test_media_grant_returns_both_routes_with_same_token(self):
@@ -99,7 +100,7 @@ class PortalTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_free_mode_no_quota_or_verification(self):
         import json
-        db=AsyncMock(side_effect=[[(True,12,True)],[(20,11,4)]])
+        db=AsyncMock(side_effect=[[(True,12,True)]])
         portal=p.Portal(NS(),db,BASE,None)
         reply=await portal.profile({"username":"sample","uid":None,"expiry":0,"verified":0,"quota_uid":-7})
         result=json.loads(reply.text)
@@ -126,3 +127,17 @@ class PortalTests(unittest.IsolatedAsyncioTestCase):
         result=await p.set_web_price(db,["21","oops","81","149","349","599"])
         self.assertIn("Invalid",result)
         db.assert_not_awaited()
+
+    async def test_owner_stats_not_returned_to_other_accounts(self):
+        import json
+        for uid in (None,203):
+            db=AsyncMock(side_effect=[[(False,12,False)],[(3,)]])
+            portal=p.Portal(NS(),db,BASE,None)
+            portal.owner_id=202
+            reply=await portal.profile({"username":"member","uid":uid,"expiry":0,"verified":0,"quota_uid":uid or -7})
+            result=json.loads(reply.text)
+            self.assertNotIn("owner_stats",result)
+            self.assertNotIn("registered",result)
+            self.assertNotIn("signed_in",result)
+            self.assertNotIn("online",result)
+            self.assertEqual(db.await_count,2)
