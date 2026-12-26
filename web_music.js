@@ -2,6 +2,13 @@
 const $=id=>document.getElementById(id);
 const audio=$("music-audio");let version=0,mode="trending",requestController=null;const resultCache=new Map();
 const languages=["Hindi","Bhojpuri","Punjabi","Tamil","Telugu","Marathi","Bengali","English"];
+function thumbnail(video){
+ const disc=node("span","♫","music-disc");
+ if(typeof video.thumbnail==="string"&&/^[A-Za-z0-9_-]{11}$/.test(video.id)&&new RegExp("^https://(?:i[.]ytimg[.]com|img[.]youtube[.]com)/vi(?:_webp)?/"+video.id+"/[A-Za-z0-9_-]+[.](?:jpg|webp)$").test(video.thumbnail)){
+  const img=node("img",undefined,"music-thumbnail");img.alt="";img.loading="lazy";img.decoding="async";img.referrerPolicy="no-referrer";img.addEventListener("error",()=>img.remove());disc.append(img);img.src=video.thumbnail;
+ }
+ return disc;
+}
 function node(tag,text,cls){const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n}
 const storageKey="jkMusicState:"+$("music-shell").dataset.musicAccount;
 let selected=null,lastSaved=0;
@@ -85,7 +92,7 @@ async function loadSongs(){
    if(v!==version)return;
    $("music-status").textContent=data.videos.length?"":"No matching videos available.";
    const fragment=document.createDocumentFragment();for(const video of data.videos){
-    const card=node("article",undefined,"music-card"),disc=node("span","♫","music-disc"),info=node("div");
+    const card=node("article",undefined,"music-card"),disc=thumbnail(video),info=node("div");
     info.append(node("strong",video.title),node("small",video.channel+" · YouTube"));
     const buttons=node("div",undefined,"music-buttons"),play=node("button","▶ PLAY","primary");play.addEventListener("click",()=>playYouTube(video));buttons.append(play);card.append(disc,info,buttons);fragment.append(card)
    }

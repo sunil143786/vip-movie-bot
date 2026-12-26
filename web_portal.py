@@ -18,6 +18,7 @@ import daily_quota
 import price_settings
 import web_push
 import verification_log
+import poster_lookup
 
 ROOT=Path(__file__).resolve().parent
 HEADERS={"Cache-Control":"private, no-store","Referrer-Policy":"no-referrer","X-Content-Type-Options":"nosniff","X-Robots-Tag":"noindex, nofollow"}
@@ -154,6 +155,7 @@ class Portal:
         self.youtube_inflight={}
         self.youtube_slots=asyncio.Semaphore(4)
         self.push=web_push.PushService(db,base)
+        self.posters=poster_lookup.PosterLookup()
 
     def rate(self,key,limit=12):
         now=time.monotonic()
@@ -322,6 +324,8 @@ class Portal:
         now=int(time.time());vip=acct["expiry"]>now
         if action=="catalogue":
             return await self.catalogue(acct,data)
+        if action=="posters":
+            return await self.movie_posters(acct,data)
         if action=="library_count":
             return await self.library_count()
         if action=="verify":
@@ -552,6 +556,15 @@ class Portal:
         else:
             rows=await self.db("SELECT c.id,c.name,c.kind,c.file_size,COALESCE(w.position_seconds,0),COALESCE(w.duration_seconds,0),"+history_column+" FROM catalogue c"+join+" WHERE "+" AND ".join(where)+" ORDER BY "+order+" LIMIT %s OFFSET %s",(*args,25,offset))
         return json_response({"items":[{"id":str(mid),"name":str(name or "Untitled")[:220],"size":size,"position":pos,"duration":duration,"last_download":last} for mid,name,kind,size,pos,duration,last in rows[:24]],"more":len(rows)>24 and offset<480})
+
+    async def movie_posters(self,acct,data):
+        ids=data.get("ids")
+        if not isinstance(ids,list) or len(ids)>24 or not all(isinstance(i,str) and re.fullmatch(r"[1-9][0-9]{0,18}",i) and int(i)<=9223372036854775807 for i in ids):
+            return json_response({"error":"Invalid poster request."},400)
+        if not ids or not poster_lookup.configured():return json_response({"posters":{}})
+        if not self.rate(("posters",acct["id"]),12):return json_response({"posters":{}})
+        rows=await self.db("SELECT id,name FROM catalogue WHERE id=ANY(%s) AND file_id IS NOT NULL AND file_id<>'' AND kind IN ('video','document') AND file_size>0",(list(set(map(int,ids))),))
+        return json_response({"posters":await self.posters.many(rows)})
 
     async def save_progress(self,acct,data):
         token=data.get("token");position=data.get("position");duration=data.get("duration")
@@ -817,7 +830,15 @@ class Portal:
                 title=sn.get("title");channel=sn.get("channelTitle")
                 if not isinstance(title,str) or not isinstance(channel,str):continue
                 seen.add(vid)
-                videos.append({"id":vid,"title":html.unescape(title)[:300],"channel":html.unescape(channel)[:150]})
+                entry={"id":vid,"title":html.unescape(title)[:300],"channel":html.unescape(channel)[:150]}
+                thumbnails=sn.get("thumbnails")
+                if isinstance(thumbnails,dict):
+                    for level in ("medium","high","default"):
+                        thumb=thumbnails.get(level)
+                        url=thumb.get("url") if isinstance(thumb,dict) else None
+                        if isinstance(url,str) and re.fullmatch(r"https://(?:i\.ytimg\.com|img\.youtube\.com)/vi(?:_webp)?/"+vid+r"/[A-Za-z0-9_-]+\.(?:jpg|webp)",url):
+                            entry["thumbnail"]=url;break
+                videos.append(entry)
             async with self.youtube_lock:
                 self.youtube_cache[cache_key]=(time.monotonic()+(1800 if mode=="trending" else 900),videos)
                 self.youtube_cache.move_to_end(cache_key)
@@ -863,15 +884,15 @@ class Portal:
     def attach(self,application):
         application.on_startup.append(self.push.start)
         application.on_cleanup.append(self.push.stop)
-        assets={"/cinema/music":("web_music.html","text/html"),"/cinema/music.js":("web_music.js","application/javascript"),"/cinema":("web_portal.html","text/html"),"/cinema/style.css":("web_portal.css","text/css"),"/cinema/app.js":("web_portal.js","application/javascript"),"/cinema/manifest.webmanifest":("web_manifest.json","application/manifest+json"),"/cinema/sw.js":("web_sw.js","application/javascript"),"/cinema/cinema-entry.webp":("cinema_entry.webp","image/webp"),"/cinema/royal-hero.webp":("royal_hero.webp","image/webp"),"/cinema/icon-192.png":("jk_icon_192.png","image/png"),"/cinema/icon-512.png":("jk_icon_512.png","image/png")}
+        assets={"/cinema/music":("web_music.html","text/html"),"/cinema/music.js":("web_music.js","application/javascript"),"/cinema":("web_portal.html","text/html"),"/cinema/style.css":("web_portal.css","text/css"),"/cinema/app.js":("web_portal.js","application/javascript"),"/cinema/manifest.webmanifest":("web_manifest.json","application/manifest+json"),"/cinema/sw.js":("web_sw.js","application/javascript"),"/cinema/cover-1.webp":("cover_1.webp","image/webp"),"/cinema/cover-2.webp":("cover_2.webp","image/webp"),"/cinema/cover-3.webp":("cover_3.webp","image/webp"),"/cinema/cover-music.webp":("cover_music.webp","image/webp"),"/cinema/cinema-entry.webp":("cinema_entry.webp","image/webp"),"/cinema/royal-hero.webp":("royal_hero.webp","image/webp"),"/cinema/icon-192.png":("jk_icon_192.png","image/png"),"/cinema/icon-512.png":("jk_icon_512.png","image/png")}
         async def asset(request):
             if request.path=="/cinema/music":
                 acct=await self.account(request)
                 if not acct or acct["blocked"]:raise web.HTTPSeeOther(location="/cinema",headers=HEADERS)
             filename,kind=assets[request.path]
-            headers=dict(HEADERS);headers["Content-Security-Policy"]="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; media-src 'self'; img-src 'self'; manifest-src 'self'; worker-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+            headers=dict(HEADERS);headers["Content-Security-Policy"]="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; media-src 'self'; img-src 'self' https://image.tmdb.org; manifest-src 'self'; worker-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
             if request.path=="/cinema/music":
-                headers["Content-Security-Policy"]+="; frame-src https://www.youtube-nocookie.com https://www.youtube.com"
+                headers["Content-Security-Policy"]=headers["Content-Security-Policy"].replace("https://image.tmdb.org","https://i.ytimg.com https://img.youtube.com")+"; frame-src https://www.youtube-nocookie.com https://www.youtube.com"
                 headers["Referrer-Policy"]="strict-origin-when-cross-origin"
             if request.path=="/cinema/sw.js":headers["Service-Worker-Allowed"]="/cinema"
             if kind in ("image/png","image/webp"):return web.Response(body=(ROOT/filename).read_bytes(),content_type=kind,headers=headers)

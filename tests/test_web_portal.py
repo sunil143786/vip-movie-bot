@@ -432,13 +432,13 @@ class PortalTests(unittest.IsolatedAsyncioTestCase):
         portal=p.Portal(NS(),AsyncMock(),BASE,None)
         portal.account=AsyncMock(return_value={"id":7,"blocked":False})
         response=MagicMock(status_code=200)
-        response.json.return_value={"items":[{"id":{"videoId":"a"*11},"snippet":{"title":"Test &amp; Song","channelTitle":"Test channel"}},{"id":{"videoId":"bad"},"snippet":{"title":"bad","channelTitle":"bad"}}]}
+        response.json.return_value={"items":[{"id":{"videoId":"a"*11},"snippet":{"title":"Test &amp; Song","channelTitle":"Test channel","thumbnails":{"medium":{"url":"https://i.ytimg.com/vi/aaaaaaaaaaa/mqdefault.jpg"}}}},{"id":{"videoId":"bad"},"snippet":{"title":"bad","channelTitle":"bad"}}]}
         client=AsyncMock();client.get.return_value=response
         context=MagicMock();context.__aenter__=AsyncMock(return_value=client);context.__aexit__=AsyncMock(return_value=False)
         request=NS(query={"mode":"search","q":"sample","language":"Bhojpuri"})
         with patch.dict("os.environ",{"YOUTUBE_API_KEY":"test-private-key"}),patch.object(p.httpx,"AsyncClient",return_value=context):
             result=await portal.music_youtube(request)
-            self.assertEqual(json.loads(result.text),{"videos":[{"id":"a"*11,"title":"Test & Song","channel":"Test channel"}]})
+            self.assertEqual(json.loads(result.text),{"videos":[{"id":"a"*11,"title":"Test & Song","channel":"Test channel","thumbnail":"https://i.ytimg.com/vi/aaaaaaaaaaa/mqdefault.jpg"}]})
             args,kwargs=client.get.await_args
             self.assertEqual(args[0],"https://www.googleapis.com/youtube/v3/search")
             self.assertEqual(kwargs["params"]["videoEmbeddable"],"true")
@@ -685,6 +685,48 @@ class PortalTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sorted(reads),[0,m.CHUNK,m.CHUNK])
         await reader.close()
         self.assertEqual(reader.sessions,{})
+
+    async def test_poster_api_requires_authorized_configuration(self):
+        import json
+        from unittest.mock import patch
+        db=AsyncMock(return_value=[(7,"Example (2024) 1080p.mkv")])
+        portal=p.Portal(NS(),db,BASE,None)
+        with patch.dict("os.environ",{"TMDB_API_KEY":"example","TMDB_POSTERS_AUTHORIZED":"0"}):
+            self.assertEqual(json.loads((await portal.movie_posters({"id":1},{"ids":["7"]})).text),{"posters":{}})
+            db.assert_not_awaited()
+        self.assertEqual((await portal.movie_posters({"id":1},{"ids":["7;DROP"]})).status,400)
+        with patch.dict("os.environ",{"TMDB_API_KEY":"example","TMDB_POSTERS_AUTHORIZED":"1"}):
+            portal.posters.many=AsyncMock(return_value={"7":"https://image.tmdb.org/t/p/w342/test.jpg"})
+            response=await portal.movie_posters({"id":1},{"ids":["7"]})
+            self.assertEqual(json.loads(response.text)["posters"]["7"],"https://image.tmdb.org/t/p/w342/test.jpg")
+            self.assertEqual(db.await_args.args[1],([7],))
+
+    async def test_movie_cover_and_payment_support_assets(self):
+        portal=p.Portal(NS(),AsyncMock(),BASE,None)
+        app=web.Application();portal.attach(app)
+        async with TestClient(TestServer(app)) as c:
+            for name in ("cover-1","cover-2","cover-3","cover-music"):
+                response=await c.get("/cinema/"+name+".webp")
+                self.assertEqual(response.status,200)
+                self.assertEqual(response.content_type,"image/webp")
+            js=await (await c.get("/cinema/app.js")).text()
+            music=await (await c.get("/cinema/music.js")).text()
+            self.assertIn('action:"posters"',js)
+            self.assertIn('PAYMENT SUPPORT',js)
+            self.assertIn("view.append(ticket,qrbox,steps,form,support",js)
+            self.assertIn("pic.src=r.qr",js)
+            self.assertIn('disc=thumbnail(video)',music)
+
+    def test_movie_metadata_match_is_conservative(self):
+        import poster_lookup as lookup
+        key=lookup.movie_title("[@Example] Chandu Champion (2024) 720p HEVC.mkv")
+        self.assertEqual(key,("chandu champion",2024,None))
+        self.assertEqual(lookup.movie_title("Dark.S02E07.1080p.mkv"),("dark",None,"tv"))
+        items=[{"id":1,"media_type":"movie","title":"Chandu Champion","release_date":"2024-01-01","poster_path":"/abc.jpg"}]
+        self.assertEqual(lookup.match_poster(key,items),"https://image.tmdb.org/t/p/w342/abc.jpg")
+        self.assertIsNone(lookup.match_poster(key,[dict(items[0],release_date="2023-01-01")]))
+        self.assertIsNone(lookup.match_poster(key,items+[dict(items[0],id=2)]))
+        self.assertIsNone(lookup.match_poster(key,[dict(items[0],poster_path="/../abc.jpg")]))
 
     async def test_golden_ticket_membership_uses_current_server_plans(self):
         portal=p.Portal(NS(),AsyncMock(),BASE,None)
