@@ -840,7 +840,7 @@ class Portal:
     def attach(self,application):
         application.on_startup.append(self.push.start)
         application.on_cleanup.append(self.push.stop)
-        assets={"/cinema/music":("web_music.html","text/html"),"/cinema/music.js":("web_music.js","application/javascript"),"/cinema":("web_portal.html","text/html"),"/cinema/style.css":("web_portal.css","text/css"),"/cinema/app.js":("web_portal.js","application/javascript"),"/cinema/manifest.webmanifest":("web_manifest.json","application/manifest+json"),"/cinema/sw.js":("web_sw.js","application/javascript"),"/cinema/icon-192.png":("jk_icon_192.png","image/png"),"/cinema/icon-512.png":("jk_icon_512.png","image/png")}
+        assets={"/cinema/music":("web_music.html","text/html"),"/cinema/music.js":("web_music.js","application/javascript"),"/cinema":("web_portal.html","text/html"),"/cinema/style.css":("web_portal.css","text/css"),"/cinema/app.js":("web_portal.js","application/javascript"),"/cinema/manifest.webmanifest":("web_manifest.json","application/manifest+json"),"/cinema/sw.js":("web_sw.js","application/javascript"),"/cinema/royal-hero.webp":("royal_hero.webp","image/webp"),"/cinema/icon-192.png":("jk_icon_192.png","image/png"),"/cinema/icon-512.png":("jk_icon_512.png","image/png")}
         async def asset(request):
             if request.path=="/cinema/music":
                 acct=await self.account(request)
@@ -851,7 +851,7 @@ class Portal:
                 headers["Content-Security-Policy"]+="; frame-src https://www.youtube-nocookie.com https://www.youtube.com"
                 headers["Referrer-Policy"]="strict-origin-when-cross-origin"
             if request.path=="/cinema/sw.js":headers["Service-Worker-Allowed"]="/cinema"
-            if kind=="image/png":return web.Response(body=(ROOT/filename).read_bytes(),content_type=kind,headers=headers)
+            if kind in ("image/png","image/webp"):return web.Response(body=(ROOT/filename).read_bytes(),content_type=kind,headers=headers)
             body=(ROOT/filename).read_text(encoding="utf-8")
             if request.path=="/cinema/music":
                 body=body.replace("MUSIC_ACCOUNT_KEY",digest("music-state:"+str(acct["id"])))

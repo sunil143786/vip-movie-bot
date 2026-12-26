@@ -3,6 +3,7 @@ const $=id=>document.getElementById(id);
 const modal=$("modal"),content=$("modal-content"),mstatus=$("modal-status");
 let profile=null,mode="latest",offset=0,loading=false,version=0;
 let libraryBusy=false,catalogueRequest=null;
+let featuredItems=[],featuredIndex=0,featuredGeneration=0,featuredRequest=null;
 let ownerPrompt=new URLSearchParams(location.search).get("owner")==="1",ownerReady=!ownerPrompt;
 let authMode=new URLSearchParams(location.search).get("auth")==="login"?"login":"register";
 let noticesBusy=false,toastBusy=false;const toastQueue=[];
@@ -17,16 +18,50 @@ async function request(path,data,keepalive=false,signal=undefined){
 const api=(data,keepalive=false,signal=undefined)=>request("/cinema/api",data,keepalive,signal);
 function applyProfile(p){
  const first=!profile||profile.username!==p.username;
- profile=p;$("login").hidden=true;$("session-loading").hidden=true;$("app").hidden=false;$("vip").hidden=p.free_mode;
+ profile=p;$("login").hidden=true;$("session-loading").hidden=true;$("app").hidden=false;$("vip").hidden=p.free_mode;$("account").hidden=false;
  $("greeting").textContent="WELCOME, "+p.username.toUpperCase();$("quota").textContent=p.free_mode?"Unlimited free access":p.vip?"Unlimited file access":p.remaining+" / "+p.limit+" files left today";
  $("meter-fill").style.width=(p.vip||p.free_mode?100:p.remaining/p.limit*100)+"%";$("vip").textContent=p.vip?"◆ VIP ACTIVE":"◆ GET VIP";
  $("verify").hidden=p.free_mode;$("verify").textContent=p.verified?"✓ ACCESS VERIFIED":"♻ VERIFY FREE ACCESS";
  $("owner-code").value="";$("owner-login").open=false;
  const stats=p.owner_stats;$("owner-stats").hidden=!stats;$("owner-badge").hidden=!stats;$("owner-dashboard").hidden=!stats;
- if(first){refreshLibraryCount();syncPush().catch(()=>{})}
+ if(first){refreshLibraryCount();refreshFeatured();syncPush().catch(()=>{})}
  $("member-count").textContent=stats?Number(stats.registered||0).toLocaleString():"—";$("login-count").textContent=stats?Number(stats.signed_in||0).toLocaleString():"—";$("online-count").textContent=stats?Number(stats.online||0).toLocaleString():"—";
 }
-function signout(){pushGeneration++;pushEnabled=false;updatePushButton();if(catalogueRequest)catalogueRequest.abort();version++;loading=false;profile=null;$("library-total").textContent="—";$("library-live-status").textContent="SYNCING";$("library-live-status").classList.remove("live-ready");mode="latest";$("query").value="";$("heading").textContent="Latest uploads";document.querySelectorAll("[data-mode]").forEach(b=>b.classList.toggle("active",b.dataset.mode==="latest"));$("results").replaceChildren();toastQueue.length=0;$("toast").hidden=true;$('owner-stats').hidden=true;$('owner-badge').hidden=true;$('owner-dashboard').hidden=true;for(const id of ['member-count','login-count','online-count'])$(id).textContent='—';$("app").hidden=true;$("vip").hidden=true;$("session-loading").hidden=true;$("login").hidden=false;$("password").value="";$("owner-code").value="";if(modal.open)modal.close()}
+function signout(){resetFeatured();pushGeneration++;pushEnabled=false;updatePushButton();if(catalogueRequest)catalogueRequest.abort();version++;loading=false;profile=null;$("library-total").textContent="—";$("library-live-status").textContent="SYNCING";$("library-live-status").classList.remove("live-ready");mode="latest";$("query").value="";$("heading").textContent="Latest uploads";document.querySelectorAll("[data-mode]").forEach(b=>b.classList.toggle("active",b.dataset.mode==="latest"));$("results").replaceChildren();toastQueue.length=0;$("toast").hidden=true;$('owner-stats').hidden=true;$('owner-badge').hidden=true;$('owner-dashboard').hidden=true;for(const id of ['member-count','login-count','online-count'])$(id).textContent='—';$("app").hidden=true;$("vip").hidden=true;$("account").hidden=true;$("session-loading").hidden=true;$("login").hidden=false;$("password").value="";$("owner-code").value="";if(modal.open)modal.close()}
+function showFeatured(){
+ const item=featuredItems[featuredIndex];
+ $("hero-controls").hidden=featuredItems.length<2;
+ if(!item){
+  $("hero-title").replaceChildren(document.createTextNode("Unlimited "),node("em","Entertainment."));
+  $("hero-caption").textContent="Movies, series & music. No Telegram required.";
+  $("browse-movies").textContent="▶ Explore Movies";
+  return;
+ }
+ $("hero-title").textContent=item.name;
+ $("hero-caption").textContent="Trending this week • "+size(item.size)+" • No Telegram required";
+ $("browse-movies").textContent="▶ View Movie";
+ $("hero-position").textContent=(featuredIndex+1)+" / "+featuredItems.length;
+}
+function resetFeatured(){
+ featuredGeneration++;if(featuredRequest)featuredRequest.abort();featuredRequest=null;featuredItems=[];featuredIndex=0;showFeatured();
+}
+async function refreshFeatured(){
+ if(!profile)return;
+ if(featuredRequest)featuredRequest.abort();
+ const controller=new AbortController();featuredRequest=controller;
+ const generation=++featuredGeneration;
+ try{
+  const r=await api({action:"catalogue",q:"",mode:"trending",offset:0},false,controller.signal);
+  if(generation!==featuredGeneration||!profile)return;
+  const oldId=featuredItems[featuredIndex]?.id;
+  featuredItems=(Array.isArray(r.items)?r.items:[]).filter(i=>i&&typeof i.id==="string"&&typeof i.name==="string").slice(0,5);
+  featuredIndex=Math.max(0,featuredItems.findIndex(i=>i.id===oldId));showFeatured();
+ }catch(e){if(generation===featuredGeneration&&e.name!=="AbortError"&&!featuredItems.length)showFeatured()}
+ finally{if(featuredRequest===controller)featuredRequest=null}
+}
+function stepFeatured(delta){if(featuredItems.length){featuredIndex=(featuredIndex+delta+featuredItems.length)%featuredItems.length;showFeatured()}}
+$("hero-prev").addEventListener("click",()=>stepFeatured(-1));
+$("hero-next").addEventListener("click",()=>stepFeatured(1));
 async function refreshLibraryCount(){
  if(!profile||libraryBusy||document.hidden)return;
  libraryBusy=true;const user=profile.username;
@@ -116,7 +151,7 @@ function trackVideo(video,item,grant){
  for(const event of ["pause","ended","seeked"])video.addEventListener(event,save);
 }
 function card(item){
- const row=node("article",undefined,"card"),icon=node("div","▸","tile"),box=node("div",undefined,"item");box.append(node("h3",item.name),node("p",size(item.size)+" • Media file"));
+ const row=node("article",undefined,"card"),icon=node("div","▸","tile"),box=node("div",undefined,"item");icon.setAttribute("aria-hidden","true");box.append(node("h3",item.name),node("p",size(item.size)+" • Media file"));
  if(resumeable(item)){box.append(node("p","Resume at "+timeLabel(item.position),"resume-label"));const bar=node("div",undefined,"resume-meter"),fill=node("span");fill.style.width=Math.min(100,item.position/item.duration*100)+"%";bar.append(fill);box.append(bar)}
  if(mode==="history"&&item.last_download)box.append(node("p","Requested "+new Date(item.last_download*1000).toLocaleString(),"resume-label"));
  const watchLabel=()=>resumeable(item)?"▶ CONTINUE":"▶ WATCH ONLINE";
@@ -187,10 +222,11 @@ function account(){
  else tools.append(btn("LINK MY TELEGRAM BOT",async()=>{try{const r=await api({action:"link"});const u=new URL(r.url);if(u.protocol!=="https:"||u.hostname!=="t.me")throw new Error("Invalid link.");const a=node("a","OPEN TELEGRAM TO LINK →","primary");a.href=u.href;a.target="_blank";a.rel="noopener";tools.append(a);mstatus.textContent="Tap the link, complete linking in the bot, then refresh."}catch(e){mstatus.textContent=e.message}}));
  tools.append(btn("SHARE WEBSITE LINK",async()=>{try{await navigator.clipboard.writeText(location.origin+"/cinema");mstatus.textContent="Website link copied."}catch{mstatus.textContent=location.origin+"/cinema"}}));
  tools.append(btn("REFRESH MEMBERSHIP",async()=>{try{await refreshProfile();account()}catch(e){mstatus.textContent=e.message}}));
- tools.append(btn("SIGN OUT",logout));content.append(tools)
+ tools.append(btn("APP & NOTIFICATION OPTIONS",()=>{modal.close();const settings=document.querySelector(".royal-settings");settings.open=true;settings.scrollIntoView({block:"center"})}));tools.append(btn("SIGN OUT",logout));content.append(tools)
 }
 document.querySelectorAll("[data-mode]").forEach(b=>b.addEventListener("click",()=>{mode=b.dataset.mode;$("query").value="";document.querySelectorAll("[data-mode]").forEach(x=>x.classList.toggle("active",x===b));$("heading").textContent=({latest:"Latest uploads",trending:"Trending this week",continue:"Continue watching",history:"Download history"}[mode]);load()}));
-$("search").addEventListener("submit",e=>{e.preventDefault();$("query").blur();load()});$("refresh").addEventListener("click",()=>{refreshProfile().catch(()=>{});load()});$("more").addEventListener("click",()=>load(false));$("vip").addEventListener("click",plans);$("verify").addEventListener("click",verify);$("account").addEventListener("click",account);
+$("browse-movies").addEventListener("click",()=>{const item=featuredItems[featuredIndex];if(item){showModal("Trending movie");content.append(card(item));return}document.querySelector('[data-mode="latest"]').click();$("heading").focus({preventScroll:true});$("heading").scrollIntoView({block:"start",behavior:"instant"})});
+$("search").addEventListener("submit",e=>{e.preventDefault();$("query").blur();load()});$("refresh").addEventListener("click",()=>{refreshProfile().catch(()=>{});refreshFeatured();load()});$("more").addEventListener("click",()=>load(false));$("vip").addEventListener("click",plans);$("verify").addEventListener("click",verify);$("account").addEventListener("click",account);
 async function initialize(){
  $("session-loading").hidden=false;$("session-status").textContent="Opening JK Cinema…";$("session-retry").hidden=true;
  $("login").hidden=true;$("app").hidden=true;
@@ -209,6 +245,7 @@ initializeSession();
 setInterval(()=>{if(profile&&!document.hidden)refreshProfile().catch(()=>{})},60000);
 setInterval(checkNotices,10000);
 setInterval(refreshLibraryCount,30000);
+setInterval(()=>{if(profile&&!document.hidden&&!modal.open)refreshFeatured()},300000);
 document.addEventListener("visibilitychange",()=>{if(!document.hidden)refreshLibraryCount()});
 document.addEventListener("visibilitychange",()=>{if(!document.hidden&&profile)checkNotices()});
 

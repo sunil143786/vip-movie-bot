@@ -686,6 +686,21 @@ class PortalTests(unittest.IsolatedAsyncioTestCase):
         await reader.close()
         self.assertEqual(reader.sessions,{})
 
+    async def test_royal_home_assets_and_trending_controls(self):
+        portal=p.Portal(NS(),AsyncMock(),BASE,None)
+        app=web.Application();portal.attach(app)
+        async with TestClient(TestServer(app)) as c:
+            response=await c.get("/cinema/royal-hero.webp")
+            self.assertEqual(response.status,200)
+            self.assertEqual(response.content_type,"image/webp")
+            self.assertTrue((await response.read()).startswith(b"RIFF"))
+            markup=await (await c.get("/cinema")).text()
+            for ident in ("hero-title","hero-prev","hero-next","browse-movies","library-total","account","owner-dashboard","verify"):
+                self.assertEqual(markup.count('id="'+ident+'"'),1)
+            js=await (await c.get("/cinema/app.js")).text()
+            self.assertIn('mode:"trending"',js)
+            self.assertIn('content.append(card(item))',js)
+
     async def test_player_handoff_releases_browser_source(self):
         portal=p.Portal(NS(),AsyncMock(),BASE,None)
         app=web.Application();portal.attach(app)

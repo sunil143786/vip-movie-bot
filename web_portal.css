@@ -43,3 +43,64 @@
 .live-verification{display:grid;gap:12px;border:1px solid #6f5d3c;background:#151f2e;border-radius:15px;padding:14px;margin:12px 0}.verification-head{display:flex;justify-content:space-between;align-items:center;gap:8px}.verification-head h3{margin:0;color:var(--gold);font-size:16px}.verification-badge{font-size:10px;color:#84e0b9;font-weight:750}.live-verification .owner-grid{grid-template-columns:repeat(2,minmax(0,1fr));margin:0}.live-verification .note{display:grid;gap:5px;margin:0}.live-verification .note strong{color:#f5d076;overflow-wrap:anywhere}
 
 .auth-switch{padding:13px 10px;line-height:1.35;color:var(--gold);border-color:#766449;font-size:13px}.auth-help{font-size:11px;line-height:1.45;color:#aebbd0;font-weight:500}.login-panel #auth{margin-top:18px}.login-panel #login-title{color:#f7f7fb}
+
+/* Royal Gold: only the authenticated cinema home uses this layout. */
+.header-tools{display:flex;align-items:center;gap:8px;min-width:0;flex-shrink:0}
+.account-icon{width:40px;height:40px;border:1px solid #554b36;border-radius:50%;background:#22251f;color:#f8d986;font-size:0;position:relative;flex:none}
+.account-icon::before,.account-icon::after{content:"";position:absolute;left:50%;transform:translateX(-50%);background:currentColor}
+.account-icon::before{top:8px;width:10px;height:10px;border-radius:50%}
+.account-icon::after{bottom:7px;width:21px;height:12px;border-radius:12px 12px 5px 5px}
+body:has(.royal-home:not([hidden])){background:radial-gradient(ellipse at top,#151d2d 0,transparent 55%),#070c14}
+body:has(.royal-home:not([hidden])) .shell{max-width:900px}
+body:has(.royal-home:not([hidden])) .top{margin-bottom:14px}
+body:has(.royal-home:not([hidden])) .vip-button{border-color:#9b793b;background:#171811;font-size:11px;padding:10px}
+.royal-home{--royal-gold:#f5d080;--royal-line:#3c372a}
+.royal-hero{position:relative;isolation:isolate;display:flex;align-items:end;min-height:220px;overflow:hidden;border:1px solid #80704b;border-radius:15px;background:#20201d url('/cinema/royal-hero.webp') center/cover no-repeat;box-shadow:0 10px 30px #0004}
+.royal-hero::after{content:"";position:absolute;inset:0;z-index:-1;background:linear-gradient(90deg,rgba(6,10,17,.94),rgba(6,10,17,.65) 49%,rgba(6,10,17,.08) 100%),linear-gradient(0deg,#080d16a6,transparent 65%)}
+.royal-hero-copy{padding:24px 18px;max-width:80%}
+.royal-hero .eyebrow{color:#f4d58c;font-size:10px;letter-spacing:1.4px;overflow-wrap:anywhere}
+.royal-hero h1{font:700 clamp(29px,7.1vw,48px)/1.04 Georgia,serif;letter-spacing:-.8px;color:#fff6df;margin:9px 0}
+.royal-hero h1 em{font-style:normal;color:var(--royal-gold)}
+.royal-hero-copy>p:not(.eyebrow){color:#e0dfdb;font-size:12px;line-height:1.45;margin:10px 0 14px;max-width:25ch}
+.royal-cta{padding:10px 14px;border-radius:8px;font-size:12px}
+.royal-live{justify-content:center;gap:8px;flex-wrap:wrap;padding:9px 0;margin:6px 0;background:none;border:none}
+.royal-live .library-count{display:flex;align-items:baseline;gap:5px}
+.royal-live .library-count strong{font-size:18px;color:var(--royal-gold)}
+.royal-live .library-count span{font-size:12px;color:#e4e1db}
+.royal-search{border:1.5px solid #d3af5b;border-radius:999px;background:#101722;padding:5px 6px;margin:0 0 12px}
+.royal-search input{font-size:14px}.royal-search button{border-radius:999px;padding:10px 15px}
+.royal-nav{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:0;padding:5px 0;border:1px solid #343a45;border-radius:13px;background:linear-gradient(#151a22,#0e141e);margin-bottom:12px}
+.royal-nav button,.royal-nav a{display:flex;min-width:0;flex-direction:column;align-items:center;justify-content:center;gap:5px;text-align:center;font-weight:680;font-size:10px;line-height:1.25;color:#f2f1ed;background:transparent;border:none;border-right:1px solid #303540;text-decoration:none;padding:7px 3px;overflow-wrap:anywhere}
+.royal-nav>*:last-child{border-right:0}.royal-nav span{font-size:22px;line-height:1;color:var(--royal-gold)}
+.royal-nav .active{color:var(--royal-gold);background:#b7913920;border-radius:8px}
+.royal-access{border:1px solid #353a44;background:#101722;border-radius:12px;display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:9px;padding:10px;margin-bottom:16px}
+.royal-access .hero-bottom{margin:0;padding:0;border:0;gap:8px;display:block}
+.royal-access .hero-bottom strong{font-size:12px}
+.royal-access .meter{width:100%;margin-top:7px;height:4px}
+.royal-access #verify{font-size:10px;padding:9px 8px;max-width:125px;line-height:1.3}
+.royal-access .community,.royal-access #owner-dashboard{grid-column:1/-1;margin:0}
+.royal-home .section-title{flex-wrap:wrap;gap:4px}.royal-home .section-title h2{color:#f5dfad;font-size:19px}
+.royal-home .section-tools{display:flex;gap:2px;align-items:center}
+.royal-home .section-tools button{padding:7px 5px;font-size:11px;white-space:nowrap}
+.royal-home .trending-toggle.active{border-radius:6px;background:#3a2d15;color:#ffe2a0}
+.royal-home .results{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.royal-home .card{display:flex;flex-direction:column;align-items:stretch;gap:8px;padding:7px;border-radius:12px;background:#101722;border:1px solid #343b46;overflow:hidden}
+.royal-home .tile{position:relative;isolation:isolate;width:100%;height:auto;aspect-ratio:16/9;border-radius:8px;overflow:hidden;color:#f6d786;background:radial-gradient(ellipse at 75% 0,#9c6d30 0,transparent 55%),linear-gradient(130deg,#151c2d,#322719);font-size:28px}
+.royal-home .tile::before{content:"";position:absolute;inset:12%;border:1px solid #fff3;transform:rotate(-12deg);border-radius:6px;z-index:-1}
+.royal-home .tile::after{content:"";position:absolute;inset:0;background:repeating-linear-gradient(135deg,transparent 0 22px,#ffffff08 22px 23px);z-index:-1}
+.royal-home .card:nth-child(3n+2) .tile{background:radial-gradient(ellipse at 90% 0,#7b5c98,transparent 60%),linear-gradient(140deg,#111b32,#352538)}
+.royal-home .card:nth-child(3n+3) .tile{background:radial-gradient(ellipse at 90% 0,#407971,transparent 60%),linear-gradient(140deg,#101d2a,#213b39)}
+.royal-home .item{flex:1}.royal-home .item h3{font-size:12px;line-height:1.35;-webkit-line-clamp:3;overflow-wrap:anywhere}.royal-home .item p{font-size:10px}
+.royal-home .file-actions{display:grid;grid-template-columns:1fr;gap:5px}.royal-home .file-actions button{white-space:normal;font-size:10px;letter-spacing:0;min-height:34px;line-height:1.2;padding:7px 3px;border-radius:7px}
+.royal-home .watch{background:linear-gradient(120deg,#f9d77c,#e7b54f);color:#16120a;border:0}.royal-home .get{background:#1b2029;color:#f2e7d0;border:1px solid #555044}
+.royal-settings{margin-top:22px;padding:14px;border:1px solid #343a45;border-radius:12px;background:#101722}.royal-settings summary{cursor:pointer;color:#eccc85;font-size:13px;font-weight:750}.royal-settings .quick-actions{margin:12px 0 0}.royal-settings .quick-actions button{min-width:0}
+@media(min-width:440px){.royal-home .file-actions{grid-template-columns:1fr 1fr}.royal-hero{min-height:255px}.royal-nav button,.royal-nav a{font-size:12px}}
+@media(min-width:640px){.royal-home .results{grid-template-columns:repeat(3,minmax(0,1fr))}.royal-hero{min-height:310px}.royal-hero-copy{padding:32px}.royal-access{padding:13px 16px}.royal-home .item h3{font-size:14px}}
+@media(max-width:360px){body:has(.royal-home:not([hidden])) .shell{padding-left:12px;padding-right:12px}.header-tools{gap:5px}.account-icon{width:34px;height:34px}.account-icon::before{top:6px}.account-icon::after{bottom:6px}.top .brand{gap:6px;min-width:0}.top .brand-mark{flex-shrink:0;width:44px;height:44px}.top .brand strong{font-size:12px}.top .brand small{letter-spacing:1px}.royal-home .section-title h2{font-size:17px}}
+.royal-hero-copy{width:100%;max-width:77%;padding-bottom:34px}
+.royal-hero h1{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere;font-size:clamp(25px,6vw,42px);line-height:1.08;max-width:100%}
+.royal-hero-copy>p:not(.eyebrow){max-width:33ch}
+.royal-slides{position:absolute;right:10px;bottom:10px;display:flex;align-items:center;gap:5px;background:#080c12cc;border:1px solid #b89a5a80;border-radius:99px;padding:3px;color:#f5d080;font-size:11px;font-variant-numeric:tabular-nums}
+.royal-slides button{border:0;background:transparent;color:#f5d080;font-size:21px;line-height:1;width:28px;height:28px;border-radius:50%}.royal-slides button:hover{background:#f5d08025}
+@media(max-width:420px){body:has(.royal-home:not([hidden])) .top .brand small{letter-spacing:1px}.top .owner-badge{font-size:8px;padding:2px 4px;margin-left:1px}.royal-hero-copy{max-width:86%}.royal-hero .eyebrow{max-width:22ch;line-height:1.3}}
+@media(max-width:360px){.top .owner-badge:not([hidden]){display:table;margin:3px 0 0}.royal-hero-copy{padding-left:14px}.royal-live{gap:5px}}
