@@ -594,3 +594,6 @@ Only successful website shortlink verifications update a dedicated website-only 
 ### Music Zone thumbnails and Golden Ticket payment
 
 Music Zone displays actual public thumbnail metadata for YouTube results from the existing YouTube Data API. Playback remains in the official player and no music files are fetched from YouTube. The movie homepage retains its Royal Gold layout, without an external poster integration. The Golden Ticket checkout displays the server's existing amount and QR code, and offers Payment Support below the UTR submission form. Access rules, prices and approval behavior remain unchanged.
+
+### Website movie thumbnails
+The cinema cards use thumbnails attached to the indexed Telegram video/document, not a third-party poster API. New uploads automatically save thumbnail IDs. Run the existing /index workflow for older authorized channels to backfill missing thumbnail IDs without duplicating catalogue rows. When an attachment has no usable thumbnail, the original gradient card remains. No extra API key is required; MTProto thumbnail retrieval uses the existing bot credentials when configured.

@@ -166,6 +166,8 @@ class Portal:
         self.auth_slots=asyncio.Semaphore(2)
         self.limits=OrderedDict()
         self.qr_cache=None
+        self.thumbnail_cache=OrderedDict()
+        self.thumbnail_slots=asyncio.Semaphore(4)
         self.library_count_cache=None
         self.library_count_lock=asyncio.Lock()
         self.youtube_cache=OrderedDict()
@@ -564,14 +566,69 @@ class Portal:
         if mode=="latest":
             # Find the eligible title page first, then look up progress for only
             # those 25 rows instead of joining the entire searchable catalogue.
-            rows=await self.db("WITH page AS MATERIALIZED (SELECT c.id,c.name,c.kind,c.file_size,c.file_id FROM catalogue c WHERE "+
+            rows=await self.db("WITH page AS MATERIALIZED (SELECT c.id,c.name,c.kind,c.file_size,c.file_id,c.thumbnail_file_id FROM catalogue c WHERE "+
                 " AND ".join(where)+" ORDER BY c.id DESC LIMIT %s OFFSET %s) "
-                "SELECT c.id,c.name,c.kind,c.file_size,COALESCE(w.position_seconds,0),COALESCE(w.duration_seconds,0),NULL::bigint "
+                "SELECT c.id,c.name,c.kind,c.file_size,COALESCE(w.position_seconds,0),COALESCE(w.duration_seconds,0),NULL::bigint,c.thumbnail_file_id IS NOT NULL "
                 "FROM page c LEFT JOIN web_watch_progress w ON w.movie_id=c.id AND w.account_id=%s AND w.source_file_id=c.file_id ORDER BY c.id DESC",
                 (*args[1:],25,offset,acct["id"]))
         else:
-            rows=await self.db("SELECT c.id,c.name,c.kind,c.file_size,COALESCE(w.position_seconds,0),COALESCE(w.duration_seconds,0),"+history_column+" FROM catalogue c"+join+" WHERE "+" AND ".join(where)+" ORDER BY "+order+" LIMIT %s OFFSET %s",(*args,25,offset))
-        return json_response({"items":[{"id":str(mid),"name":str(name or "Untitled")[:220],"size":size,"position":pos,"duration":duration,"last_download":last} for mid,name,kind,size,pos,duration,last in rows[:24]],"more":len(rows)>24 and offset<480})
+            rows=await self.db("SELECT c.id,c.name,c.kind,c.file_size,COALESCE(w.position_seconds,0),COALESCE(w.duration_seconds,0),"+history_column+",c.thumbnail_file_id IS NOT NULL FROM catalogue c"+join+" WHERE "+" AND ".join(where)+" ORDER BY "+order+" LIMIT %s OFFSET %s",(*args,25,offset))
+        return json_response({"items":[{"id":str(mid),"name":str(name or "Untitled")[:220],"size":size,"position":pos,"duration":duration,"last_download":last,"thumbnail":f"/cinema/thumbnail/{mid}" if has_thumb else None} for mid,name,kind,size,pos,duration,last,has_thumb in rows[:24]],"more":len(rows)>24 and offset<480})
+
+    async def thumbnail(self,request):
+        """Authenticated preview of an indexed, attached thumbnail only."""
+        acct=await self.account(request)
+        if not acct or acct["blocked"]:raise web.HTTPForbidden()
+        protected,*_=await self.access(acct)
+        if protected:raise web.HTTPForbidden()
+        mid=request.match_info["movie"]
+        if not re.fullmatch(r"[1-9][0-9]{0,18}",mid) or int(mid)>9223372036854775807:
+            raise web.HTTPNotFound()
+        if not self.rate(("thumb",acct["id"]),160):raise web.HTTPTooManyRequests()
+        rows=await self.db("SELECT thumbnail_file_id FROM catalogue WHERE id=%s AND kind IN ('video','document') AND file_size>0 AND file_id IS NOT NULL AND file_id<>''",(int(mid),))
+        if not rows or not rows[0][0]:raise web.HTTPNotFound()
+        fid=rows[0][0]
+        if not isinstance(fid,str) or not re.fullmatch(r"[A-Za-z0-9_-]{10,1024}",fid):raise web.HTTPNotFound()
+        async with self.thumbnail_slots:
+            if fid in self.thumbnail_cache:
+                expires,body=self.thumbnail_cache[fid]
+                if expires>time.monotonic():
+                    self.thumbnail_cache.move_to_end(fid)
+                    if body is None:raise web.HTTPNotFound()
+                    return web.Response(body=body,content_type="image/jpeg",headers=HEADERS)
+            try:
+                from io import BytesIO
+                from PIL import Image
+                async with asyncio.timeout(15):
+                    try:
+                        f=await self.bot.get_file(fid)
+                        if not getattr(f,"file_size",None) or f.file_size>2*1024*1024:raise ValueError()
+                        raw=await f.download_as_bytearray()
+                    except Exception:
+                        # Historical MTProto thumbnail IDs may not resolve via Bot API.
+                        # Read only the attached thumbnail, bounded to a single chunk.
+                        if self.stream is None:raise
+                        from contextlib import aclosing
+                        client=await self.stream.get_client()
+                        raw=bytearray()
+                        async with aclosing(client.stream_media(fid,limit=1)) as chunks:
+                            async for chunk in chunks:
+                                if len(chunk)>1024*1024:raise ValueError()
+                                raw.extend(chunk)
+                if len(raw)>2*1024*1024:raise ValueError()
+                with Image.open(BytesIO(raw)) as image:
+                    if image.width*image.height>2_000_000:raise ValueError()
+                    image.thumbnail((640,640))
+                    out=BytesIO();image.convert("RGB").save(out,format="JPEG",quality=80)
+                    body=out.getvalue()
+                expiry=time.monotonic()+3600
+            except Exception:
+                body=None;expiry=time.monotonic()+120
+            self.thumbnail_cache[fid]=(expiry,body)
+            self.thumbnail_cache.move_to_end(fid)
+            while len(self.thumbnail_cache)>128:self.thumbnail_cache.popitem(last=False)
+            if body is None:raise web.HTTPNotFound()
+        return web.Response(body=body,content_type="image/jpeg",headers=HEADERS)
 
     async def save_progress(self,acct,data):
         token=data.get("token");position=data.get("position");duration=data.get("duration")
@@ -946,6 +1003,7 @@ class Portal:
         application.router.add_get("/cinema/music/media/{track}",self.music_media)
         application.router.add_post("/cinema/auth",self.auth)
         application.router.add_post("/cinema/api",self.api)
+        application.router.add_get("/cinema/thumbnail/{movie}",self.thumbnail)
         application.router.add_get("/cinema/qr",self.qr)
         application.router.add_get("/cinema/share-qr.png",self.share_qr)
         application.router.add_get("/cinema/verify/{token}",self.verification_return)

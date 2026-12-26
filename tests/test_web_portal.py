@@ -290,7 +290,7 @@ class PortalTests(unittest.IsolatedAsyncioTestCase):
             portal.db.assert_not_awaited()
 
     async def test_title_search_and_continue_are_account_scoped(self):
-        db=AsyncMock(return_value=[(42,"Sample.mp4","video",100,20,100,None)])
+        db=AsyncMock(return_value=[(42,"Sample.mp4","video",100,20,100,None,True)])
         portal=p.Portal(NS(),db,BASE,None)
         result=await portal.catalogue({"id":9},{"mode":"continue","q":"Sample"})
         self.assertEqual(result.status,200)
@@ -499,7 +499,7 @@ class PortalTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(portal.youtube_inflight)
 
     async def test_latest_catalogue_limits_before_account_progress_join(self):
-        db=AsyncMock(return_value=[(42,"Sample.mp4","video",100,20,100,None)])
+        db=AsyncMock(return_value=[(42,"Sample.mp4","video",100,20,100,None,True)])
         portal=p.Portal(NS(),db,BASE,None)
         result=await portal.catalogue({"id":9},{"mode":"latest","q":"Sample","offset":24})
         self.assertEqual(result.status,200)
@@ -508,6 +508,41 @@ class PortalTests(unittest.IsolatedAsyncioTestCase):
         self.assertLess(sql.index("LIMIT %s OFFSET %s"),sql.index("LEFT JOIN web_watch_progress"))
         self.assertEqual(args,("%sample%",25,24,9))
         self.assertIn("w.source_file_id=c.file_id",sql)
+        self.assertIn("/cinema/thumbnail/42",result.text)
+
+    async def test_attached_thumbnail_authenticated_and_cached(self):
+        from io import BytesIO
+        from PIL import Image
+        out=BytesIO();Image.new("RGB",(64,48),"red").save(out,format="PNG")
+        fid="thumb_file_id_1234"
+        bot=NS(get_file=AsyncMock(return_value=NS(file_size=len(out.getvalue()),download_as_bytearray=AsyncMock(return_value=out.getvalue()))))
+        db=AsyncMock(return_value=[(fid,)])
+        portal=p.Portal(bot,db,BASE,None)
+        portal.account=AsyncMock(return_value={"id":7,"blocked":False})
+        portal.access=AsyncMock(return_value=(False,True,24,True,False))
+        request=NS(match_info={"movie":"42"})
+        result=await portal.thumbnail(request)
+        self.assertEqual(result.content_type,"image/jpeg")
+        self.assertEqual(result.body[:2],b"\xff\xd8")
+        await portal.thumbnail(request)
+        self.assertEqual(bot.get_file.await_count,1)
+        self.assertEqual(db.await_args.args[1],(42,))
+        portal.account.return_value=None
+        with self.assertRaises(web.HTTPForbidden):
+            await portal.thumbnail(request)
+        portal.account.return_value={"id":7,"blocked":False}
+        portal.access.return_value=(True,True,24,True,False)
+        with self.assertRaises(web.HTTPForbidden):
+            await portal.thumbnail(request)
+
+    async def test_missing_thumbnail_does_not_fetch_movie(self):
+        bot=NS(get_file=AsyncMock())
+        portal=p.Portal(bot,AsyncMock(return_value=[(None,)]),BASE,None)
+        portal.account=AsyncMock(return_value={"id":7,"blocked":False})
+        portal.access=AsyncMock(return_value=(False,True,24,True,False))
+        with self.assertRaises(web.HTTPNotFound):
+            await portal.thumbnail(NS(match_info={"movie":"42"}))
+        bot.get_file.assert_not_awaited()
 
     async def test_live_verification_is_owner_only(self):
         import json

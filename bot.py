@@ -400,6 +400,7 @@ def setup():
     sql("ALTER TABLE search_preferences ADD COLUMN IF NOT EXISTS result_links BOOLEAN NOT NULL DEFAULT TRUE")
     apply_media_defaults()
     sql("ALTER TABLE catalogue ADD COLUMN IF NOT EXISTS file_size BIGINT")
+    sql("ALTER TABLE catalogue ADD COLUMN IF NOT EXISTS thumbnail_file_id TEXT")
     sql("ALTER TABLE catalogue ADD COLUMN IF NOT EXISTS unique_file_id TEXT")
     sql("ALTER TABLE catalogue ADD COLUMN IF NOT EXISTS stream_reference TEXT")
     sql("ALTER TABLE catalogue ADD COLUMN IF NOT EXISTS stream_reference_source TEXT")
@@ -4555,6 +4556,7 @@ async def admin(u,c):
         await m.reply_text(usage_examples.usage(cmd))
 
 def index_media(m):
+    from history_index import thumbnail_file_id
     status,media,kind=classify_message(m)
     if status!="supported":
         return []
@@ -4563,15 +4565,17 @@ def index_media(m):
     name=filename or (caption.splitlines()[0] if caption else "")
     if not name or not media.file_unique_id or not media.file_id:
         return []
+    thumb=thumbnail_file_id(media)
     return sql(
         "WITH allowed AS ("+database_channels.ACTIVE_SQL+"), "
-        "inserted AS (INSERT INTO catalogue(name,description,file_id,kind,access,unique_file_id,file_size) "
-        "SELECT %s,%s,%s,%s,%s,%s,%s FROM allowed ON CONFLICT(unique_file_id) DO NOTHING RETURNING id), "
+        "inserted AS (INSERT INTO catalogue(name,description,file_id,kind,access,unique_file_id,file_size,thumbnail_file_id) "
+        "SELECT %s,%s,%s,%s,%s,%s,%s,%s FROM allowed ON CONFLICT(unique_file_id) DO NOTHING RETURNING id), "
         "tracked AS (INSERT INTO catalogue_channel_files(channel_id,unique_file_id) SELECT %s,%s FROM allowed "
-        "ON CONFLICT DO NOTHING), repaired AS (UPDATE catalogue SET file_size=%s WHERE unique_file_id=%s "
-        "AND file_size IS NULL AND EXISTS(SELECT 1 FROM allowed)) SELECT id FROM inserted",
-        (m.chat_id,name,caption,media.file_id,kind,INDEX_ACCESS,media.file_unique_id,media.file_size,
-         m.chat_id,media.file_unique_id,media.file_size,media.file_unique_id))
+        "ON CONFLICT DO NOTHING), repaired AS (UPDATE catalogue SET file_size=COALESCE(file_size,%s), "
+        "thumbnail_file_id=COALESCE(thumbnail_file_id,%s) WHERE unique_file_id=%s "
+        "AND (file_size IS NULL OR (thumbnail_file_id IS NULL AND %s::text IS NOT NULL)) AND EXISTS(SELECT 1 FROM allowed)) SELECT id FROM inserted",
+        (m.chat_id,name,caption,media.file_id,kind,INDEX_ACCESS,media.file_unique_id,media.file_size,thumb,
+         m.chat_id,media.file_unique_id,media.file_size,thumb,media.file_unique_id,thumb))
 
 
 async def channel_index(u,c):
@@ -4633,7 +4637,9 @@ async def upload(u,c):
         a="vip"
     kind,fid=("video",m.video.file_id) if m.video else ("document",m.document.file_id) if m.document else ("photo",m.photo[-1].file_id)
     media=m.video or m.document or m.photo[-1]
-    rows=sql("INSERT INTO catalogue(name,description,file_id,kind,access,file_size,unique_file_id) VALUES (%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(unique_file_id) DO NOTHING RETURNING id",(n,d,fid,kind,a,media.file_size,media.file_unique_id))
+    from history_index import thumbnail_file_id
+    thumb=thumbnail_file_id(media)
+    rows=sql("WITH inserted AS (INSERT INTO catalogue(name,description,file_id,kind,access,file_size,unique_file_id,thumbnail_file_id) VALUES (%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(unique_file_id) DO NOTHING RETURNING id), repaired AS (UPDATE catalogue SET thumbnail_file_id=%s WHERE unique_file_id=%s AND thumbnail_file_id IS NULL AND %s::text IS NOT NULL) SELECT id FROM inserted",(n,d,fid,kind,a,media.file_size,media.file_unique_id,thumb,thumb,media.file_unique_id,thumb))
     if rows and kind in ("video","document"):
         try: await vip_features.record_release(db_query,rows[0][0])
         except Exception: logging.warning("Release alert event unavailable")

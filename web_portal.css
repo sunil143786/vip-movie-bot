@@ -224,3 +224,5 @@ dialog.vip-payment-modal{--ticket-dark:#0a0e16;background:radial-gradient(ellips
 .share-qr-view .note{margin:0}.share-website-qr{display:block;margin:3px auto;width:min(100%,272px);height:auto;aspect-ratio:1;background:#fff;image-rendering:pixelated;border:5px solid white;border-radius:10px}
 .share-qr-link{font-size:12px;color:#c9bb99;overflow-wrap:anywhere;margin:0}
 .share-qr-view>a{text-decoration:none;text-align:center}.share-qr-view .primary,.share-qr-view .secondary{width:100%;min-height:42px}
+
+.royal-home .tile img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;z-index:1;background:#111827}

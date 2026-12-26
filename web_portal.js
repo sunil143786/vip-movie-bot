@@ -161,6 +161,11 @@ function trackVideo(video,item,grant){
 }
 function card(item){
  const row=node("article",undefined,"card"),icon=node("div","▸","tile"),box=node("div",undefined,"item");icon.setAttribute("aria-hidden","true");box.append(node("h3",item.name),node("p",size(item.size)+" • Media file"));
+ if(typeof item.thumbnail==="string"&&/^\/cinema\/thumbnail\/[1-9][0-9]{0,18}$/.test(item.thumbnail)){
+  const img=node("img");img.alt="";img.loading="lazy";img.decoding="async";img.style.opacity="0";
+  img.addEventListener("load",()=>{img.style.opacity="1"},{once:true});
+  img.addEventListener("error",()=>img.remove(),{once:true});img.src=item.thumbnail;icon.append(img);
+ }
  if(resumeable(item)){box.append(node("p","Resume at "+timeLabel(item.position),"resume-label"));const bar=node("div",undefined,"resume-meter"),fill=node("span");fill.style.width=Math.min(100,item.position/item.duration*100)+"%";bar.append(fill);box.append(bar)}
  if(mode==="history"&&item.last_download)box.append(node("p","Requested "+new Date(item.last_download*1000).toLocaleString(),"resume-label"));
  const watchLabel=()=>resumeable(item)?"▶ CONTINUE":"▶ WATCH ONLINE";

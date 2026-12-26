@@ -7,6 +7,7 @@ Never uses a personal session or bypasses protected content.
 import asyncio
 import logging
 import os
+import re
 import time
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
@@ -14,6 +15,18 @@ from index_wizard import classify_message
 
 MTPROTO_BATCH_SIZE = 100
 MTPROTO_BATCH_DELAY = 0.15
+
+
+def thumbnail_file_id(media):
+    """Use the attached media thumbnail, never the full movie's file ID."""
+    thumbnail=getattr(media,"thumbnail",None)
+    if thumbnail is None:
+        thumbs=getattr(media,"thumbs",None) or []
+        thumbnail=max(thumbs,key=lambda t:(getattr(t,"width",0) or 0)*(getattr(t,"height",0) or 0),default=None)
+    fid=getattr(thumbnail,"file_id",None)
+    if isinstance(fid,str) and re.fullmatch(r"[A-Za-z0-9_-]{10,1024}",fid) and fid!=getattr(media,"file_id",None):
+        return fid
+    return None
 
 
 async def history_worker(c, first, last, sql, channel, log_channel, access, admin_id, send_log, job, progress_message=None, transport=None):
@@ -124,26 +137,32 @@ async def history_worker(c, first, last, sql, channel, log_channel, access, admi
         if not name or not fid or not unique:
             counts["unsupported"]+=1
             return None
-        return (name,caption,fid,kind,access,unique,getattr(media,"file_size",None))
+        return (name,caption,fid,kind,access,unique,getattr(media,"file_size",None),thumbnail_file_id(media))
 
     # Reuse the batch input for both globally deduplicated catalogue rows and
     # per-channel observations (even when a file was already indexed elsewhere).
     input_sql=("SELECT * FROM unnest(%s::text[],%s::text[],%s::text[],%s::text[],"
-               "%s::text[],%s::text[],%s::bigint[]) AS v(name,description,file_id,kind,access,unique_file_id,file_size)")
-    insert_sql=("INSERT INTO catalogue(name,description,file_id,kind,access,unique_file_id,file_size) "
+               "%s::text[],%s::text[],%s::bigint[],%s::text[]) AS v(name,description,file_id,kind,access,unique_file_id,file_size,thumbnail_file_id)")
+    insert_sql=("INSERT INTO catalogue(name,description,file_id,kind,access,unique_file_id,file_size,thumbnail_file_id) "
                 "SELECT v.* FROM batch v WHERE EXISTS (SELECT 1 FROM checkpoint) "
                 "ON CONFLICT(unique_file_id) DO NOTHING RETURNING id")
     track_sql=("INSERT INTO catalogue_channel_files(channel_id,unique_file_id) "
                "SELECT DISTINCT %s::bigint,v.unique_file_id FROM batch v WHERE EXISTS (SELECT 1 FROM checkpoint) "
                "ON CONFLICT DO NOTHING")
 
+    repair_sql=("UPDATE catalogue c SET thumbnail_file_id=v.thumbnail_file_id FROM "
+                "(SELECT DISTINCT ON (unique_file_id) unique_file_id,thumbnail_file_id FROM batch "
+                "WHERE thumbnail_file_id IS NOT NULL ORDER BY unique_file_id,thumbnail_file_id) v "
+                "WHERE c.unique_file_id=v.unique_file_id AND c.thumbnail_file_id IS NULL "
+                "AND EXISTS (SELECT 1 FROM checkpoint)")
+
     def save_rows(values):
         if not values:
             return
-        columns=[[row[i] for row in values] for i in range(7)]
+        columns=[[row[i] for row in values] for i in range(8)]
         results=sql(
             "WITH checkpoint AS (SELECT id FROM index_checkpoint WHERE id=1 AND job_key=%s), "
-            "batch AS ("+input_sql+"), inserted AS ("+insert_sql+"), tracked AS ("+track_sql+") "
+            "batch AS ("+input_sql+"), inserted AS ("+insert_sql+"), tracked AS ("+track_sql+"), repaired AS ("+repair_sql+") "
             "SELECT id FROM inserted",(job,*columns,int(channel)))
         counts["saved"]+=len(results)
         counts["duplicates"]+=len(values)-len(results)
@@ -151,11 +170,11 @@ async def history_worker(c, first, last, sql, channel, log_channel, access, admi
     async def save_mtproto_batch(values,next_id):
         # One transaction for inserts, source observations and checkpoint.
         # An old/replaced job must not write data or advance a newer checkpoint.
-        columns=[[row[i] for row in values] for i in range(7)]
+        columns=[[row[i] for row in values] for i in range(8)]
         query=(
             "WITH checkpoint AS (UPDATE index_checkpoint SET next_id=%s "
             "WHERE id=1 AND job_key=%s RETURNING id), "
-            "batch AS ("+input_sql+"), inserted AS ("+insert_sql+"), tracked AS ("+track_sql+") "
+            "batch AS ("+input_sql+"), inserted AS ("+insert_sql+"), tracked AS ("+track_sql+"), repaired AS ("+repair_sql+") "
             "SELECT (SELECT count(*) FROM checkpoint),(SELECT count(*) FROM inserted)"
         )
         result=await asyncio.to_thread(sql,query,(next_id,job,*columns,int(channel)))
