@@ -488,6 +488,17 @@ class PortalTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(portal.youtube_search_times),1)
             self.assertFalse(portal.youtube_inflight)
 
+    async def test_latest_catalogue_limits_before_account_progress_join(self):
+        db=AsyncMock(return_value=[(42,"Sample.mp4","video",100,20,100,None)])
+        portal=p.Portal(NS(),db,BASE,None)
+        result=await portal.catalogue({"id":9},{"mode":"latest","q":"Sample","offset":24})
+        self.assertEqual(result.status,200)
+        sql,args=db.await_args.args
+        self.assertIn("WITH page AS MATERIALIZED",sql)
+        self.assertLess(sql.index("LIMIT %s OFFSET %s"),sql.index("LEFT JOIN web_watch_progress"))
+        self.assertEqual(args,("%sample%",25,24,9))
+        self.assertIn("w.source_file_id=c.file_id",sql)
+
     async def test_install_assets(self):
         portal=p.Portal(NS(),AsyncMock(),BASE,None)
         app=web.Application();portal.attach(app)

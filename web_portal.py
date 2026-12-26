@@ -74,6 +74,19 @@ def setup(sql):
     sql("CREATE TABLE IF NOT EXISTS web_external_grants (digest TEXT PRIMARY KEY, parent_digest TEXT NOT NULL REFERENCES web_download_grants(digest) ON DELETE CASCADE, session_digest TEXT NOT NULL REFERENCES web_sessions(digest) ON DELETE CASCADE, expires BIGINT NOT NULL, UNIQUE(parent_digest,session_digest))")
     sql("CREATE TABLE IF NOT EXISTS web_watch_progress (account_id BIGINT NOT NULL REFERENCES web_accounts(id) ON DELETE CASCADE, movie_id BIGINT NOT NULL REFERENCES catalogue(id) ON DELETE CASCADE, source_file_id TEXT NOT NULL, position_seconds INT NOT NULL, duration_seconds INT NOT NULL, updated BIGINT NOT NULL, PRIMARY KEY(account_id,movie_id))")
     sql("CREATE INDEX IF NOT EXISTS web_watch_recent ON web_watch_progress(account_id,updated DESC)")
+    # Partial indexes use the exact browser catalogue eligibility predicate.
+    # Optional index privileges must never prevent the service from starting.
+    eligible="file_id IS NOT NULL AND file_id<>'' AND kind IN ('video','document') AND file_size>0"
+    try:
+        sql("CREATE INDEX IF NOT EXISTS web_catalogue_eligible_latest ON catalogue(id DESC) WHERE "+eligible)
+        sql("CREATE INDEX IF NOT EXISTS web_movie_popularity_recent ON movie_popularity(day,movie_id)")
+    except Exception:
+        logging.warning("Optional website catalogue indexes unavailable")
+    try:
+        sql("CREATE EXTENSION IF NOT EXISTS pg_trgm")
+        sql("CREATE INDEX IF NOT EXISTS web_catalogue_name_search ON catalogue USING GIN (name gin_trgm_ops) WHERE "+eligible)
+    except Exception:
+        logging.warning("Optional website text search index unavailable; standard search remains active")
     sql("CREATE TABLE IF NOT EXISTS web_download_history (account_id BIGINT NOT NULL REFERENCES web_accounts(id) ON DELETE CASCADE, movie_id BIGINT NOT NULL REFERENCES catalogue(id) ON DELETE CASCADE, last_requested BIGINT NOT NULL, requests BIGINT NOT NULL DEFAULT 1, PRIMARY KEY(account_id,movie_id))")
     sql("CREATE INDEX IF NOT EXISTS web_download_history_recent ON web_download_history(account_id,last_requested DESC)")
     sql("CREATE TABLE IF NOT EXISTS web_support_messages (id BIGSERIAL PRIMARY KEY, account_id BIGINT NOT NULL REFERENCES web_accounts(id) ON DELETE CASCADE, from_owner BOOLEAN NOT NULL DEFAULT FALSE, message TEXT NOT NULL, created BIGINT NOT NULL)")
@@ -487,7 +500,16 @@ class Portal:
             join+=" JOIN web_download_history h ON h.movie_id=c.id AND h.account_id=%s";args.append(acct["id"])
             history_column="h.last_requested";order="h.last_requested DESC,c.id DESC"
         for term in terms:where.append("c.name ILIKE %s");args.append("%"+term+"%")
-        rows=await self.db("SELECT c.id,c.name,c.kind,c.file_size,COALESCE(w.position_seconds,0),COALESCE(w.duration_seconds,0),"+history_column+" FROM catalogue c"+join+" WHERE "+" AND ".join(where)+" ORDER BY "+order+" LIMIT %s OFFSET %s",(*args,25,offset))
+        if mode=="latest":
+            # Find the eligible title page first, then look up progress for only
+            # those 25 rows instead of joining the entire searchable catalogue.
+            rows=await self.db("WITH page AS MATERIALIZED (SELECT c.id,c.name,c.kind,c.file_size,c.file_id FROM catalogue c WHERE "+
+                " AND ".join(where)+" ORDER BY c.id DESC LIMIT %s OFFSET %s) "
+                "SELECT c.id,c.name,c.kind,c.file_size,COALESCE(w.position_seconds,0),COALESCE(w.duration_seconds,0),NULL::bigint "
+                "FROM page c LEFT JOIN web_watch_progress w ON w.movie_id=c.id AND w.account_id=%s AND w.source_file_id=c.file_id ORDER BY c.id DESC",
+                (*args[1:],25,offset,acct["id"]))
+        else:
+            rows=await self.db("SELECT c.id,c.name,c.kind,c.file_size,COALESCE(w.position_seconds,0),COALESCE(w.duration_seconds,0),"+history_column+" FROM catalogue c"+join+" WHERE "+" AND ".join(where)+" ORDER BY "+order+" LIMIT %s OFFSET %s",(*args,25,offset))
         return json_response({"items":[{"id":str(mid),"name":str(name or "Untitled")[:220],"size":size,"position":pos,"duration":duration,"last_download":last} for mid,name,kind,size,pos,duration,last in rows[:24]],"more":len(rows)>24 and offset<480})
 
     async def save_progress(self,acct,data):

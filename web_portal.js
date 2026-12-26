@@ -2,18 +2,18 @@
 const $=id=>document.getElementById(id);
 const modal=$("modal"),content=$("modal-content"),mstatus=$("modal-status");
 let profile=null,mode="latest",offset=0,loading=false,version=0;
-let libraryBusy=false;
+let libraryBusy=false,catalogueRequest=null;
 let ownerPrompt=new URLSearchParams(location.search).get("owner")==="1",ownerReady=!ownerPrompt;
 let noticesBusy=false,toastBusy=false;const toastQueue=[];
 function node(tag,text,cls){const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n}
 function btn(text,fn,cls="secondary"){const b=node("button",text,cls);b.type="button";b.addEventListener("click",fn);return b}
-async function request(path,data,keepalive=false){
- const resp=await fetch(path,{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify(data),cache:"no-store",keepalive});
+async function request(path,data,keepalive=false,signal=undefined){
+ const resp=await fetch(path,{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify(data),cache:"no-store",keepalive,signal});
  let value;try{value=await resp.json()}catch{throw new Error(await resp.text().catch(()=> "Request failed.")||"Request failed.")}
  if(!resp.ok){const err=new Error(value.error||"Request failed.");err.code=value.code;err.status=resp.status;throw err}
  return value
 }
-const api=(data,keepalive=false)=>request("/cinema/api",data,keepalive);
+const api=(data,keepalive=false,signal=undefined)=>request("/cinema/api",data,keepalive,signal);
 function applyProfile(p){
  const first=!profile||profile.username!==p.username;
  profile=p;$("login").hidden=true;$("app").hidden=false;$("vip").hidden=p.free_mode;
@@ -25,7 +25,7 @@ function applyProfile(p){
  if(first)refreshLibraryCount();
  $("member-count").textContent=stats?Number(stats.registered||0).toLocaleString():"—";$("login-count").textContent=stats?Number(stats.signed_in||0).toLocaleString():"—";$("online-count").textContent=stats?Number(stats.online||0).toLocaleString():"—";
 }
-function signout(){version++;loading=false;profile=null;$("library-total").textContent="—";$("library-live-status").textContent="SYNCING";$("library-live-status").classList.remove("live-ready");mode="latest";$("query").value="";$("heading").textContent="Latest uploads";document.querySelectorAll("[data-mode]").forEach(b=>b.classList.toggle("active",b.dataset.mode==="latest"));$("results").replaceChildren();toastQueue.length=0;$("toast").hidden=true;$('owner-stats').hidden=true;$('owner-badge').hidden=true;$('owner-dashboard').hidden=true;for(const id of ['member-count','login-count','online-count'])$(id).textContent='—';$("app").hidden=true;$("vip").hidden=true;$("login").hidden=false;$("password").value="";$("owner-code").value="";if(modal.open)modal.close()}
+function signout(){if(catalogueRequest)catalogueRequest.abort();version++;loading=false;profile=null;$("library-total").textContent="—";$("library-live-status").textContent="SYNCING";$("library-live-status").classList.remove("live-ready");mode="latest";$("query").value="";$("heading").textContent="Latest uploads";document.querySelectorAll("[data-mode]").forEach(b=>b.classList.toggle("active",b.dataset.mode==="latest"));$("results").replaceChildren();toastQueue.length=0;$("toast").hidden=true;$('owner-stats').hidden=true;$('owner-badge').hidden=true;$('owner-dashboard').hidden=true;for(const id of ['member-count','login-count','online-count'])$(id).textContent='—';$("app").hidden=true;$("vip").hidden=true;$("login").hidden=false;$("password").value="";$("owner-code").value="";if(modal.open)modal.close()}
 async function refreshLibraryCount(){
  if(!profile||libraryBusy||document.hidden)return;
  libraryBusy=true;const user=profile.username;
@@ -126,9 +126,9 @@ function card(item){
  const play=btn(watchLabel(),()=>open(true),"watch"),get=btn("↓ DOWNLOAD",()=>open(false),"get");controls.append(play,get);row.append(icon,box,controls);return row
 }
 async function load(reset=true){
- if(!profile||(!reset&&loading))return;loading=true;const v=++version;if(reset){offset=0;$("results").replaceChildren()};$("more").hidden=true;$("status").textContent="Loading…";
- try{const r=await api({action:"catalogue",q:$("query").value.trim(),mode,offset});if(v!==version)return;const frag=document.createDocumentFragment();r.items.forEach(i=>frag.append(card(i)));$("results").append(frag);offset+=r.items.length;$("more").hidden=!r.more;$("status").textContent=$("results").children.length?"":({continue:"No unfinished videos yet.",history:"No download requests yet."}[mode]||"No matching files found.")}
- catch(e){if(v===version)$("status").textContent=e.message}finally{if(v===version)loading=false}
+ if(!profile||(!reset&&loading))return;if(catalogueRequest)catalogueRequest.abort();catalogueRequest=new AbortController();const signal=catalogueRequest.signal;loading=true;const v=++version;if(reset){offset=0;$("results").replaceChildren()};$("more").hidden=true;$("status").textContent="Loading…";
+ try{const r=await api({action:"catalogue",q:$("query").value.trim(),mode,offset},false,signal);if(v!==version)return;const frag=document.createDocumentFragment();r.items.forEach(i=>frag.append(card(i)));$("results").append(frag);offset+=r.items.length;$("more").hidden=!r.more;$("status").textContent=$("results").children.length?"":({continue:"No unfinished videos yet.",history:"No download requests yet."}[mode]||"No matching files found.")}
+ catch(e){if(v===version&&e.name!=="AbortError")$("status").textContent=e.message}finally{if(v===version)loading=false}
 }
 async function verify(){
  showModal("Free verification");content.append(node("p","Complete one verification to unlock free streaming and downloads. VIP members skip this step.","note"));const start=btn("START VERIFICATION →",async()=>{
