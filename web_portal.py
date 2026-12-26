@@ -306,7 +306,7 @@ class Portal:
             return await self.owner_dashboard(acct)
         if action in ("owner_payments","owner_review_payment"):
             return await self.owner_payments(acct,data,action)
-        if action in ("owner_members","owner_grant_vip"):
+        if action in ("owner_members","owner_grant_vip","owner_remove_vip"):
             return await self.manage_members(acct,data,action)
         if action in ("support_threads","support_read","support_send"):
             return await self.support(acct,data,action)
@@ -404,7 +404,7 @@ class Portal:
         return json_response({"ok":True})
 
     async def manage_members(self,acct,data,action):
-        # Only the primary linked owner can inspect accounts or grant access.
+        # Only the primary linked owner can inspect, grant or remove website VIP.
         if self.owner_id<=0 or acct["uid"]!=self.owner_id or acct.get("blocked",False):
             return json_response({"error":"Owner only."},403)
         now=int(time.time())
@@ -421,6 +421,29 @@ class Portal:
                 "FROM web_accounts a LEFT JOIN members m ON m.id=a.telegram_uid WHERE strpos(a.username,%s)>0 "
                 "ORDER BY a.username LIMIT 31 OFFSET %s",(query,offset))
             return json_response({"members":[{"id":str(aid),"username":name,"linked":linked,"expiry":int(expiry),"vip":expiry>now,"blocked":blocked} for aid,name,linked,expiry,blocked in rows[:30]],"more":len(rows)>30})
+        if action=="owner_remove_vip":
+            raw=data.get("account_id");expected=data.get("expected_expiry")
+            if (not isinstance(raw,str) or not re.fullmatch(r"[1-9][0-9]{0,18}",raw) or int(raw)>9223372036854775807
+                or type(expected) is not int or not 0<expected<=9223372036854775807):
+                return json_response({"error":"Select an active VIP member."},400)
+            # Lock only this website account. For a linked Telegram member, mask
+            # the currently observed bot expiry without writing to members.
+            # A stale list must not remove a newly renewed VIP. Revoke existing
+            # website download grants; external-player grants cascade on delete.
+            rows=await self.db(
+                "WITH target AS MATERIALIZED (SELECT a.id,a.telegram_uid,a.vip_expiry,a.vip_reset_expiry,m.expiry AS bot_expiry "
+                "FROM web_accounts a LEFT JOIN members m ON m.id=a.telegram_uid WHERE a.id=%s FOR UPDATE OF a), "
+                "reset AS (UPDATE web_accounts a SET vip_expiry=0,vip_reset_expiry=CASE WHEN t.telegram_uid IS NULL THEN 0 ELSE t.bot_expiry END "
+                "FROM target t WHERE a.id=t.id AND ((t.telegram_uid IS NULL AND t.vip_expiry=%s AND t.vip_expiry>%s) OR "
+                "(t.telegram_uid IS NOT NULL AND t.bot_expiry=%s AND t.bot_expiry>%s AND t.bot_expiry<>t.vip_reset_expiry)) "
+                "RETURNING a.id,a.telegram_uid), "
+                "revoked AS (DELETE FROM web_download_grants g USING reset r WHERE g.account_id=r.id RETURNING g.digest), "
+                "notice AS (INSERT INTO web_notices(account_id,kind,duration,created) SELECT id,'vip_removed',0,%s FROM reset "
+                "ON CONFLICT(account_id,kind) DO UPDATE SET created=EXCLUDED.created RETURNING account_id) "
+                "SELECT id,telegram_uid IS NOT NULL,(SELECT COUNT(*) FROM revoked) FROM reset",
+                (int(raw),expected,now,expected,now,now))
+            if not rows:return json_response({"error":"VIP already expired or changed. Refresh the member list."},409)
+            return json_response({"ok":True,"linked":bool(rows[0][1]),"revoked":int(rows[0][2])})
         raw=data.get("account_id");days=data.get("days");request_id=data.get("request_id")
         if not isinstance(raw,str) or not re.fullmatch(r"[1-9][0-9]{0,18}",raw) or int(raw)>9223372036854775807 or type(days) is not int or not 1<=days<=3650 or not isinstance(request_id,str) or not re.fullmatch(r"[a-f0-9]{32}",request_id):
             return json_response({"error":"Select a member and enter 1–3650 whole days."},400)

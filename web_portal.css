@@ -142,3 +142,6 @@ body:has(#login:not([hidden])) .shell{max-width:510px;padding:12px 12px calc(24p
 .cinema-entry .owner-login .note{font-size:11px}
 @media(min-width:400px){.cinema-entry-banner{min-height:205px}.cinema-entry-body{padding:0 26px 24px}}
 @media(max-width:340px){.cinema-entry-body{padding:0 13px 20px}.cinema-entry-banner{min-height:161px}.cinema-entry #auth{gap:10px}}
+
+.remove-site-vip{display:block;width:100%;border-color:#9f565b;background:#371c25;color:#ffb9bd;min-height:42px;font-weight:850;letter-spacing:.1px}
+.remove-site-vip:hover:not(:disabled){background:#542733;border-color:#d07b7e}

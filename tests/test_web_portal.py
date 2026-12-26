@@ -753,6 +753,37 @@ class PortalTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("payment_requests",sql)
         self.assertEqual(args[:4],(7,"a"*32,202,30))
 
+    async def test_owner_remove_website_vip_scoped_to_selected_account(self):
+        import json
+        db=AsyncMock(return_value=[(7,True,3)])
+        portal=p.Portal(NS(),db,BASE,None);portal.owner_id=202
+        owner={"id":8,"uid":202}
+        data={"account_id":"7","expected_expiry":9999999999}
+        for acct in ({"id":7,"uid":101},dict(owner,blocked=True)):
+            self.assertEqual((await portal.manage_members(acct,data,"owner_remove_vip")).status,403)
+        for invalid in ({"account_id":"0"},{"account_id":"7;DROP"},{"expected_expiry":True},{"expected_expiry":"999"},{"expected_expiry":-1}):
+            self.assertEqual((await portal.manage_members(owner,dict(data,**invalid),"owner_remove_vip")).status,400)
+        db.assert_not_awaited()
+        response=await portal.manage_members(owner,data,"owner_remove_vip")
+        self.assertEqual(json.loads(response.text),{"ok":True,"linked":True,"revoked":3})
+        sql,args=db.await_args.args
+        self.assertIn("WHERE a.id=%s FOR UPDATE OF a",sql)
+        self.assertIn("vip_expiry=0,vip_reset_expiry=CASE",sql)
+        self.assertIn("t.bot_expiry=%s",sql)
+        self.assertIn("t.vip_expiry=%s",sql)
+        self.assertIn("DELETE FROM web_download_grants",sql)
+        self.assertNotIn("UPDATE members",sql)
+        self.assertNotIn("DELETE FROM members",sql)
+        self.assertNotIn("payment_requests",sql)
+        self.assertEqual(args[0],7)
+        self.assertEqual(args[1],args[3])
+        self.assertEqual(args[1],data["expected_expiry"])
+        db.return_value=[(7,False,0)]
+        response=await portal.manage_members(owner,data,"owner_remove_vip")
+        self.assertFalse(json.loads(response.text)["linked"])
+        db.return_value=[]
+        self.assertEqual((await portal.manage_members(owner,data,"owner_remove_vip")).status,409)
+
     async def test_owner_grant_validation_and_idempotent_retry(self):
         import json
         db=AsyncMock(return_value=[])
@@ -774,7 +805,7 @@ class PortalTests(unittest.IsolatedAsyncioTestCase):
         portal.account=AsyncMock(return_value={"id":7,"uid":101,"blocked":False})
         app=web.Application();portal.attach(app)
         async with TestClient(TestServer(app)) as c:
-            for action in ("owner_members","owner_grant_vip"):
+            for action in ("owner_members","owner_grant_vip","owner_remove_vip"):
                 response=await c.post("/cinema/api",json={"action":action},headers={"Origin":BASE,"Cookie":p.COOKIE+"="+"x"*43})
                 self.assertEqual(response.status,403)
             self.assertTrue(all("UPDATE web_sessions" in call.args[0] for call in db.await_args_list))

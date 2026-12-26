@@ -91,7 +91,8 @@ async function checkNotices(){
   if(!await refreshProfile()||profile?.username!==username)return;
   for(const n of r.items){
    if(n.kind==="verification")toast("Verification complete","Valid for "+n.duration+" hours");
-   if(n.kind==="grant")toast("VIP activated",n.duration+" days added by Owner");
+   if(n.kind==="grant"&&profile?.vip)toast("VIP activated",n.duration+" days added by Owner");
+   if(n.kind==="vip_removed"&&!profile?.vip)toast("Website VIP removed","Your account is now on regular access.",false);
    if(n.kind==="payment"){
     if(modal.open&&$("modal-title").textContent==="BharatPe payment")modal.close();
     toast("Payment complete",(profile?.vip?"VIP active • ":"")+n.duration+" days added")
@@ -477,26 +478,41 @@ async function manageMembers(query="",offset=0,notice=""){
    const card=node("div",undefined,"member-row"),top=node("div",undefined,"member-row-top"),details=node("div");
    details.append(node("strong",member.username),node("small",member.blocked?"Restricted":member.vip?"VIP until "+new Date(member.expiry*1000).toLocaleDateString("en-IN"):"Free member"));
    top.append(details,node("span",member.linked?"Telegram linked":"Website only","member-link"));card.append(top);
+   let busy=false,remove=null,give=null,days=null;
    if(!member.blocked){
-    const form=node("form",undefined,"member-grant"),days=node("input"),give=node("button","GIVE VIP","primary");days.type="number";days.min="1";days.max="3650";days.step="1";days.required=true;days.inputMode="numeric";days.placeholder="Days";days.setAttribute("aria-label","VIP duration in days for "+member.username);give.type="submit";form.append(days,give);
+    const form=node("form",undefined,"member-grant");days=node("input");give=node("button","GIVE VIP","primary");days.type="number";days.min="1";days.max="3650";days.step="1";days.required=true;days.inputMode="numeric";days.placeholder="Days";days.setAttribute("aria-label","VIP duration in days for "+member.username);give.type="submit";form.append(days,give);
     let requestId=null,lastDays=null;
     form.addEventListener("submit",async e=>{
-     e.preventDefault();if(!current()||give.disabled||!form.reportValidity())return;
+     e.preventDefault();if(!current()||busy||give.disabled||!form.reportValidity())return;
      const duration=Number(days.value);if(!Number.isInteger(duration)||duration<1||duration>3650)return;
      const scope=member.linked?"Website + linked Telegram VIP":"Website VIP";
      if(!window.confirm("Grant "+duration+" days of "+scope+" to "+member.username+"? Existing VIP days will be extended."))return;
      if(requestId===null||lastDays!==duration){requestId=Array.from(crypto.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,"0")).join("");lastDays=duration}
-     give.disabled=true;days.disabled=true;give.textContent="SAVING…";
+     busy=true;give.disabled=true;days.disabled=true;if(remove)remove.disabled=true;give.textContent="SAVING…";
      try{const result=await api({action:"owner_grant_vip",account_id:member.id,days:duration,request_id:requestId});if(!current())return;
       const message=member.username+" • VIP until "+new Date(result.expiry*1000).toLocaleDateString("en-IN");
       await manageMembers(query,offset,message);refreshProfile().catch(()=>{})
      }catch(err){if(current())mstatus.textContent=err.message}
-     finally{give.disabled=false;days.disabled=false;give.textContent="GIVE VIP"}
+     finally{busy=false;give.disabled=false;days.disabled=false;if(remove)remove.disabled=false;give.textContent="GIVE VIP"}
     });
     card.append(form)
    }
+   if(member.vip){
+    remove=btn("REMOVE WEBSITE VIP",async()=>{
+     if(!current()||busy)return;
+     if(!window.confirm("Remove current VIP from "+member.username+" on JK Cinema website only? Their Telegram bot VIP and payment history will remain unchanged."))return;
+     busy=true;remove.disabled=true;if(give)give.disabled=true;if(days)days.disabled=true;remove.textContent="REMOVING…";
+     try{
+      await api({action:"owner_remove_vip",account_id:member.id,expected_expiry:member.expiry});
+      if(!current())return;
+      await manageMembers(query,offset,member.username+" • Website VIP removed");refreshProfile().catch(()=>{});
+     }catch(err){if(current())mstatus.textContent=err.message}
+     finally{busy=false;remove.disabled=false;remove.textContent="REMOVE WEBSITE VIP";if(give)give.disabled=false;if(days)days.disabled=false}
+    },"secondary remove-site-vip");
+    card.append(remove)
+   }
    list.append(card)
   }
-  const nav=node("div",undefined,"quick-actions");if(offset)nav.append(btn("← Previous",()=>manageMembers(query,Math.max(0,offset-30))));if(r.more)nav.append(btn("Next →",()=>manageMembers(query,offset+30)));view.append(nav,node("p","Grant 1–3650 days. Existing active membership is extended. Linked accounts receive website and Telegram VIP.","note"))
+  const nav=node("div",undefined,"quick-actions");if(offset)nav.append(btn("← Previous",()=>manageMembers(query,Math.max(0,offset-30))));if(r.more)nav.append(btn("Next →",()=>manageMembers(query,offset+30)));view.append(nav,node("p","Grant 1–3650 days. Existing active membership is extended. Linked accounts receive website and Telegram VIP when granted. Remove Website VIP leaves Telegram VIP unchanged; a later renewal restores linked website VIP.","note"))
  }catch(e){if(current())mstatus.textContent=e.message}
 }
