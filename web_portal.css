@@ -7,9 +7,9 @@
 
 .owner-login{margin-top:18px;border-top:1px solid #ffffff26;padding-top:14px}.owner-login summary{color:var(--gold);font-weight:800;font-size:13px;cursor:pointer}.owner-login form{margin-top:14px}.owner-login input{letter-spacing:1px}.owner-login .note{margin:10px 0 0}
 
-.vip-benefits{padding:15px 16px;background:linear-gradient(140deg,#2f2a22,#172238 85%);border:1px solid #9b794780;border-radius:17px;margin:6px 0 19px}
-.vip-benefits h3{font-size:13px;color:#f8d67d;margin:0 0 10px;font-weight:850;letter-spacing:1px}
-.benefit-row{display:flex;gap:11px;align-items:center;padding:8px 0;border-bottom:1px solid #ffffff16}
-.benefit-row:last-child{border:0;padding-bottom:2px}
-.benefit-icon{display:grid;place-items:center;flex:0 0 32px;height:32px;border:1px solid #987747;border-radius:10px;background:#403425;color:#ffe196;font-size:17px;font-weight:800}
-.benefit-row strong,.benefit-row small{display:block}.benefit-row strong{font-size:13px;color:#fff}.benefit-row small{font-size:11px;color:#bdc7d6;margin-top:3px;line-height:1.35}
+.vip-benefits{padding:12px;background:#1c2231;border:1px solid #79613d;border-radius:17px;margin:6px 0 16px}
+.vip-benefits h3{font-size:12px;color:#f8d67d;margin:0 0 10px;font-weight:850;letter-spacing:.3px}
+.benefit-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}
+.benefit-row{display:flex;align-items:center;gap:7px;padding:9px 7px;min-width:0;background:#101827;border:1px solid #ffffff13;border-radius:11px}
+.benefit-icon{display:grid;place-items:center;flex:0 0 25px;height:25px;border-radius:8px;background:#443824;color:#ffe196;font-size:16px;font-weight:800}
+.benefit-row strong{font-size:11px;line-height:1.3;color:#f3f4f8;overflow-wrap:anywhere}

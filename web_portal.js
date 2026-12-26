@@ -82,9 +82,11 @@ async function quote(plan){
 async function plans(){
  showModal("VIP Membership");
  const benefits=node("section",undefined,"vip-benefits");
- benefits.append(node("h3","◆ VIP BENEFITS"));
- const items=[["∞","Unlimited files","No 15-file daily limit"],["✓","No shortlink verification","Watch or download directly"],["▶","Watch & download","Enjoy both browser options"],["↗","Website + Telegram","VIP shared when accounts are linked"]];
- for(const [symbol,title,description] of items){const row=node("div",undefined,"benefit-row"),icon=node("span",symbol,"benefit-icon"),detail=node("div");detail.append(node("strong",title),node("small",description));row.append(icon,detail);benefits.append(row)}
+ benefits.append(node("h3","VIP benefits"));
+ const tiles=node("div",undefined,"benefit-grid");
+ const items=[["∞","Unlimited files"],["✓","No shortlink verification"],["▶","Watch & download"],["↗","Linked Telegram VIP"]];
+ for(const [symbol,title] of items){const row=node("div",undefined,"benefit-row"),icon=node("span",symbol,"benefit-icon");icon.setAttribute("aria-hidden","true");row.append(icon,node("strong",title));tiles.append(row)}
+ benefits.append(tiles);
  content.append(benefits,node("h3","Choose your plan"));
  try{const r=await api({action:"plans"});if(!r.enabled)content.append(node("p","Website QR payment is not enabled. Contact the administrator.","status-pill"));
  for(const p of r.plans){const row=node("div",undefined,"plan");const info=node("div");info.append(node("strong",p.label),node("div","₹"+p.price+" • "+p.days+" days","note"));const b=btn("SELECT PLAN",()=>quote(p.id),"primary");b.disabled=!r.enabled;row.append(info,b);content.append(row)}
