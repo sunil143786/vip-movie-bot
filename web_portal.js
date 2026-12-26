@@ -75,7 +75,7 @@ $("auth").addEventListener("submit",e=>{e.preventDefault();auth("login")});$("re
 $("owner-auth").addEventListener("submit",async e=>{
  e.preventDefault();if(!ownerReady)return;const code=$("owner-code").value;if(!code)return;
  $("owner-submit").disabled=$("signin").disabled=$("register").disabled=true;$("auth-status").textContent="Checking owner code…";
- try{await request("/cinema/auth",{action:"owner",code});$("owner-code").value="";$("auth-status").textContent="";if(await refreshProfile()){if(ownerPrompt){ownerPrompt=false;history.replaceState(null,"","/cinema");$("auth").hidden=false;$("member-login").hidden=true;$("login-kicker").textContent="YOUR CINEMA ACCOUNT";$("login-title").textContent="Find your next favourite.";$("login-description").textContent="Sign in or create a free account. Telegram is not required."}load()}}
+ try{await request("/cinema/auth",{action:"owner",code});$("owner-code").value="";$("auth-status").textContent="";if(await refreshProfile()){if(ownerPrompt){ownerPrompt=false;history.replaceState(null,"","/cinema");$("auth").hidden=false;$("member-login").hidden=true;$("login-kicker").textContent="YOUR CINEMA ACCOUNT";$("login-title").textContent="Find your next favourite.";$("login-description").textContent="Already have an account? Login. New here? Create a new account for free. Telegram is not required."}load()}}
  catch(e){$("auth-status").textContent=e.message}
  finally{$("owner-submit").disabled=$("signin").disabled=$("register").disabled=false}
 });
