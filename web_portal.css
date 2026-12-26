@@ -178,18 +178,7 @@ dialog.vip-ticket-modal{--ticket-dark:#090e17;--ticket-gold:#f5cb70;background:r
 @media(min-width:420px){dialog.vip-ticket-modal{padding:22px}.gold-ticket{padding:14px;gap:12px}.ticket-label strong{font-size:16px}.ticket-price{font-size:24px;padding-left:13px}.ticket-choose{font-size:13px;padding:10px 15px}.vip-ticket-view .benefit-row strong{font-size:11px}}
 @media(max-width:345px){dialog.vip-ticket-modal{padding:12px 10px}.gold-ticket{gap:5px;padding:11px 8px}.ticket-icon{display:none}.ticket-label strong{font-size:13px}.ticket-price{font-size:18px;padding-left:6px}.ticket-choose{padding:7px 8px;font-size:11px}.vip-ticket-view .benefit-row strong{font-size:9px}}
 
-/* Original generic movie covers until matched, authorized title artwork is available. */
-.royal-home .card .tile{background:#101825 url('/cinema/cover-1.webp') center/cover no-repeat}
-.royal-home .card:nth-child(3n+2) .tile{background:#111b32 url('/cinema/cover-2.webp') center/cover no-repeat}
-.royal-home .card:nth-child(3n+3) .tile{background:#213b39 url('/cinema/cover-3.webp') center/cover no-repeat}
-.royal-home .card .tile::before,.royal-home .card .tile::after{display:none}
-.royal-home .tile{color:#fff;text-shadow:0 1px 8px #000,0 1px 3px #000}
-.tile .actual-poster{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#090d15;z-index:1}
-.royal-home .tile.has-poster{aspect-ratio:2/3}
-.royal-hero .featured-poster{position:absolute;right:0;top:0;height:100%;width:42%;object-fit:cover;object-position:center;z-index:0;pointer-events:none}
-.royal-hero:has(.featured-poster) .royal-hero-copy{position:relative;z-index:1;max-width:65%;text-shadow:0 1px 6px #000}
-.royal-slides{z-index:2}
-.poster-credit{font-size:10px;color:#939aa6;margin:8px 0 0}
+/* Music Zone artwork and YouTube thumbnails. */
 .music-shell .music-hero{min-height:155px;display:grid;align-content:center;background:linear-gradient(90deg,#070b15e8,#0a101a85 62%,#070b1530),url('/cinema/cover-music.webp') center/cover no-repeat;border:1px solid #91723c;border-radius:14px;padding:18px}
 .music-shell .music-hero h1{font-family:Georgia,serif;color:#fff0cc}
 .music-shell #music-search{border-color:#d3af5b;border-radius:999px;background:#101722}
@@ -228,5 +217,3 @@ dialog.vip-payment-modal{--ticket-dark:#0a0e16;background:radial-gradient(ellips
 .payment-support{width:100%;border-color:#967544;color:#f5d483;background:#181b23;min-height:42px}
 .payment-warning{color:#d4c4a8;text-align:center;font-size:11px;line-height:1.4;margin:0}
 @media(min-width:420px){dialog.vip-payment-modal{padding:22px}.payment-steps{font-size:13px}}
-.royal-home .card .tile,.royal-home .card .tile.has-poster{aspect-ratio:3/4}
-.royal-home .tile:not(.has-poster)::after{display:block;content:"Cover art";position:absolute;inset:auto 6px 6px auto;padding:3px 6px;border-radius:4px;background:#080d16b8;color:#fff0ce;font-size:9px;line-height:1.2;text-shadow:none;z-index:1}
