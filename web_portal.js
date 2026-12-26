@@ -143,6 +143,14 @@ async function plans(){
  if(r.orders.length){content.append(node("h3","Payment history"));for(const o of r.orders)content.append(node("p","#"+o.id+" • "+o.plan+" • ₹"+o.price+" • "+o.status,"order"))}
  }catch(e){mstatus.textContent=e.message}
 }
+async function logout(){
+ if(!profile||$("logout").disabled||!window.confirm("Log out of JK Cinema?"))return;
+ $("logout").disabled=true;
+ try{await api({action:"logout"});signout();location.replace("/cinema")}
+ catch(e){if(e.status===401){signout();location.replace("/cinema")}else{(modal.open?mstatus:$("status")).textContent=e.message}}
+ finally{$("logout").disabled=false}
+}
+$("logout").addEventListener("click",logout);
 function account(){
  showModal("My account");content.append(node("div",profile.username,"status-pill"),node("p",profile.free_mode?"Website free mode is active":profile.vip?"VIP active until "+new Date(profile.expiry*1000).toLocaleString():"Free membership","note"));
  const tools=node("div",undefined,"account-tools");
@@ -150,7 +158,7 @@ function account(){
  else tools.append(btn("LINK MY TELEGRAM BOT",async()=>{try{const r=await api({action:"link"});const u=new URL(r.url);if(u.protocol!=="https:"||u.hostname!=="t.me")throw new Error("Invalid link.");const a=node("a","OPEN TELEGRAM TO LINK →","primary");a.href=u.href;a.target="_blank";a.rel="noopener";tools.append(a);mstatus.textContent="Tap the link, complete linking in the bot, then refresh."}catch(e){mstatus.textContent=e.message}}));
  tools.append(btn("SHARE WEBSITE LINK",async()=>{try{await navigator.clipboard.writeText(location.origin+"/cinema");mstatus.textContent="Website link copied."}catch{mstatus.textContent=location.origin+"/cinema"}}));
  tools.append(btn("REFRESH MEMBERSHIP",async()=>{try{await refreshProfile();account()}catch(e){mstatus.textContent=e.message}}));
- tools.append(btn("SIGN OUT",async()=>{try{await api({action:"logout"});signout()}catch(e){mstatus.textContent=e.message}}));content.append(tools)
+ tools.append(btn("SIGN OUT",logout));content.append(tools)
 }
 document.querySelectorAll("[data-mode]").forEach(b=>b.addEventListener("click",()=>{mode=b.dataset.mode;$("query").value="";document.querySelectorAll("[data-mode]").forEach(x=>x.classList.toggle("active",x===b));$("heading").textContent=({latest:"Latest uploads",trending:"Trending this week",continue:"Continue watching",history:"Download history"}[mode]);load()}));
 $("search").addEventListener("submit",e=>{e.preventDefault();$("query").blur();load()});$("refresh").addEventListener("click",()=>{refreshProfile().catch(()=>{});load()});$("more").addEventListener("click",()=>load(false));$("vip").addEventListener("click",plans);$("verify").addEventListener("click",verify);$("account").addEventListener("click",account);

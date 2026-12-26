@@ -425,3 +425,18 @@ class PortalTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(await response.read(),payload[start:end+1])
         self.assertEqual(len(svc.chunk_cache),1)
         self.assertEqual(authorize.await_count,3)
+
+    async def test_direct_logout_button_and_revocation(self):
+        db=AsyncMock(return_value=[])
+        portal=p.Portal(NS(),db,BASE,None)
+        portal.account=AsyncMock(return_value={"id":7,"blocked":False})
+        app=web.Application();portal.attach(app)
+        token="x"*43
+        async with TestClient(TestServer(app)) as client:
+            page=await client.get("/cinema")
+            self.assertIn('id="logout"',await page.text())
+            result=await client.post("/cinema/api",json={"action":"logout"},headers={"Origin":BASE,"Cookie":p.COOKIE+"="+token})
+            self.assertEqual(result.status,200)
+            self.assertIn("Max-Age=0",result.headers["Set-Cookie"])
+            self.assertIn("DELETE FROM web_sessions",db.await_args.args[0])
+            self.assertEqual(db.await_args.args[1],(p.digest(token),))
