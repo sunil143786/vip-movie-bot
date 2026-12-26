@@ -23,6 +23,7 @@ class PortalTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(page.status,200)
             page_text=await page.text()
             self.assertIn("Telegram is not required",page_text)
+            self.assertIn('id="push-notifications"',page_text)
             self.assertIn('id="login" class="login-panel" hidden',page_text)
             self.assertIn('id="session-loading"',page_text)
             self.assertIn('id="session-retry"',page_text)
@@ -514,6 +515,7 @@ class PortalTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await manifest.json(content_type=None))["start_url"],"/cinema")
             worker=await c.get("/cinema/sw.js")
             self.assertEqual(worker.headers["Service-Worker-Allowed"],"/cinema")
+            self.assertIn("showNotification",await worker.text())
             for n in (192,512):
                 icon=await c.get(f"/cinema/icon-{n}.png")
                 self.assertEqual(icon.content_type,"image/png")

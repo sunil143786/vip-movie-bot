@@ -22,10 +22,10 @@ function applyProfile(p){
  $("verify").hidden=p.free_mode;$("verify").textContent=p.verified?"✓ ACCESS VERIFIED":"♻ VERIFY FREE ACCESS";
  $("owner-code").value="";$("owner-login").open=false;
  const stats=p.owner_stats;$("owner-stats").hidden=!stats;$("owner-badge").hidden=!stats;$("owner-dashboard").hidden=!stats;
- if(first)refreshLibraryCount();
+ if(first){refreshLibraryCount();syncPush().catch(()=>{})}
  $("member-count").textContent=stats?Number(stats.registered||0).toLocaleString():"—";$("login-count").textContent=stats?Number(stats.signed_in||0).toLocaleString():"—";$("online-count").textContent=stats?Number(stats.online||0).toLocaleString():"—";
 }
-function signout(){if(catalogueRequest)catalogueRequest.abort();version++;loading=false;profile=null;$("library-total").textContent="—";$("library-live-status").textContent="SYNCING";$("library-live-status").classList.remove("live-ready");mode="latest";$("query").value="";$("heading").textContent="Latest uploads";document.querySelectorAll("[data-mode]").forEach(b=>b.classList.toggle("active",b.dataset.mode==="latest"));$("results").replaceChildren();toastQueue.length=0;$("toast").hidden=true;$('owner-stats').hidden=true;$('owner-badge').hidden=true;$('owner-dashboard').hidden=true;for(const id of ['member-count','login-count','online-count'])$(id).textContent='—';$("app").hidden=true;$("vip").hidden=true;$("session-loading").hidden=true;$("login").hidden=false;$("password").value="";$("owner-code").value="";if(modal.open)modal.close()}
+function signout(){pushGeneration++;pushEnabled=false;updatePushButton();if(catalogueRequest)catalogueRequest.abort();version++;loading=false;profile=null;$("library-total").textContent="—";$("library-live-status").textContent="SYNCING";$("library-live-status").classList.remove("live-ready");mode="latest";$("query").value="";$("heading").textContent="Latest uploads";document.querySelectorAll("[data-mode]").forEach(b=>b.classList.toggle("active",b.dataset.mode==="latest"));$("results").replaceChildren();toastQueue.length=0;$("toast").hidden=true;$('owner-stats').hidden=true;$('owner-badge').hidden=true;$('owner-dashboard').hidden=true;for(const id of ['member-count','login-count','online-count'])$(id).textContent='—';$("app").hidden=true;$("vip").hidden=true;$("session-loading").hidden=true;$("login").hidden=false;$("password").value="";$("owner-code").value="";if(modal.open)modal.close()}
 async function refreshLibraryCount(){
  if(!profile||libraryBusy||document.hidden)return;
  libraryBusy=true;const user=profile.username;
@@ -209,6 +209,47 @@ async function ownerDashboard(){
  }catch(e){mstatus.textContent=e.message}
 }
 $("owner-dashboard").addEventListener("click",ownerDashboard);
+let pushBusy=false,pushEnabled=false,pushGeneration=0;
+function pushSupported(){return "serviceWorker" in navigator&&"PushManager" in window&&"Notification" in window}
+function updatePushButton(){const b=$("push-notifications");b.textContent=pushEnabled?"🔔 NOTIFICATIONS ON":"🔔 ENABLE NOTIFICATIONS";b.disabled=pushBusy}
+function pushKey(value){
+ const raw=atob(value.replace(/-/g,"+").replace(/_/g,"/")+"=".repeat((4-value.length%4)%4));
+ return Uint8Array.from(raw,c=>c.charCodeAt(0))
+}
+async function syncPush(){
+ const user=profile?.username,g=++pushGeneration;
+ pushEnabled=false;updatePushButton();
+ if(!user||!pushSupported()||Notification.permission!=="granted")return;
+ const reg=await navigator.serviceWorker.ready,sub=await reg.pushManager.getSubscription();
+ if(!sub||profile?.username!==user||g!==pushGeneration)return;
+ await api({action:"push_subscribe",subscription:sub.toJSON()});
+ if(profile?.username===user&&g===pushGeneration){pushEnabled=true;updatePushButton()}
+}
+async function togglePush(){
+ if(!profile||pushBusy)return;
+ if(!pushSupported()){toast("Notifications unavailable","Open JK Cinema in Chrome with notification support.",false);return}
+ const user=profile.username,g=++pushGeneration;
+ pushBusy=true;updatePushButton();
+ try{
+  if(!pushEnabled&&Notification.permission!=="granted"){
+   const permission=await Notification.requestPermission();
+   if(permission!=="granted"){toast("Notifications not enabled","Allow notifications in your browser settings.",false);return}
+  }
+  const reg=await navigator.serviceWorker.ready;
+  let sub=await reg.pushManager.getSubscription();
+  if(profile?.username!==user||g!==pushGeneration)return;
+  if(pushEnabled&&sub){
+   await api({action:"push_unsubscribe",endpoint:sub.endpoint});await sub.unsubscribe();pushEnabled=false;toast("Notifications off","New upload notifications disabled.");
+  }else{
+   const r=await api({action:"push_key"});
+   if(!sub)sub=await reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:pushKey(r.public_key)});
+   if(profile?.username!==user||g!==pushGeneration)return;
+   await api({action:"push_subscribe",subscription:sub.toJSON()});pushEnabled=true;toast("Notifications enabled","New uploads will notify automatically.");
+  }
+ }catch(e){toast("Notifications unavailable",e.message||"Check your browser notification permission.",false)}
+ finally{pushBusy=false;updatePushButton()}
+}
+$("push-notifications").addEventListener("click",togglePush);
 let installPrompt=null;
 function updateInstall(){const installed=matchMedia("(display-mode: standalone)").matches||navigator.standalone===true;for(const id of ["install-login","install-app"])$(id).hidden=installed}
 window.addEventListener("beforeinstallprompt",e=>{e.preventDefault();installPrompt=e});

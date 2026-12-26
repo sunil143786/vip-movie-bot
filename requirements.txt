@@ -7,3 +7,5 @@ Pillow>=11.3,<14
 aiohttp>=3.10,<4
 cryptography>=44,<50
 yt-dlp>=2025.12.8,<2027
+
+pywebpush>=2,<3

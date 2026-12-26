@@ -16,6 +16,7 @@ import httpx
 from aiohttp import web
 import daily_quota
 import price_settings
+import web_push
 
 ROOT=Path(__file__).resolve().parent
 HEADERS={"Cache-Control":"private, no-store","Referrer-Policy":"no-referrer","X-Content-Type-Options":"nosniff","X-Robots-Tag":"noindex, nofollow"}
@@ -101,6 +102,7 @@ def setup(sql):
     sql("INSERT INTO web_access_settings(id) VALUES (1) ON CONFLICT DO NOTHING")
     sql("CREATE TABLE IF NOT EXISTS web_plan_prices (name TEXT PRIMARY KEY, price INT NOT NULL CHECK(price>=0), days INT NOT NULL CHECK(days>0))")
     sql("INSERT INTO web_plan_prices(name,price,days) SELECT name,price,days FROM plans WHERE price>=0 AND days>0 ON CONFLICT DO NOTHING")
+    web_push.setup(sql)
 
 def digest(value):
     return hashlib.sha256(value.encode()).hexdigest()
@@ -149,6 +151,7 @@ class Portal:
         self.youtube_lock=asyncio.Lock()
         self.youtube_inflight={}
         self.youtube_slots=asyncio.Semaphore(4)
+        self.push=web_push.PushService(db,base)
 
     def rate(self,key,limit=12):
         now=time.monotonic()
@@ -280,6 +283,16 @@ class Portal:
             await self.db("DELETE FROM web_sessions WHERE digest=%s",(digest(request.cookies[COOKIE]),))
             r=json_response({"ok":True});r.del_cookie(COOKIE,path="/");return r
         if acct["blocked"]:return json_response({"error":"Account restricted."},403)
+        if action=="push_key":
+            _,public=await self.push.keys()
+            return json_response({"public_key":public})
+        if action=="push_subscribe":
+            if not self.rate(("push_subscribe",acct["id"]),6):return json_response({"error":"Please wait before enabling again."},429)
+            ok=await self.push.subscribe(acct,digest(request.cookies[COOKIE]),data.get("subscription"))
+            return json_response({"ok":True}) if ok else json_response({"error":"Unsupported or invalid browser subscription."},400)
+        if action=="push_unsubscribe":
+            ok=await self.push.unsubscribe(acct,data.get("endpoint"))
+            return json_response({"ok":True}) if ok else json_response({"error":"Invalid subscription."},400)
         if action=="profile":
             return await self.profile(acct)
         if action=="notices":
@@ -818,6 +831,8 @@ class Portal:
         return response
 
     def attach(self,application):
+        application.on_startup.append(self.push.start)
+        application.on_cleanup.append(self.push.stop)
         assets={"/cinema/music":("web_music.html","text/html"),"/cinema/music.js":("web_music.js","application/javascript"),"/cinema":("web_portal.html","text/html"),"/cinema/style.css":("web_portal.css","text/css"),"/cinema/app.js":("web_portal.js","application/javascript"),"/cinema/manifest.webmanifest":("web_manifest.json","application/manifest+json"),"/cinema/sw.js":("web_sw.js","application/javascript"),"/cinema/icon-192.png":("jk_icon_192.png","image/png"),"/cinema/icon-512.png":("jk_icon_512.png","image/png")}
         async def asset(request):
             if request.path=="/cinema/music":
