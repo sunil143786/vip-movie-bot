@@ -373,6 +373,12 @@ class PortalTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(music.status,200)
             body=await music.text()
             self.assertIn("JK MUSIC",body);self.assertIn('href="/cinema"',body)
+            self.assertIn(p.digest("music-state:7"),body)
+            self.assertNotIn("MUSIC_ACCOUNT_KEY",body)
+            self.assertIn("RESUME SONG",body)
+            portal.account.return_value={"id":8,"blocked":False}
+            other=await c.get("/cinema/music")
+            self.assertIn(p.digest("music-state:8"),await other.text())
             self.assertIn("frame-src https://www.youtube-nocookie.com",music.headers["Content-Security-Policy"])
             self.assertEqual(music.headers["Referrer-Policy"],"strict-origin-when-cross-origin")
             self.assertNotIn("Latest uploads",body)

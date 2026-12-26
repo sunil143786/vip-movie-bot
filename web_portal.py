@@ -789,6 +789,8 @@ class Portal:
             if request.path=="/cinema/sw.js":headers["Service-Worker-Allowed"]="/cinema"
             if kind=="image/png":return web.Response(body=(ROOT/filename).read_bytes(),content_type=kind,headers=headers)
             body=(ROOT/filename).read_text(encoding="utf-8")
+            if request.path=="/cinema/music":
+                body=body.replace("MUSIC_ACCOUNT_KEY",digest("music-state:"+str(acct["id"])))
             if request.path=="/cinema":
                 headers.pop("X-Robots-Tag",None)
                 canonical='<link rel="canonical" href="'+html.escape(self.base+"/cinema",quote=True)+'">'
