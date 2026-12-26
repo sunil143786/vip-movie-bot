@@ -4,6 +4,7 @@ const modal=$("modal"),content=$("modal-content"),mstatus=$("modal-status");
 let profile=null,mode="latest",offset=0,loading=false,version=0;
 let libraryBusy=false,catalogueRequest=null;
 let ownerPrompt=new URLSearchParams(location.search).get("owner")==="1",ownerReady=!ownerPrompt;
+let authMode=new URLSearchParams(location.search).get("auth")==="login"?"login":"register";
 let noticesBusy=false,toastBusy=false;const toastQueue=[];
 function node(tag,text,cls){const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n}
 function btn(text,fn,cls="secondary"){const b=node("button",text,cls);b.type="button";b.addEventListener("click",fn);return b}
@@ -63,19 +64,34 @@ async function checkNotices(){
   }
  }catch{}finally{noticesBusy=false}
 }
+function setAuthMode(next,clear=false){
+ authMode=next;const signup=next==="register";
+ $("login-title").replaceChildren(document.createTextNode(signup?"Create New ":"Welcome "),node("em",signup?"Account.":"Back."));
+ $("login-description").textContent=signup?"नए member यहाँ अपना free account बनाएँ। Telegram is not required.":"पहले से account है? अपना username और password डालकर Login करें।";
+ $("register").textContent=signup?"Already have an account? LOGIN →":"New here? CREATE NEW ACCOUNT →";
+ $("signin").textContent=signup?"CREATE NEW ACCOUNT →":"LOGIN →";
+ $("username-label").textContent=signup?"Choose Username":"Username";
+ $("password-label").textContent=signup?"Create Password":"Password";
+ $("username").placeholder=signup?"e.g. rahul_2026":"Your username";
+ $("password").placeholder=signup?"Choose a password":"Your password";
+ $("password").autocomplete=signup?"new-password":"current-password";
+ $("username-help").hidden=!signup;$("password-help").hidden=!signup;
+ if(clear){$("password").value="";$("auth-status").textContent=""}
+}
 async function auth(action){
  if(ownerPrompt)return;
  const name=$("username").value,pass=$("password").value;
  if(!$("auth").reportValidity())return;
  $("signin").disabled=$("register").disabled=true;$("auth-status").textContent="Please wait…";
  try{await request("/cinema/auth",{action,username:name,password:pass});$("password").value="";$("auth-status").textContent="";await refreshProfile();load()}
- catch(e){$("auth-status").textContent=e.message}finally{$("signin").disabled=$("register").disabled=false}
+ catch(e){$("auth-status").textContent=action==="register"&&e.status===409?"Username unavailable. Choose another, or tap Login if you already have an account.":action==="login"&&e.status===401?"Incorrect username or password. New member? Tap Create New Account.":e.message}finally{$("signin").disabled=$("register").disabled=false}
 }
-$("auth").addEventListener("submit",e=>{e.preventDefault();auth("login")});$("register").addEventListener("click",()=>auth("register"));
+$("auth").addEventListener("submit",e=>{e.preventDefault();auth(authMode)});$("register").addEventListener("click",()=>setAuthMode(authMode==="register"?"login":"register",true));
+if(!ownerPrompt)setAuthMode(authMode);
 $("owner-auth").addEventListener("submit",async e=>{
  e.preventDefault();if(!ownerReady)return;const code=$("owner-code").value;if(!code)return;
  $("owner-submit").disabled=$("signin").disabled=$("register").disabled=true;$("auth-status").textContent="Checking owner code…";
- try{await request("/cinema/auth",{action:"owner",code});$("owner-code").value="";$("auth-status").textContent="";if(await refreshProfile()){if(ownerPrompt){ownerPrompt=false;history.replaceState(null,"","/cinema");$("auth").hidden=false;$("member-login").hidden=true;$("login-kicker").textContent="YOUR CINEMA ACCOUNT";$("login-title").textContent="Find your next favourite.";$("login-description").textContent="Already have an account? Login. New here? Create a new account for free. Telegram is not required."}load()}}
+ try{await request("/cinema/auth",{action:"owner",code});$("owner-code").value="";$("auth-status").textContent="";if(await refreshProfile()){if(ownerPrompt){ownerPrompt=false;history.replaceState(null,"","/cinema");$("auth").hidden=false;$("member-login").hidden=true;$("login-kicker").textContent="YOUR CINEMA ACCOUNT";setAuthMode("login",true)}load()}}
  catch(e){$("auth-status").textContent=e.message}
  finally{$("owner-submit").disabled=$("signin").disabled=$("register").disabled=false}
 });
@@ -159,7 +175,7 @@ async function plans(){
 async function logout(){
  if(!profile||$("logout").disabled||!window.confirm("Log out of JK Cinema?"))return;
  $("logout").disabled=true;
- try{await api({action:"logout"});signout();location.replace("/cinema")}
+ try{await api({action:"logout"});signout();location.replace("/cinema?auth=login")}
  catch(e){if(e.status===401){signout();location.replace("/cinema")}else{(modal.open?mstatus:$("status")).textContent=e.message}}
  finally{$("logout").disabled=false}
 }
