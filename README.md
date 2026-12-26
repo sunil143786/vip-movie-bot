@@ -47,7 +47,7 @@ same token. The Dockerfile includes the history indexer, index wizard and filter
 Koyeb → your app/service → Settings → Environment variables. Use the Dockerfile
 builder on the `main` branch, expose HTTP port `8000`, and use the service's own
 public HTTPS domain. A copyable template is available in
-[.env.example](.env.example). The example values are placeholders; replace them
+[VARIABLES.env.example](VARIABLES.env.example). The example values are placeholders; replace them
 privately in Koyeb. The application reads environment variables directly, not a
 local .env file.
 
