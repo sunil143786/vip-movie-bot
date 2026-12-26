@@ -2,6 +2,7 @@
 const $=id=>document.getElementById(id);
 const modal=$("modal"),content=$("modal-content"),mstatus=$("modal-status");
 let profile=null,mode="latest",offset=0,loading=false,version=0;
+let ownerPrompt=new URLSearchParams(location.search).get("owner")==="1",ownerReady=!ownerPrompt;
 function node(tag,text,cls){const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n}
 function btn(text,fn,cls="secondary"){const b=node("button",text,cls);b.type="button";b.addEventListener("click",fn);return b}
 async function request(path,data){
@@ -23,6 +24,7 @@ function applyProfile(p){
 function signout(){profile=null;$('owner-stats').hidden=true;$('owner-badge').hidden=true;for(const id of ['member-count','login-count','online-count'])$(id).textContent='—';$("app").hidden=true;$("vip").hidden=true;$("login").hidden=false;$("password").value="";$("owner-code").value="";if(modal.open)modal.close()}
 async function refreshProfile(){try{applyProfile(await api({action:"profile"}));return true}catch(e){if(e.status===401){signout();return false}throw e}}
 async function auth(action){
+ if(ownerPrompt)return;
  const name=$("username").value,pass=$("password").value;
  if(!$("auth").reportValidity())return;
  $("signin").disabled=$("register").disabled=true;$("auth-status").textContent="Please wait…";
@@ -31,9 +33,9 @@ async function auth(action){
 }
 $("auth").addEventListener("submit",e=>{e.preventDefault();auth("login")});$("register").addEventListener("click",()=>auth("register"));
 $("owner-auth").addEventListener("submit",async e=>{
- e.preventDefault();const code=$("owner-code").value;if(!code)return;
+ e.preventDefault();if(!ownerReady)return;const code=$("owner-code").value;if(!code)return;
  $("owner-submit").disabled=$("signin").disabled=$("register").disabled=true;$("auth-status").textContent="Checking owner code…";
- try{await request("/cinema/auth",{action:"owner",code});$("owner-code").value="";$("auth-status").textContent="";if(await refreshProfile())load()}
+ try{await request("/cinema/auth",{action:"owner",code});$("owner-code").value="";$("auth-status").textContent="";if(await refreshProfile()){if(ownerPrompt){ownerPrompt=false;history.replaceState(null,"","/cinema");$("auth").hidden=false;$("member-login").hidden=true;$("login-kicker").textContent="YOUR CINEMA ACCOUNT";$("login-title").textContent="Find your next favourite.";$("login-description").textContent="Sign in or create a free account. Telegram is not required."}load()}}
  catch(e){$("auth-status").textContent=e.message}
  finally{$("owner-submit").disabled=$("signin").disabled=$("register").disabled=false}
 });
@@ -95,6 +97,13 @@ function account(){
 }
 document.querySelectorAll("[data-mode]").forEach(b=>b.addEventListener("click",()=>{mode=b.dataset.mode;document.querySelectorAll("[data-mode]").forEach(x=>x.classList.toggle("active",x===b));$("heading").textContent=mode==="latest"?"Latest uploads":"Trending this week";load()}));
 $("search").addEventListener("submit",e=>{e.preventDefault();$("query").blur();load()});$("refresh").addEventListener("click",()=>{refreshProfile().catch(()=>{});load()});$("more").addEventListener("click",()=>load(false));$("vip").addEventListener("click",plans);$("verify").addEventListener("click",verify);$("account").addEventListener("click",account);
-refreshProfile().then(ok=>{if(ok)load()}).catch(e=>$("auth-status").textContent=e.message);
+async function initialize(){
+ if(!ownerPrompt){if(await refreshProfile())load();return}
+ $("login-kicker").textContent="PRIVATE CINEMA ACCESS";$("login-title").textContent="Owner Login";$("login-description").textContent="Enter your permanent owner passcode to continue.";
+ $("auth").hidden=true;$("member-login").hidden=false;$("owner-login").open=true;$("owner-submit").disabled=true;
+ try{await request("/cinema/auth",{action:"owner_reauth"});ownerReady=true;$("owner-submit").disabled=false}
+ catch(e){$("auth-status").textContent="Could not lock the previous session. Refresh this page and retry."}
+}
+initialize().catch(e=>$("auth-status").textContent=e.message);
 
 setInterval(()=>{if(profile&&!document.hidden)refreshProfile().catch(()=>{})},60000);

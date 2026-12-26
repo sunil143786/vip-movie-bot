@@ -126,6 +126,13 @@ class Portal:
     async def auth(self,request):
         data=await self.body(request)
         action=data.get("action")
+        if action=="owner_reauth":
+            old=request.cookies.get(COOKIE,"")
+            if TOKEN.fullmatch(old):
+                await self.db("DELETE FROM web_sessions WHERE digest=%s",(digest(old),))
+            response=json_response({"ok":True})
+            response.del_cookie(COOKIE,path="/")
+            return response
         if action=="owner":return await self.owner_auth(request,data)
         username=data.get("username");password=data.get("password")
         if not isinstance(username,str) or not isinstance(password,str):

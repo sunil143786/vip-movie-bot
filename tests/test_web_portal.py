@@ -213,3 +213,18 @@ class PortalTests(unittest.IsolatedAsyncioTestCase):
             bad=await c.post("/cinema/auth",headers={"Origin":BASE},json={"action":"owner","code":"WrongPasscode456!x"})
             self.assertEqual(bad.status,401)
             self.assertNotIn("Set-Cookie",bad.headers)
+
+    async def test_owner_reauth_revokes_existing_browser_session(self):
+        db=AsyncMock(return_value=[])
+        portal=p.Portal(NS(),db,BASE,None)
+        app=web.Application();portal.attach(app)
+        raw="x"*43
+        async with TestClient(TestServer(app)) as c:
+            body={"action":"owner_reauth"}
+            fail=await c.post("/cinema/auth",json=body,headers={"Cookie":p.COOKIE+"="+raw})
+            self.assertEqual(fail.status,403);db.assert_not_awaited()
+            reply=await c.post("/cinema/auth",json=body,headers={"Origin":BASE,"Cookie":p.COOKIE+"="+raw})
+            self.assertEqual(reply.status,200)
+            self.assertIn("Max-Age=0",reply.headers["Set-Cookie"])
+            self.assertIn("DELETE FROM web_sessions WHERE digest=%s",db.await_args.args[0])
+            self.assertEqual(db.await_args.args[1],(p.digest(raw),))

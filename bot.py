@@ -4715,6 +4715,10 @@ async def website_command(u,c):
     if not link:
         await u.effective_message.reply_text("Website is temporarily unavailable.")
         return
+    if koyeb_deploy.owner_private(u,ADMIN,clone_setup.clone_mode()):
+        await u.effective_message.reply_text("🌐 JK CINEMA WEBSITE\nPublic link for sharing:\n"+link+"\n\nOwner login requires your passcode each time you open its button.",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔐 OWNER WEBSITE",url=link+"?owner=1",style="success")],[InlineKeyboardButton("🌐 PUBLIC WEBSITE",url=link)]]))
+        return
     await u.effective_message.reply_text("🌐 JK CINEMA WEBSITE\nShare this public website link. Telegram is optional.\n"+link,
         reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🌐 OPEN WEBSITE",url=link,style="success")]]))
 
@@ -4743,7 +4747,7 @@ async def setownercode_command(u,c):
     msg="🔐 OWNER PASSCODE SET\n\n"+("Your generated permanent passcode:\n"+code+"\n\n" if not args else "")+(
         "Use Owner Login on the website. Your passcode works until you replace it using /setownercode. All previous owner website sessions have been signed out. Keep the passcode private; it cannot be recovered from the database.")
     keys=InlineKeyboardMarkup([[InlineKeyboardButton("📋 COPY PASSCODE",copy_text=CopyTextButton(text=code))],
-        [InlineKeyboardButton("🌐 OPEN WEBSITE",url=web_portal.url(media_stream.browser_base()))]])
+        [InlineKeyboardButton("🔐 OWNER WEBSITE",url=web_portal.url(media_stream.browser_base())+"?owner=1")]])
     await m.reply_text(msg,reply_markup=keys)
 
 
