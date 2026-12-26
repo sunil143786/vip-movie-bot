@@ -1,0 +1,38 @@
+name: Build JK Cinema Android APK
+on:
+  push:
+    branches: [android-apk]
+    paths:
+      - 'android_app/AndroidManifest.xml'
+      - 'android_app/MainActivity.java'
+      - 'android_app/build.sh'
+      - '.github/workflows/jk-cinema-apk.yml'
+permissions:
+  contents: write
+concurrency:
+  group: jk-cinema-apk
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and verify signed APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JK_SIGNING_KEY_B64: ${{ secrets.JK_SIGNING_KEY_B64 }}
+          JK_SIGNING_PASSWORD: ${{ secrets.JK_SIGNING_PASSWORD }}
+        run: |
+          if gh release view jk-cinema-android-v1.0 >/dev/null 2>&1; then
+            echo "Existing release kept."
+            exit 0
+          fi
+          sdkmanager "platforms;android-35" "build-tools;35.0.0"
+          bash android_app/build.sh
+      - name: Publish direct APK download
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view jk-cinema-android-v1.0 >/dev/null 2>&1; then exit 0; fi
+          gh release create jk-cinema-android-v1.0 android_app/JK-Cinema.apk --target "$GITHUB_SHA" --title "JK Cinema Club Android 1.0" --notes "Android launcher for the existing JK Cinema Club website. Internet and a browser are required. This is a separately installed launcher, not a native video player." --latest=false
