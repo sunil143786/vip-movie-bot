@@ -299,6 +299,9 @@ class Portal:
             return await self.profile(acct)
         if action=="notices":
             return await self.notices(acct)
+        if action=="owner_verification":
+            if self.owner_id<=0 or acct["uid"]!=self.owner_id or acct.get("blocked",False):return json_response({"error":"Owner only."},403)
+            return json_response(await verification_log.summary(self.db,now))
         if action=="owner_dashboard":
             return await self.owner_dashboard(acct)
         if action in ("owner_payments","owner_review_payment"):
@@ -654,8 +657,7 @@ class Portal:
             "notice AS (INSERT INTO web_notices(account_id,kind,duration,created) SELECT id,'verification',hours,%s FROM verified "
             "ON CONFLICT(account_id,kind) DO UPDATE SET duration=EXCLUDED.duration,created=EXCLUDED.created RETURNING account_id), "
             +verification_log.COUNT_CTE+" SELECT account_id FROM notice",
-            (digest(raw),acct["id"],now,now,now,*verification_log.count_args("Website / App",acct["username"],acct["id"],now)))
-        if rows:verification_log.schedule(self.db,self.bot)
+            (digest(raw),acct["id"],now,now,now,*verification_log.count_args(acct["username"],acct["id"],now)))
         raise web.HTTPSeeOther(location="/cinema" if rows else "/cinema?verification=expired",headers=HEADERS)
 
     async def plans(self,acct):

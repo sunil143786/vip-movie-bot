@@ -255,7 +255,7 @@ class PortalTests(unittest.IsolatedAsyncioTestCase):
         sql=db.await_args.args[0]
         self.assertIn("RETURNING a.id,v.hours",sql)
         self.assertIn("SELECT id,'verification',hours",sql)
-        self.assertIn("verification_log_summary.total+1",sql)
+        self.assertIn("web_verification_summary.total+1",sql)
         self.assertIn("FROM verified v",sql)
         db=AsyncMock(side_effect=[[(7,"sample",None,0,0,False,None,False)],[]])
         portal=p.Portal(NS(),db,BASE,None)
@@ -504,6 +504,20 @@ class PortalTests(unittest.IsolatedAsyncioTestCase):
         self.assertLess(sql.index("LIMIT %s OFFSET %s"),sql.index("LEFT JOIN web_watch_progress"))
         self.assertEqual(args,("%sample%",25,24,9))
         self.assertIn("w.source_file_id=c.file_id",sql)
+
+    async def test_live_verification_is_owner_only(self):
+        import json
+        db=AsyncMock(return_value=[])
+        portal=p.Portal(NS(),db,BASE,None);portal.owner_id=202
+        portal.body=AsyncMock(return_value={"action":"owner_verification"})
+        portal.account=AsyncMock(return_value={"id":7,"uid":101,"blocked":False})
+        req=NS(cookies={p.COOKIE:"a"*43})
+        self.assertEqual((await portal.api(req)).status,403)
+        self.assertEqual(db.await_count,1) # session heartbeat only
+        portal.account.return_value={"id":8,"uid":202,"blocked":False}
+        result=await portal.api(req)
+        self.assertEqual(json.loads(result.text),{"today":0,"total":0,"latest":None})
+        self.assertIn("FROM web_verification_summary",db.await_args.args[0])
 
     async def test_install_assets(self):
         portal=p.Portal(NS(),AsyncMock(),BASE,None)

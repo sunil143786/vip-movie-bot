@@ -196,10 +196,35 @@ setInterval(refreshLibraryCount,30000);
 document.addEventListener("visibilitychange",()=>{if(!document.hidden)refreshLibraryCount()});
 document.addEventListener("visibilitychange",()=>{if(!document.hidden&&profile)checkNotices()});
 
+function liveVerificationPanel(owner){
+ const box=node("section",undefined,"live-verification"),header=node("div",undefined,"verification-head");
+ header.append(node("h3","✓ Live Verification"),node("span","WEBSITE / APP","verification-badge"));
+ const grid=node("div",undefined,"owner-grid"),today=node("div"),total=node("div"),todayValue=node("strong","—"),totalValue=node("strong","—");
+ today.append(todayValue,node("small","Today (IST)"));total.append(totalValue,node("small","Total verified"));grid.append(today,total);
+ const latest=node("p","Loading verification activity…","note");box.append(header,grid,latest);content.append(box);
+ let busy=false,timer=null;
+ const current=()=>box.isConnected&&modal.open&&$("modal-title").textContent==="Private owner"&&profile?.username===owner&&!!profile.owner_stats;
+ async function refresh(){
+  if(!current()){clearInterval(timer);return}
+  if(busy||document.hidden)return;busy=true;
+  try{
+   const r=await api({action:"owner_verification"});if(!current())return;
+   todayValue.textContent=Number(r.today).toLocaleString("en-IN");totalValue.textContent=Number(r.total).toLocaleString("en-IN");
+   if(!r.latest)latest.textContent="No website verification recorded yet.";
+   else{
+    const time=new Date(r.latest.verified_at*1000).toLocaleString("en-IN",{timeZone:"Asia/Kolkata"});
+    const expiry=new Date(r.latest.expiry*1000).toLocaleString("en-IN",{timeZone:"Asia/Kolkata"});
+    latest.replaceChildren(node("strong","Latest: "+r.latest.username),node("span","Verified: "+time),node("span","Valid until: "+expiry))
+   }
+  }catch(e){if(current())latest.textContent=e.message}
+  finally{busy=false}
+ }
+ timer=setInterval(refresh,10000);refresh();
+}
 async function ownerDashboard(){
  if(!profile?.owner_stats)return;showModal("Private owner");
  const owner=profile.username;
- const ownerTools=node("div",undefined,"account-tools");ownerTools.append(btn("◆ MANAGE MEMBERS",()=>manageMembers(),"primary"),btn("₹ PAYMENT APPROVALS",()=>ownerPayments(),"primary"),btn("OPEN SUPPORT INBOX",()=>supportInbox(),"secondary"));content.append(ownerTools);
+ const ownerTools=node("div",undefined,"account-tools");ownerTools.append(btn("◆ MANAGE MEMBERS",()=>manageMembers(),"primary"),btn("₹ PAYMENT APPROVALS",()=>ownerPayments(),"primary"),btn("OPEN SUPPORT INBOX",()=>supportInbox(),"secondary"));content.append(ownerTools);liveVerificationPanel(owner);
  try{
  const r=await api({action:"owner_dashboard"});if(profile?.username!==owner||!profile?.owner_stats||!modal.open||$("modal-title").textContent!=="Private owner")return;
  const s=profile.owner_stats,grid=node("div",undefined,"owner-grid");
