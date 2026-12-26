@@ -4719,6 +4719,32 @@ async def website_command(u,c):
         reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🌐 OPEN WEBSITE",url=link,style="success")]]))
 
 
+async def setownercode_command(u,c):
+    if not koyeb_deploy.owner_private(u,ADMIN,clone_setup.clone_mode()):
+        return
+    m=u.effective_message
+    if not web_portal.url(media_stream.browser_base()):
+        await m.reply_text("Website is unavailable.")
+        return
+    args=c.args or []
+    if len(args)>1 or (args and not web_portal.valid_owner_passcode(args[0])):
+        # Best effort: keep an accidentally sent credential out of chat history.
+        try:await m.delete()
+        except Exception:pass
+        await m.reply_text("Use /setownercode to generate a strong permanent passcode, or /setownercode YOUR_PRIVATE_CODE (16–128 characters, letters and numbers, no spaces).")
+        return
+    code=args[0] if args else secrets.token_hex(12).upper()
+    while not web_portal.valid_owner_passcode(code):
+        code=secrets.token_hex(12).upper()
+    if args:
+        try:await m.delete()
+        except Exception:pass
+    await web_portal.set_owner_passcode(db_query,ADMIN,code)
+    msg="🔐 OWNER PASSCODE SET\n\n"+("Your generated permanent passcode:\n"+code+"\n\n" if not args else "")+(
+        "Use Owner Login on the website. Your passcode works until you replace it using /setownercode. All previous owner website sessions have been signed out. Keep the passcode private; it cannot be recovered from the database.")
+    await m.reply_text(msg,reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🌐 OPEN WEBSITE",url=web_portal.url(media_stream.browser_base()))]]),protect_content=True)
+
+
 async def webresetpremium_command(u,c):
     if not koyeb_deploy.owner_private(u,ADMIN,clone_setup.clone_mode()):
         return
@@ -5200,6 +5226,7 @@ def run_bot():
     app.add_handler(CommandHandler(["webprice","setwebprice","setwebplans"],webprice_command))
     app.add_handler(CommandHandler("webfree",webfree_command))
     app.add_handler(CommandHandler("webresetpremium",webresetpremium_command))
+    app.add_handler(CommandHandler(["setownercode","webownercode"],setownercode_command))
     app.add_handler(CommandHandler("limit",file_limit_command))
     app.add_handler(CommandHandler(["help","features"],features_page))
     app.add_handler(CommandHandler(["commands","allcommands"],commands_page))

@@ -16,10 +16,11 @@ function applyProfile(p){
  $("greeting").textContent="WELCOME, "+p.username.toUpperCase();$("quota").textContent=p.free_mode?"Unlimited free access":p.vip?"Unlimited file access":p.remaining+" / "+p.limit+" files left today";
  $("meter-fill").style.width=(p.vip||p.free_mode?100:p.remaining/p.limit*100)+"%";$("vip").textContent=p.vip?"◆ VIP ACTIVE":"◆ GET VIP";
  $("verify").hidden=p.free_mode;$("verify").textContent=p.verified?"✓ ACCESS VERIFIED":"♻ VERIFY FREE ACCESS";
+ $("owner-code").value="";$("owner-login").open=false;
  const stats=p.owner_stats;$("owner-stats").hidden=!stats;$("owner-badge").hidden=!stats;
  $("member-count").textContent=stats?Number(stats.registered||0).toLocaleString():"—";$("login-count").textContent=stats?Number(stats.signed_in||0).toLocaleString():"—";$("online-count").textContent=stats?Number(stats.online||0).toLocaleString():"—";
 }
-function signout(){profile=null;$('owner-stats').hidden=true;$('owner-badge').hidden=true;for(const id of ['member-count','login-count','online-count'])$(id).textContent='—';$("app").hidden=true;$("vip").hidden=true;$("login").hidden=false;$("password").value="";if(modal.open)modal.close()}
+function signout(){profile=null;$('owner-stats').hidden=true;$('owner-badge').hidden=true;for(const id of ['member-count','login-count','online-count'])$(id).textContent='—';$("app").hidden=true;$("vip").hidden=true;$("login").hidden=false;$("password").value="";$("owner-code").value="";if(modal.open)modal.close()}
 async function refreshProfile(){try{applyProfile(await api({action:"profile"}));return true}catch(e){if(e.status===401){signout();return false}throw e}}
 async function auth(action){
  const name=$("username").value,pass=$("password").value;
@@ -29,6 +30,13 @@ async function auth(action){
  catch(e){$("auth-status").textContent=e.message}finally{$("signin").disabled=$("register").disabled=false}
 }
 $("auth").addEventListener("submit",e=>{e.preventDefault();auth("login")});$("register").addEventListener("click",()=>auth("register"));
+$("owner-auth").addEventListener("submit",async e=>{
+ e.preventDefault();const code=$("owner-code").value;if(!code)return;
+ $("owner-submit").disabled=$("signin").disabled=$("register").disabled=true;$("auth-status").textContent="Checking owner code…";
+ try{await request("/cinema/auth",{action:"owner",code});$("owner-code").value="";$("auth-status").textContent="";if(await refreshProfile())load()}
+ catch(e){$("auth-status").textContent=e.message}
+ finally{$("owner-submit").disabled=$("signin").disabled=$("register").disabled=false}
+});
 function showModal(title){$("modal-title").textContent=title;stopVideo();content.replaceChildren();mstatus.textContent="";if(!modal.open)modal.showModal()}
 $("close").addEventListener("click",()=>modal.close());
 function size(n){return n>=1073741824?(n/1073741824).toFixed(2)+" GB":(n/1048576).toFixed(1)+" MB"}

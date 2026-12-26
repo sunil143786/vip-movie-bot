@@ -23,6 +23,8 @@ TOKEN=re.compile(r"[A-Za-z0-9_-]{43}")
 USERNAME=re.compile(r"[a-z0-9_]{3,32}")
 SESSION_TTL=14*86400
 GRANT_TTL=6*3600
+OWNER_CODE_MIN=16
+OWNER_CODE_MAX=128
 
 def enabled(base):
     return bool(base and os.getenv("WEBHOOK_SECRET","").strip() and os.getenv("WEB_PORTAL_ENABLED","1").lower() not in ("0","off","false","no"))
@@ -36,7 +38,9 @@ def setup(sql):
     sql("CREATE TABLE IF NOT EXISTS web_sessions (digest TEXT PRIMARY KEY, account_id BIGINT NOT NULL REFERENCES web_accounts(id) ON DELETE CASCADE, expires BIGINT NOT NULL)")
     sql("CREATE INDEX IF NOT EXISTS web_sessions_expiry ON web_sessions(expires)")
     sql("ALTER TABLE web_sessions ADD COLUMN IF NOT EXISTS last_seen BIGINT NOT NULL DEFAULT 0")
+    sql("ALTER TABLE web_sessions ADD COLUMN IF NOT EXISTS owner_passcode_hash TEXT")
     sql("CREATE INDEX IF NOT EXISTS web_sessions_seen ON web_sessions(last_seen)")
+    sql("CREATE TABLE IF NOT EXISTS web_owner_passcodes (owner_uid BIGINT PRIMARY KEY, password_hash TEXT NOT NULL)")
     sql("CREATE TABLE IF NOT EXISTS web_link_tokens (digest TEXT PRIMARY KEY, account_id BIGINT NOT NULL REFERENCES web_accounts(id) ON DELETE CASCADE, expires BIGINT NOT NULL)")
     sql("CREATE TABLE IF NOT EXISTS web_verify_tokens (digest TEXT PRIMARY KEY, account_id BIGINT NOT NULL REFERENCES web_accounts(id) ON DELETE CASCADE, expires BIGINT NOT NULL)")
     sql("CREATE TABLE IF NOT EXISTS web_download_grants (digest TEXT PRIMARY KEY, account_id BIGINT NOT NULL REFERENCES web_accounts(id) ON DELETE CASCADE, movie_id BIGINT NOT NULL REFERENCES catalogue(id) ON DELETE CASCADE, file_digest TEXT NOT NULL, expires BIGINT NOT NULL)")
@@ -103,7 +107,7 @@ class Portal:
         if not TOKEN.fullmatch(raw):return None
         rows=await self.db("SELECT a.id,a.username,a.telegram_uid,a.vip_expiry,a.verified_until,a.disabled,CASE WHEN m.expiry=a.vip_reset_expiry THEN 0 ELSE m.expiry END,"
             "EXISTS(SELECT 1 FROM banned_users b WHERE b.uid=a.telegram_uid) FROM web_sessions s JOIN web_accounts a ON a.id=s.account_id "
-            "LEFT JOIN members m ON m.id=a.telegram_uid WHERE s.digest=%s AND s.expires>%s",(digest(raw),int(time.time())))
+            "LEFT JOIN members m ON m.id=a.telegram_uid WHERE s.digest=%s AND s.expires>%s AND (s.owner_passcode_hash IS NULL OR EXISTS(SELECT 1 FROM web_owner_passcodes p WHERE p.owner_uid=a.telegram_uid AND p.password_hash=s.owner_passcode_hash))",(digest(raw),int(time.time())))
         return account_state(rows[0]) if rows else None
 
     async def body(self,request):
@@ -122,6 +126,7 @@ class Portal:
     async def auth(self,request):
         data=await self.body(request)
         action=data.get("action")
+        if action=="owner":return await self.owner_auth(request,data)
         username=data.get("username");password=data.get("password")
         if not isinstance(username,str) or not isinstance(password,str):
             return json_response({"error":"Enter username and password."},400)
@@ -151,6 +156,41 @@ class Portal:
             if TOKEN.fullmatch(old):
                 await self.db("DELETE FROM web_sessions WHERE digest=%s",(digest(old),))
             await self.db("INSERT INTO web_sessions(digest,account_id,expires,last_seen) VALUES (%s,%s,%s,%s)",(digest(raw),aid,now+SESSION_TTL,now))
+            response=json_response({"ok":True})
+            response.set_cookie(COOKIE,raw,max_age=SESSION_TTL,httponly=True,secure=True,samesite="Lax",path="/")
+            return response
+
+    async def owner_auth(self,request,data):
+        if (not self.rate(("owner-auth",request.remote),8) or not self.rate(("owner-auth-global",),30)
+                or self.auth_slots.locked()):
+            return json_response({"error":"Too many attempts. Wait one minute."},429)
+        code=data.get("code")
+        if self.owner_id<=0 or not isinstance(code,str) or not OWNER_CODE_MIN<=len(code)<=OWNER_CODE_MAX:
+            return json_response({"error":"Invalid owner passcode."},401)
+        async with self.auth_slots:
+            credentials=await self.db("SELECT password_hash FROM web_owner_passcodes WHERE owner_uid=%s",(self.owner_id,))
+            encoded=credentials[0][0] if credentials else "00"*16+":"+"00"*32
+            valid=await asyncio.to_thread(check_password,code,encoded)
+            if not credentials or not valid:
+                return json_response({"error":"Invalid owner passcode."},401)
+            now=int(time.time());raw=secrets.token_urlsafe(32)
+            old=request.cookies.get(COOKIE,"")
+            old_digest=digest(old) if TOKEN.fullmatch(old) else ""
+            # Recheck and lock the actual credential in the session-issuing SQL.
+            # Rotation cannot issue a session using a previously validated hash.
+            username="owner_"+secrets.token_hex(8)
+            unavailable_password=secrets.token_hex(16)+":"+secrets.token_hex(32)
+            rows=await self.db(
+                "WITH claimed AS (SELECT owner_uid FROM web_owner_passcodes WHERE owner_uid=%s AND password_hash=%s FOR UPDATE), "
+                "account AS (INSERT INTO web_accounts(username,password_hash,created,telegram_uid) "
+                "SELECT %s,%s,%s,owner_uid FROM claimed "
+                "WHERE NOT EXISTS(SELECT 1 FROM banned_users b WHERE b.uid=claimed.owner_uid) "
+                "ON CONFLICT(telegram_uid) DO UPDATE SET telegram_uid=EXCLUDED.telegram_uid WHERE NOT web_accounts.disabled RETURNING id), "
+                "old_session AS (DELETE FROM web_sessions WHERE digest=%s AND EXISTS(SELECT 1 FROM account)), "
+                "issued AS (INSERT INTO web_sessions(digest,account_id,expires,last_seen,owner_passcode_hash) "
+                "SELECT %s,id,%s,%s,%s FROM account RETURNING account_id) SELECT account_id FROM issued",
+                (self.owner_id,encoded,username,unavailable_password,now,old_digest,digest(raw),now+SESSION_TTL,now,encoded))
+            if not rows:return json_response({"error":"Invalid owner passcode."},401)
             response=json_response({"ok":True})
             response.set_cookie(COOKIE,raw,max_age=SESSION_TTL,httponly=True,secure=True,samesite="Lax",path="/")
             return response
@@ -493,3 +533,19 @@ async def reset_all_website_premium(db):
         "SELECT (SELECT COUNT(*) FROM reset WHERE telegram_uid IS NULL),(SELECT COUNT(*) FROM reset WHERE telegram_uid IS NOT NULL),(SELECT COUNT(*) FROM revoked)",
         (now,now))
     return tuple(rows[0]) if rows else (0,0,0)
+
+def valid_owner_passcode(code):
+    return (isinstance(code,str) and OWNER_CODE_MIN<=len(code)<=OWNER_CODE_MAX
+        and code.isascii() and all(33<=ord(c)<=126 for c in code)
+        and any(c.isalpha() for c in code) and any(c.isdigit() for c in code)
+        and len(set(code))>=8)
+
+async def set_owner_passcode(db,owner_uid,code):
+    if not isinstance(owner_uid,int) or owner_uid<=0 or not valid_owner_passcode(code):
+        raise ValueError("Invalid owner passcode")
+    encoded=await asyncio.to_thread(password_hash,code)
+    # Rotation invalidates previous passcode and existing linked owner sessions.
+    await db("WITH saved AS (INSERT INTO web_owner_passcodes(owner_uid,password_hash) VALUES (%s,%s) "
+        "ON CONFLICT(owner_uid) DO UPDATE SET password_hash=EXCLUDED.password_hash RETURNING owner_uid) "
+        "DELETE FROM web_sessions s USING web_accounts a,saved x WHERE s.account_id=a.id AND a.telegram_uid=x.owner_uid",
+        (owner_uid,encoded))

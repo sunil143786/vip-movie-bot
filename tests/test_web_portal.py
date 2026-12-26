@@ -171,3 +171,45 @@ class PortalTests(unittest.IsolatedAsyncioTestCase):
         portal=p.Portal(NS(),db,BASE,NS())
         await portal.download({"id":7},{"id":"42"})
         self.assertEqual(db.await_args.args[0].count("m.expiry<>a.vip_reset_expiry"),2)
+
+
+    async def test_owner_passcode_set_stores_hash_and_revokes_existing_sessions(self):
+        code="PrivatePasscode82!x"
+        db=AsyncMock()
+        await p.set_owner_passcode(db,202,code)
+        sql,params=db.await_args.args
+        self.assertEqual(params[0],202)
+        self.assertNotIn(code,params)
+        self.assertTrue(p.check_password(code,params[1]))
+        self.assertIn("ON CONFLICT(owner_uid) DO UPDATE",sql)
+        self.assertIn("DELETE FROM web_sessions",sql)
+        db.reset_mock()
+        with self.assertRaises(ValueError):await p.set_owner_passcode(db,202,"1234")
+        db.assert_not_awaited()
+
+    async def test_owner_login_reusable_passcode_issues_secure_linked_session(self):
+        code="PrivatePasscode82!x"
+        hashed=p.password_hash(code)
+        db=AsyncMock(side_effect=[[(hashed,)],[(42,)],[(hashed,)],[(42,)],[(hashed,)]])
+        portal=p.Portal(NS(),db,BASE,None)
+        portal.owner_id=202
+        app=web.Application();portal.attach(app)
+        body={"action":"owner","code":code}
+        async with TestClient(TestServer(app)) as c:
+            fail=await c.post("/cinema/auth",json=body)
+            self.assertEqual(fail.status,403)
+            db.assert_not_awaited()
+            reply=await c.post("/cinema/auth",headers={"Origin":BASE},json=body)
+            self.assertEqual(reply.status,200)
+            cookie=reply.headers["Set-Cookie"]
+            self.assertIn("HttpOnly",cookie);self.assertIn("Secure",cookie)
+            sql,params=db.await_args.args
+            self.assertIn("SELECT owner_uid FROM web_owner_passcodes",sql)
+            self.assertIn("ON CONFLICT(telegram_uid)",sql)
+            self.assertIn("INSERT INTO web_sessions",sql)
+            self.assertEqual(params[:2],(202,hashed))
+            replay=await c.post("/cinema/auth",headers={"Origin":BASE},json=body)
+            self.assertEqual(replay.status,200)
+            bad=await c.post("/cinema/auth",headers={"Origin":BASE},json={"action":"owner","code":"WrongPasscode456!x"})
+            self.assertEqual(bad.status,401)
+            self.assertNotIn("Set-Cookie",bad.headers)
