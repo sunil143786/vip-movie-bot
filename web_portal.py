@@ -131,6 +131,9 @@ class Portal:
         self.qr_cache=None
         self.library_count_cache=None
         self.library_count_lock=asyncio.Lock()
+        self.youtube_cache=OrderedDict()
+        self.youtube_search_times=deque()
+        self.youtube_lock=asyncio.Lock()
 
     def rate(self,key,limit=12):
         now=time.monotonic()
@@ -678,6 +681,67 @@ class Portal:
         if not re.fullmatch(r"[A-Za-z0-9_]{5,32}",str(username)):return json_response({"error":"Bot unavailable."},503)
         return json_response({"url":"https://t.me/"+username+"?start=weblink_"+raw})
 
+    async def music_youtube(self,request):
+        acct=await self.account(request)
+        if not acct:return json_response({"error":"Sign in to continue."},401)
+        if acct["blocked"]:return json_response({"error":"Account restricted."},403)
+        key=os.getenv("YOUTUBE_API_KEY","").strip()
+        if not key:return json_response({"error":"Online music is not configured. Contact the owner."},503)
+        mode=request.query.get("mode","trending")
+        q=" ".join(request.query.get("q","").split())
+        language=request.query.get("language","").strip()
+        if mode not in ("search","trending") or len(q)>100 or language not in ("","Hindi","Bhojpuri","Punjabi","Tamil","Telugu","Marathi","Bengali","English"):
+            return json_response({"error":"Invalid music search."},400)
+        if mode=="search" and not q and not language:return json_response({"videos":[]})
+        if not self.rate(("youtube",acct["id"]),12):return json_response({"error":"Please wait before searching again."},429)
+        # Only public video metadata is fetched. The official player handles playback.
+        cache_key=(mode,q.casefold(),language) if mode=="search" else ("trending",)
+        async with self.youtube_lock:
+            now=time.monotonic()
+            cached=self.youtube_cache.get(cache_key)
+            if cached and cached[0]>now:
+                self.youtube_cache.move_to_end(cache_key)
+                return json_response({"videos":cached[1]})
+            if mode=="search":
+                while self.youtube_search_times and self.youtube_search_times[0]<now-86400:self.youtube_search_times.popleft()
+                if len(self.youtube_search_times)>=90:
+                    return json_response({"error":"Today's online search limit has been reached. Trending songs may still be available."},429)
+                self.youtube_search_times.append(now)
+                params={"part":"snippet","q":" ".join(x for x in (q,language,"song") if x),"type":"video","videoCategoryId":"10",
+                    "videoEmbeddable":"true","videoSyndicated":"true","safeSearch":"moderate","regionCode":"IN","maxResults":"20"}
+                method="search"
+            else:
+                params={"part":"snippet,status","chart":"mostPopular","regionCode":"IN","videoCategoryId":"10","maxResults":"30"}
+                method="videos"
+            try:
+                async with httpx.AsyncClient(timeout=8) as client:
+                    resp=await client.get("https://www.googleapis.com/youtube/v3/"+method,params=params,headers={"x-goog-api-key":key})
+                    if resp.status_code in (403,429):
+                        return json_response({"error":"YouTube API quota or access restriction. Try later or contact the owner."},503)
+                    resp.raise_for_status()
+                    payload=resp.json()
+            except Exception:
+                return json_response({"error":"YouTube music search is temporarily unavailable."},503)
+            if not isinstance(payload,dict) or not isinstance(payload.get("items"),list):
+                return json_response({"error":"YouTube returned an invalid response."},503)
+            videos=[];seen=set()
+            for item in payload["items"]:
+                if not isinstance(item,dict):continue
+                vid=item.get("id")
+                if mode=="search":vid=vid.get("videoId") if isinstance(vid,dict) else None
+                elif not isinstance(item.get("status"),dict) or item["status"].get("embeddable") is not True:continue
+                if not isinstance(vid,str) or not re.fullmatch(r"[A-Za-z0-9_-]{11}",vid) or vid in seen:continue
+                sn=item.get("snippet",{})
+                if not isinstance(sn,dict):continue
+                title=sn.get("title");channel=sn.get("channelTitle")
+                if not isinstance(title,str) or not isinstance(channel,str):continue
+                seen.add(vid)
+                videos.append({"id":vid,"title":html.unescape(title)[:300],"channel":html.unescape(channel)[:150]})
+            self.youtube_cache[cache_key]=(now+(1800 if mode=="trending" else 900),videos)
+            self.youtube_cache.move_to_end(cache_key)
+            while len(self.youtube_cache)>200:self.youtube_cache.popitem(last=False)
+        return json_response({"videos":videos})
+
     async def music_catalogue(self,request):
         acct=await self.account(request)
         if not acct:return json_response({"error":"Sign in to continue."},401)
@@ -719,6 +783,9 @@ class Portal:
                 if not acct or acct["blocked"]:raise web.HTTPSeeOther(location="/cinema",headers=HEADERS)
             filename,kind=assets[request.path]
             headers=dict(HEADERS);headers["Content-Security-Policy"]="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; media-src 'self'; img-src 'self'; manifest-src 'self'; worker-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+            if request.path=="/cinema/music":
+                headers["Content-Security-Policy"]+="; frame-src https://www.youtube-nocookie.com https://www.youtube.com"
+                headers["Referrer-Policy"]="strict-origin-when-cross-origin"
             if request.path=="/cinema/sw.js":headers["Service-Worker-Allowed"]="/cinema"
             if kind=="image/png":return web.Response(body=(ROOT/filename).read_bytes(),content_type=kind,headers=headers)
             body=(ROOT/filename).read_text(encoding="utf-8")
@@ -743,6 +810,7 @@ class Portal:
         application.router.add_get("/robots.txt",robots)
         application.router.add_get("/sitemap.xml",sitemap)
         for path in assets:application.router.add_get(path,asset)
+        application.router.add_get("/cinema/music/online",self.music_youtube)
         application.router.add_get("/cinema/music/library",self.music_catalogue)
         application.router.add_get("/cinema/music/media/{track}",self.music_media)
         application.router.add_post("/cinema/auth",self.auth)

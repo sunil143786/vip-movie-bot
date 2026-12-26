@@ -373,6 +373,8 @@ class PortalTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(music.status,200)
             body=await music.text()
             self.assertIn("JK MUSIC",body);self.assertIn('href="/cinema"',body)
+            self.assertIn("frame-src https://www.youtube-nocookie.com",music.headers["Content-Security-Policy"])
+            self.assertEqual(music.headers["Referrer-Policy"],"strict-origin-when-cross-origin")
             self.assertNotIn("Latest uploads",body)
             portal.account.return_value=None
             response=await c.get("/cinema/music",allow_redirects=False)
@@ -407,6 +409,47 @@ class PortalTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual((await c.get("/cinema/music/media/not-authorized")).status,404)
                     portal.account.return_value["verified"]=0
                     self.assertEqual((await c.get("/cinema/music/media/demo")).status,403)
+
+    async def test_youtube_search_metadata_only_and_cached(self):
+        import json
+        from unittest.mock import patch,MagicMock
+        portal=p.Portal(NS(),AsyncMock(),BASE,None)
+        portal.account=AsyncMock(return_value={"id":7,"blocked":False})
+        response=MagicMock(status_code=200)
+        response.json.return_value={"items":[{"id":{"videoId":"a"*11},"snippet":{"title":"Test &amp; Song","channelTitle":"Test channel"}},{"id":{"videoId":"bad"},"snippet":{"title":"bad","channelTitle":"bad"}}]}
+        client=AsyncMock();client.get.return_value=response
+        context=MagicMock();context.__aenter__=AsyncMock(return_value=client);context.__aexit__=AsyncMock(return_value=False)
+        request=NS(query={"mode":"search","q":"sample","language":"Bhojpuri"})
+        with patch.dict("os.environ",{"YOUTUBE_API_KEY":"test-private-key"}),patch.object(p.httpx,"AsyncClient",return_value=context):
+            result=await portal.music_youtube(request)
+            self.assertEqual(json.loads(result.text),{"videos":[{"id":"a"*11,"title":"Test & Song","channel":"Test channel"}]})
+            args,kwargs=client.get.await_args
+            self.assertEqual(args[0],"https://www.googleapis.com/youtube/v3/search")
+            self.assertEqual(kwargs["params"]["videoEmbeddable"],"true")
+            self.assertEqual(kwargs["params"]["q"],"sample Bhojpuri song")
+            self.assertNotIn("key",kwargs["params"]);self.assertEqual(kwargs["headers"]["x-goog-api-key"],"test-private-key")
+            self.assertNotIn("test-private-key",result.text)
+            await portal.music_youtube(request);client.get.assert_awaited_once()
+            portal.account.return_value={"id":7,"blocked":True}
+            self.assertEqual((await portal.music_youtube(request)).status,403)
+
+    async def test_youtube_trending_filters_nonembeddable(self):
+        import json
+        from unittest.mock import patch,MagicMock
+        portal=p.Portal(NS(),AsyncMock(),BASE,None)
+        portal.account=AsyncMock(return_value={"id":7,"blocked":False})
+        response=MagicMock(status_code=200)
+        response.json.return_value={"items":[{"id":"a"*11,"status":{"embeddable":True},"snippet":{"title":"Sample","channelTitle":"Channel"}},{"id":"b"*11,"status":{"embeddable":False},"snippet":{"title":"Unavailable","channelTitle":"Channel"}}]}
+        client=AsyncMock();client.get.return_value=response
+        context=MagicMock();context.__aenter__=AsyncMock(return_value=client);context.__aexit__=AsyncMock(return_value=False)
+        with patch.dict("os.environ",{"YOUTUBE_API_KEY":"test-private-key"}),patch.object(p.httpx,"AsyncClient",return_value=context):
+            result=await portal.music_youtube(NS(query={"mode":"trending"}))
+            self.assertEqual(len(json.loads(result.text)["videos"]),1)
+            self.assertEqual(client.get.await_args.kwargs["params"]["chart"],"mostPopular")
+            self.assertEqual(client.get.await_args.kwargs["params"]["regionCode"],"IN")
+            self.assertEqual(client.get.await_args.kwargs["params"]["videoCategoryId"],"10")
+        with patch.dict("os.environ",{"YOUTUBE_API_KEY":""}):
+            self.assertEqual((await portal.music_youtube(NS(query={}))).status,503)
 
     async def test_install_assets(self):
         portal=p.Portal(NS(),AsyncMock(),BASE,None)
