@@ -3,6 +3,7 @@ const $=id=>document.getElementById(id);
 const modal=$("modal"),content=$("modal-content"),mstatus=$("modal-status");
 let profile=null,mode="latest",offset=0,loading=false,version=0;
 let ownerPrompt=new URLSearchParams(location.search).get("owner")==="1",ownerReady=!ownerPrompt;
+let noticesBusy=false,toastBusy=false;const toastQueue=[];
 function node(tag,text,cls){const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n}
 function btn(text,fn,cls="secondary"){const b=node("button",text,cls);b.type="button";b.addEventListener("click",fn);return b}
 async function request(path,data){
@@ -21,8 +22,34 @@ function applyProfile(p){
  const stats=p.owner_stats;$("owner-stats").hidden=!stats;$("owner-badge").hidden=!stats;
  $("member-count").textContent=stats?Number(stats.registered||0).toLocaleString():"—";$("login-count").textContent=stats?Number(stats.signed_in||0).toLocaleString():"—";$("online-count").textContent=stats?Number(stats.online||0).toLocaleString():"—";
 }
-function signout(){profile=null;$('owner-stats').hidden=true;$('owner-badge').hidden=true;for(const id of ['member-count','login-count','online-count'])$(id).textContent='—';$("app").hidden=true;$("vip").hidden=true;$("login").hidden=false;$("password").value="";$("owner-code").value="";if(modal.open)modal.close()}
-async function refreshProfile(){try{applyProfile(await api({action:"profile"}));return true}catch(e){if(e.status===401){signout();return false}throw e}}
+function signout(){profile=null;toastQueue.length=0;$("toast").hidden=true;$('owner-stats').hidden=true;$('owner-badge').hidden=true;for(const id of ['member-count','login-count','online-count'])$(id).textContent='—';$("app").hidden=true;$("vip").hidden=true;$("login").hidden=false;$("password").value="";$("owner-code").value="";if(modal.open)modal.close()}
+async function refreshProfile(){try{applyProfile(await api({action:"profile"}));checkNotices();return true}catch(e){if(e.status===401){signout();return false}throw e}}
+function toast(title,description,success=true){
+ toastQueue.push({title,description,success});nextToast()
+}
+function nextToast(){
+ if(toastBusy||!toastQueue.length)return;toastBusy=true;
+ const t=toastQueue.shift(),box=$("toast");
+ box.classList.toggle("warning",!t.success);$("toast-icon").textContent=t.success?"✓":"!";
+ $("toast-title").textContent=t.title;$("toast-description").textContent=t.description;
+ (modal.open?modal:document.body).append(box);box.hidden=false;
+ setTimeout(()=>{box.hidden=true;toastBusy=false;nextToast()},2800)
+}
+async function checkNotices(){
+ if(!profile||noticesBusy||document.hidden)return;noticesBusy=true;const username=profile.username;
+ try{
+  const r=await api({action:"notices"});
+  if(!r.items.length||profile?.username!==username)return;
+  if(!await refreshProfile()||profile?.username!==username)return;
+  for(const n of r.items){
+   if(n.kind==="verification")toast("Verification complete","Valid for "+n.duration+" hours");
+   if(n.kind==="payment"){
+    if(modal.open&&$("modal-title").textContent==="BharatPe payment")modal.close();
+    toast("Payment complete",(profile?.vip?"VIP active • ":"")+n.duration+" days added")
+   }
+  }
+ }catch{}finally{noticesBusy=false}
+}
 async function auth(action){
  if(ownerPrompt)return;
  const name=$("username").value,pass=$("password").value;
@@ -105,7 +132,7 @@ function account(){
 document.querySelectorAll("[data-mode]").forEach(b=>b.addEventListener("click",()=>{mode=b.dataset.mode;document.querySelectorAll("[data-mode]").forEach(x=>x.classList.toggle("active",x===b));$("heading").textContent=mode==="latest"?"Latest uploads":"Trending this week";load()}));
 $("search").addEventListener("submit",e=>{e.preventDefault();$("query").blur();load()});$("refresh").addEventListener("click",()=>{refreshProfile().catch(()=>{});load()});$("more").addEventListener("click",()=>load(false));$("vip").addEventListener("click",plans);$("verify").addEventListener("click",verify);$("account").addEventListener("click",account);
 async function initialize(){
- if(!ownerPrompt){if(await refreshProfile())load();return}
+ if(!ownerPrompt){if(await refreshProfile())load();if(new URLSearchParams(location.search).get("verification")==="expired"){history.replaceState(null,"","/cinema");toast("Verification link expired","Please verify again.",false)}return}
  $("login-kicker").textContent="PRIVATE CINEMA ACCESS";$("login-title").textContent="Owner Login";$("login-description").textContent="Enter your permanent owner passcode to continue.";
  $("auth").hidden=true;$("member-login").hidden=false;$("owner-login").open=true;$("owner-submit").disabled=true;
  try{await request("/cinema/auth",{action:"owner_reauth"});ownerReady=true;$("owner-submit").disabled=false}
@@ -114,3 +141,5 @@ async function initialize(){
 initialize().catch(e=>$("auth-status").textContent=e.message);
 
 setInterval(()=>{if(profile&&!document.hidden)refreshProfile().catch(()=>{})},60000);
+setInterval(checkNotices,10000);
+document.addEventListener("visibilitychange",()=>{if(!document.hidden&&profile)checkNotices()});

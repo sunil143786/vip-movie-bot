@@ -45,6 +45,7 @@ def setup(sql):
     sql("CREATE TABLE IF NOT EXISTS web_verify_tokens (digest TEXT PRIMARY KEY, account_id BIGINT NOT NULL REFERENCES web_accounts(id) ON DELETE CASCADE, expires BIGINT NOT NULL)")
     sql("CREATE TABLE IF NOT EXISTS web_download_grants (digest TEXT PRIMARY KEY, account_id BIGINT NOT NULL REFERENCES web_accounts(id) ON DELETE CASCADE, movie_id BIGINT NOT NULL REFERENCES catalogue(id) ON DELETE CASCADE, file_digest TEXT NOT NULL, expires BIGINT NOT NULL)")
     sql("CREATE INDEX IF NOT EXISTS web_download_grants_expiry ON web_download_grants(expires)")
+    sql("CREATE TABLE IF NOT EXISTS web_notices (account_id BIGINT NOT NULL REFERENCES web_accounts(id) ON DELETE CASCADE, kind TEXT NOT NULL, duration INT NOT NULL, created BIGINT NOT NULL, PRIMARY KEY(account_id,kind))")
     sql("CREATE TABLE IF NOT EXISTS web_quotes (account_id BIGINT PRIMARY KEY REFERENCES web_accounts(id) ON DELETE CASCADE, plan TEXT NOT NULL, price INT NOT NULL, days INT NOT NULL, expires BIGINT NOT NULL)")
     sql("ALTER TABLE payment_requests ADD COLUMN IF NOT EXISTS web_account_id BIGINT REFERENCES web_accounts(id)")
     sql("CREATE INDEX IF NOT EXISTS web_payment_account ON payment_requests(web_account_id,id DESC)")
@@ -226,6 +227,8 @@ class Portal:
         if acct["blocked"]:return json_response({"error":"Account restricted."},403)
         if action=="profile":
             return await self.profile(acct)
+        if action=="notices":
+            return await self.notices(acct)
         if action=="plans":
             return await self.plans(acct)
         if action=="quote":
@@ -259,6 +262,12 @@ class Portal:
             if verify and not vip and acct["verified"]<=now:return json_response({"error":"Complete free verification or activate VIP.","code":"verify"},403)
             return await self.download(acct,data)
         return json_response({"error":"Invalid action."},400)
+
+    async def notices(self,acct):
+        # Deliver each most-recent success notification once per account.
+        rows=await self.db("WITH delivered AS (DELETE FROM web_notices WHERE account_id=%s RETURNING kind,duration,created) "
+            "SELECT kind,duration FROM delivered WHERE created>%s ORDER BY created,kind",(acct["id"],int(time.time())-7*86400))
+        return json_response({"items":[{"kind":kind,"duration":duration} for kind,duration in rows]})
 
     async def profile(self,acct):
         now=int(time.time());vip=acct["expiry"]>now
@@ -345,9 +354,11 @@ class Portal:
         acct=await self.account(request);raw=request.match_info["token"]
         if not acct or acct["blocked"] or not TOKEN.fullmatch(raw):raise web.HTTPForbidden(text="Sign into the same JK Cinema account and retry verification.")
         now=int(time.time())
-        await self.db("WITH consumed AS (DELETE FROM web_verify_tokens WHERE digest=%s AND account_id=%s AND expires>%s RETURNING account_id) "
-            "UPDATE web_accounts a SET verified_until=%s+v.hours*3600 FROM consumed c,verification_settings v WHERE a.id=c.account_id AND v.id=1 AND v.enabled",(digest(raw),acct["id"],now,now))
-        raise web.HTTPSeeOther(location="/cinema")
+        rows=await self.db("WITH consumed AS (DELETE FROM web_verify_tokens WHERE digest=%s AND account_id=%s AND expires>%s RETURNING account_id), "
+            "verified AS (UPDATE web_accounts a SET verified_until=%s+v.hours*3600 FROM consumed c,verification_settings v WHERE a.id=c.account_id AND v.id=1 AND v.enabled RETURNING a.id,v.hours) "
+            "INSERT INTO web_notices(account_id,kind,duration,created) SELECT id,'verification',hours,%s FROM verified "
+            "ON CONFLICT(account_id,kind) DO UPDATE SET duration=EXCLUDED.duration,created=EXCLUDED.created RETURNING account_id",(digest(raw),acct["id"],now,now,now))
+        raise web.HTTPSeeOther(location="/cinema" if rows else "/cinema?verification=expired",headers=HEADERS)
 
     async def plans(self,acct):
         price_rows=await self.db("SELECT name,price,days FROM web_plan_prices ORDER BY days")
@@ -466,8 +477,10 @@ async def review_payment(db,rid,approve):
         "approved AS (UPDATE payment_requests p SET status='approved' FROM locked l WHERE p.id=l.id RETURNING l.web_account_id,l.telegram_uid,p.days), "
         "site_vip AS (UPDATE web_accounts a SET vip_expiry=GREATEST(a.vip_expiry,%s)+p.days*86400::bigint FROM approved p WHERE a.id=p.web_account_id AND p.telegram_uid IS NULL RETURNING a.id), "
         "bot_vip AS (INSERT INTO members(id,expiry) SELECT telegram_uid,%s+days*86400::bigint FROM approved WHERE telegram_uid IS NOT NULL "
-        "ON CONFLICT(id) DO UPDATE SET expiry=GREATEST(members.expiry,%s)+(EXCLUDED.expiry-%s) RETURNING id) SELECT web_account_id FROM approved",
-        (rid,now,now,now,now))
+        "ON CONFLICT(id) DO UPDATE SET expiry=GREATEST(members.expiry,%s)+(EXCLUDED.expiry-%s) RETURNING id), "
+        "notice AS (INSERT INTO web_notices(account_id,kind,duration,created) SELECT web_account_id,'payment',days,%s FROM approved "
+        "ON CONFLICT(account_id,kind) DO UPDATE SET duration=EXCLUDED.duration,created=EXCLUDED.created RETURNING account_id) SELECT web_account_id FROM approved",
+        (rid,now,now,now,now,now))
 
 async def set_web_price(db,args):
     help_text=("🌐 WEBSITE PLAN PRICES (separate from bot)\n\n"

@@ -237,3 +237,32 @@ class PortalTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(p.valid_owner_passcode("Ab3dE9x"))
         await p.set_owner_passcode(db,202,code)
         self.assertTrue(p.check_password(code,db.await_args.args[1][1]))
+
+    async def test_verification_notifies_only_when_token_consumed(self):
+        db=AsyncMock(side_effect=[[(7,"sample",None,0,0,False,None,False)],[(7,)]])
+        portal=p.Portal(NS(),db,BASE,None)
+        request=NS(cookies={p.COOKIE:"a"*43},match_info={"token":"b"*43})
+        with self.assertRaises(web.HTTPSeeOther) as result:
+            await portal.verification_return(request)
+        self.assertEqual(result.exception.location,"/cinema")
+        sql=db.await_args.args[0]
+        self.assertIn("RETURNING a.id,v.hours",sql)
+        self.assertIn("SELECT id,'verification',hours",sql)
+        db=AsyncMock(side_effect=[[(7,"sample",None,0,0,False,None,False)],[]])
+        portal=p.Portal(NS(),db,BASE,None)
+        with self.assertRaises(web.HTTPSeeOther) as result:
+            await portal.verification_return(request)
+        self.assertEqual(result.exception.location,"/cinema?verification=expired")
+
+    async def test_notifications_are_account_scoped_and_payment_only_after_approval(self):
+        import json
+        db=AsyncMock(return_value=[("verification",24),("payment",30)])
+        portal=p.Portal(NS(),db,BASE,None)
+        result=json.loads((await portal.notices({"id":7})).text)
+        self.assertEqual(result["items"],[{"kind":"verification","duration":24},{"kind":"payment","duration":30}])
+        self.assertIn("DELETE FROM web_notices WHERE account_id=%s",db.await_args.args[0])
+        self.assertEqual(db.await_args.args[1][0],7)
+        await p.review_payment(db,12,True)
+        self.assertIn("SELECT web_account_id,'payment',days",db.await_args.args[0])
+        await p.review_payment(db,12,False)
+        self.assertNotIn("web_notices",db.await_args.args[0])
