@@ -21,7 +21,10 @@ class PortalTests(unittest.IsolatedAsyncioTestCase):
         async with TestClient(TestServer(app)) as client:
             page=await client.get("/cinema")
             self.assertEqual(page.status,200)
-            self.assertIn("Telegram is not required",await page.text())
+            page_text=await page.text()
+            self.assertIn("Telegram is not required",page_text)
+            self.assertIn("DOWNLOAD ANDROID APP",page_text)
+            self.assertIn("https://github.com/sunil143786/vip-movie-bot/releases/download/jk-cinema-android-v1.0/JK-Cinema.apk",page_text)
             self.assertNotIn("X-Robots-Tag",page.headers)
             sitemap=await client.get("/sitemap.xml");self.assertIn(BASE+"/cinema",await sitemap.text())
             robots=await client.get("/robots.txt");self.assertIn("Disallow: /webdownload/",await robots.text())
