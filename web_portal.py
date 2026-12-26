@@ -840,7 +840,7 @@ class Portal:
     def attach(self,application):
         application.on_startup.append(self.push.start)
         application.on_cleanup.append(self.push.stop)
-        assets={"/cinema/music":("web_music.html","text/html"),"/cinema/music.js":("web_music.js","application/javascript"),"/cinema":("web_portal.html","text/html"),"/cinema/style.css":("web_portal.css","text/css"),"/cinema/app.js":("web_portal.js","application/javascript"),"/cinema/manifest.webmanifest":("web_manifest.json","application/manifest+json"),"/cinema/sw.js":("web_sw.js","application/javascript"),"/cinema/royal-hero.webp":("royal_hero.webp","image/webp"),"/cinema/icon-192.png":("jk_icon_192.png","image/png"),"/cinema/icon-512.png":("jk_icon_512.png","image/png")}
+        assets={"/cinema/music":("web_music.html","text/html"),"/cinema/music.js":("web_music.js","application/javascript"),"/cinema":("web_portal.html","text/html"),"/cinema/style.css":("web_portal.css","text/css"),"/cinema/app.js":("web_portal.js","application/javascript"),"/cinema/manifest.webmanifest":("web_manifest.json","application/manifest+json"),"/cinema/sw.js":("web_sw.js","application/javascript"),"/cinema/cinema-entry.webp":("cinema_entry.webp","image/webp"),"/cinema/royal-hero.webp":("royal_hero.webp","image/webp"),"/cinema/icon-192.png":("jk_icon_192.png","image/png"),"/cinema/icon-512.png":("jk_icon_512.png","image/png")}
         async def asset(request):
             if request.path=="/cinema/music":
                 acct=await self.account(request)

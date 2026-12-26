@@ -28,7 +28,7 @@ class PortalTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("rahul_2026",page_text)
             self.assertIn('autocomplete="new-password"',page_text)
             self.assertIn('id="push-notifications"',page_text)
-            self.assertIn('id="login" class="login-panel" hidden',page_text)
+            self.assertIn('id="login" class="login-panel cinema-entry" hidden',page_text)
             self.assertIn('id="session-loading"',page_text)
             self.assertIn('id="session-retry"',page_text)
             self.assertIn("DOWNLOAD ANDROID APP",page_text)
@@ -685,6 +685,22 @@ class PortalTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sorted(reads),[0,m.CHUNK,m.CHUNK])
         await reader.close()
         self.assertEqual(reader.sessions,{})
+
+    async def test_cinema_entry_login_assets(self):
+        portal=p.Portal(NS(),AsyncMock(),BASE,None)
+        app=web.Application();portal.attach(app)
+        async with TestClient(TestServer(app)) as c:
+            res=await c.get("/cinema/cinema-entry.webp")
+            self.assertEqual(res.status,200)
+            self.assertEqual(res.content_type,"image/webp")
+            self.assertTrue((await res.read()).startswith(b"RIFF"))
+            markup=await (await c.get("/cinema")).text()
+            for ident in ("login","auth","register","signin","password","password-toggle","owner-auth","owner-status","apk-download","install-login"):
+                self.assertEqual(markup.count('id="'+ident+'"'),1)
+            self.assertIn('type="password" autocomplete="new-password"',markup)
+            js=await (await c.get("/cinema/app.js")).text()
+            self.assertIn('function setPasswordVisible(visible)',js)
+            self.assertIn('setPasswordVisible(false)',js)
 
     async def test_royal_home_assets_and_trending_controls(self):
         portal=p.Portal(NS(),AsyncMock(),BASE,None)

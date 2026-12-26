@@ -27,7 +27,7 @@ function applyProfile(p){
  if(first){refreshLibraryCount();refreshFeatured();syncPush().catch(()=>{})}
  $("member-count").textContent=stats?Number(stats.registered||0).toLocaleString():"—";$("login-count").textContent=stats?Number(stats.signed_in||0).toLocaleString():"—";$("online-count").textContent=stats?Number(stats.online||0).toLocaleString():"—";
 }
-function signout(){resetFeatured();pushGeneration++;pushEnabled=false;updatePushButton();if(catalogueRequest)catalogueRequest.abort();version++;loading=false;profile=null;$("library-total").textContent="—";$("library-live-status").textContent="SYNCING";$("library-live-status").classList.remove("live-ready");mode="latest";$("query").value="";$("heading").textContent="Latest uploads";document.querySelectorAll("[data-mode]").forEach(b=>b.classList.toggle("active",b.dataset.mode==="latest"));$("results").replaceChildren();toastQueue.length=0;$("toast").hidden=true;$('owner-stats').hidden=true;$('owner-badge').hidden=true;$('owner-dashboard').hidden=true;for(const id of ['member-count','login-count','online-count'])$(id).textContent='—';$("app").hidden=true;$("vip").hidden=true;$("account").hidden=true;$("session-loading").hidden=true;$("login").hidden=false;$("password").value="";$("owner-code").value="";if(modal.open)modal.close()}
+function signout(){resetFeatured();pushGeneration++;pushEnabled=false;updatePushButton();if(catalogueRequest)catalogueRequest.abort();version++;loading=false;profile=null;$("library-total").textContent="—";$("library-live-status").textContent="SYNCING";$("library-live-status").classList.remove("live-ready");mode="latest";$("query").value="";$("heading").textContent="Latest uploads";document.querySelectorAll("[data-mode]").forEach(b=>b.classList.toggle("active",b.dataset.mode==="latest"));$("results").replaceChildren();toastQueue.length=0;$("toast").hidden=true;$('owner-stats').hidden=true;$('owner-badge').hidden=true;$('owner-dashboard').hidden=true;for(const id of ['member-count','login-count','online-count'])$(id).textContent='—';$("app").hidden=true;$("vip").hidden=true;$("account").hidden=true;$("session-loading").hidden=true;$("login").hidden=false;$("password").value="";setPasswordVisible(false);$("owner-code").value="";$("owner-status").textContent="";if(modal.open)modal.close()}
 function showFeatured(){
  const item=featuredItems[featuredIndex];
  $("hero-controls").hidden=featuredItems.length<2;
@@ -99,7 +99,15 @@ async function checkNotices(){
   }
  }catch{}finally{noticesBusy=false}
 }
+function setPasswordVisible(visible){
+ $("password").type=visible?"text":"password";
+ $("password-toggle").textContent=visible?"HIDE":"SHOW";
+ $("password-toggle").setAttribute("aria-label",visible?"Hide password":"Show password");
+ $("password-toggle").setAttribute("aria-pressed",String(visible));
+}
+$("password-toggle").addEventListener("click",()=>setPasswordVisible($("password").type==="password"));
 function setAuthMode(next,clear=false){
+ setPasswordVisible(false);
  authMode=next;const signup=next==="register";
  $("login-title").replaceChildren(document.createTextNode(signup?"Create New ":"Welcome "),node("em",signup?"Account.":"Back."));
  $("login-description").textContent=signup?"नए member यहाँ अपना free account बनाएँ। Telegram is not required.":"पहले से account है? अपना username और password डालकर Login करें।";
@@ -116,7 +124,7 @@ function setAuthMode(next,clear=false){
 async function auth(action){
  if(ownerPrompt)return;
  const name=$("username").value,pass=$("password").value;
- if(!$("auth").reportValidity())return;
+ if(!$("auth").reportValidity())return;setPasswordVisible(false);
  $("signin").disabled=$("register").disabled=true;$("auth-status").textContent="Please wait…";
  try{await request("/cinema/auth",{action,username:name,password:pass});$("password").value="";$("auth-status").textContent="";await refreshProfile();load()}
  catch(e){$("auth-status").textContent=action==="register"&&e.status===409?"Username unavailable. Choose another, or tap Login if you already have an account.":action==="login"&&e.status===401?"Incorrect username or password. New member? Tap Create New Account.":e.message}finally{$("signin").disabled=$("register").disabled=false}
@@ -125,9 +133,9 @@ $("auth").addEventListener("submit",e=>{e.preventDefault();auth(authMode)});$("r
 if(!ownerPrompt)setAuthMode(authMode);
 $("owner-auth").addEventListener("submit",async e=>{
  e.preventDefault();if(!ownerReady)return;const code=$("owner-code").value;if(!code)return;
- $("owner-submit").disabled=$("signin").disabled=$("register").disabled=true;$("auth-status").textContent="Checking owner code…";
- try{await request("/cinema/auth",{action:"owner",code});$("owner-code").value="";$("auth-status").textContent="";if(await refreshProfile()){if(ownerPrompt){ownerPrompt=false;history.replaceState(null,"","/cinema");$("auth").hidden=false;$("member-login").hidden=true;$("login-kicker").textContent="YOUR CINEMA ACCOUNT";setAuthMode("login",true)}load()}}
- catch(e){$("auth-status").textContent=e.message}
+ $("owner-submit").disabled=$("signin").disabled=$("register").disabled=true;$("owner-status").textContent="Checking owner code…";
+ try{await request("/cinema/auth",{action:"owner",code});$("owner-code").value="";$("owner-status").textContent="";if(await refreshProfile()){if(ownerPrompt){ownerPrompt=false;history.replaceState(null,"","/cinema");$("auth").hidden=false;$("member-login").hidden=true;$("login-kicker").textContent="YOUR CINEMA ACCOUNT";setAuthMode("login",true)}load()}}
+ catch(e){$("owner-status").textContent=e.message}
  finally{$("owner-submit").disabled=$("signin").disabled=$("register").disabled=false}
 });
 function showModal(title){$("modal-title").textContent=title;stopVideo();content.replaceChildren();mstatus.textContent="";if(!modal.open)modal.showModal()}
