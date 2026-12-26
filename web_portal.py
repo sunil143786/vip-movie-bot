@@ -4,6 +4,7 @@ import hashlib
 import html
 import hmac
 import json
+import logging
 import os
 import re
 import secrets
@@ -45,6 +46,13 @@ def setup(sql):
     sql("CREATE TABLE IF NOT EXISTS web_verify_tokens (digest TEXT PRIMARY KEY, account_id BIGINT NOT NULL REFERENCES web_accounts(id) ON DELETE CASCADE, expires BIGINT NOT NULL)")
     sql("CREATE TABLE IF NOT EXISTS web_download_grants (digest TEXT PRIMARY KEY, account_id BIGINT NOT NULL REFERENCES web_accounts(id) ON DELETE CASCADE, movie_id BIGINT NOT NULL REFERENCES catalogue(id) ON DELETE CASCADE, file_digest TEXT NOT NULL, expires BIGINT NOT NULL)")
     sql("CREATE INDEX IF NOT EXISTS web_download_grants_expiry ON web_download_grants(expires)")
+    sql("ALTER TABLE web_download_grants ADD COLUMN IF NOT EXISTS download_logged BOOLEAN NOT NULL DEFAULT FALSE")
+    sql("CREATE TABLE IF NOT EXISTS web_watch_progress (account_id BIGINT NOT NULL REFERENCES web_accounts(id) ON DELETE CASCADE, movie_id BIGINT NOT NULL REFERENCES catalogue(id) ON DELETE CASCADE, source_file_id TEXT NOT NULL, position_seconds INT NOT NULL, duration_seconds INT NOT NULL, updated BIGINT NOT NULL, PRIMARY KEY(account_id,movie_id))")
+    sql("CREATE INDEX IF NOT EXISTS web_watch_recent ON web_watch_progress(account_id,updated DESC)")
+    sql("CREATE TABLE IF NOT EXISTS web_download_history (account_id BIGINT NOT NULL REFERENCES web_accounts(id) ON DELETE CASCADE, movie_id BIGINT NOT NULL REFERENCES catalogue(id) ON DELETE CASCADE, last_requested BIGINT NOT NULL, requests BIGINT NOT NULL DEFAULT 1, PRIMARY KEY(account_id,movie_id))")
+    sql("CREATE INDEX IF NOT EXISTS web_download_history_recent ON web_download_history(account_id,last_requested DESC)")
+    sql("CREATE TABLE IF NOT EXISTS web_support_messages (id BIGSERIAL PRIMARY KEY, account_id BIGINT NOT NULL REFERENCES web_accounts(id) ON DELETE CASCADE, from_owner BOOLEAN NOT NULL DEFAULT FALSE, message TEXT NOT NULL, created BIGINT NOT NULL)")
+    sql("CREATE INDEX IF NOT EXISTS web_support_thread ON web_support_messages(account_id,id DESC)")
     sql("CREATE TABLE IF NOT EXISTS web_notices (account_id BIGINT NOT NULL REFERENCES web_accounts(id) ON DELETE CASCADE, kind TEXT NOT NULL, duration INT NOT NULL, created BIGINT NOT NULL, PRIMARY KEY(account_id,kind))")
     sql("CREATE TABLE IF NOT EXISTS web_quotes (account_id BIGINT PRIMARY KEY REFERENCES web_accounts(id) ON DELETE CASCADE, plan TEXT NOT NULL, price INT NOT NULL, days INT NOT NULL, expires BIGINT NOT NULL)")
     sql("ALTER TABLE payment_requests ADD COLUMN IF NOT EXISTS web_account_id BIGINT REFERENCES web_accounts(id)")
@@ -229,6 +237,10 @@ class Portal:
             return await self.profile(acct)
         if action=="notices":
             return await self.notices(acct)
+        if action=="owner_dashboard":
+            return await self.owner_dashboard(acct)
+        if action in ("support_threads","support_read","support_send"):
+            return await self.support(acct,data,action)
         if action=="plans":
             return await self.plans(acct)
         if action=="quote":
@@ -257,6 +269,9 @@ class Portal:
             await self.db("DELETE FROM web_verify_tokens WHERE account_id=%s",(acct["id"],))
             await self.db("INSERT INTO web_verify_tokens(digest,account_id,expires) VALUES (%s,%s,%s)",(digest(raw),acct["id"],now+1800))
             return json_response({"url":link})
+        if action=="progress":
+            if protected or not stream or (verify and not vip and acct["verified"]<=now):return json_response({"error":"Access unavailable."},403)
+            return await self.save_progress(acct,data)
         if action=="download":
             if not self.stream or protected or not stream:return json_response({"error":"Browser downloads are disabled or unavailable."},503)
             if verify and not vip and acct["verified"]<=now:return json_response({"error":"Complete free verification or activate VIP.","code":"verify"},403)
@@ -285,20 +300,100 @@ class Portal:
             payload["owner_stats"]={"registered":registered,"signed_in":signed_in,"online":online}
         return json_response(payload)
 
+    async def support(self,acct,data,action):
+        owner=self.owner_id>0 and acct["uid"]==self.owner_id
+        if acct.get("blocked",False):return json_response({"error":"Account restricted."},403)
+        if action=="support_threads":
+            if not owner:return json_response({"error":"Owner only."},403)
+            offset=data.get("offset",0)
+            if type(offset) is not int or not 0<=offset<=10000:return json_response({"error":"Invalid page."},400)
+            rows=await self.db("SELECT a.id,a.username,last.message,last.from_owner,last.created FROM (SELECT DISTINCT ON (account_id) account_id,message,from_owner,created,id FROM web_support_messages ORDER BY account_id,id DESC) last JOIN web_accounts a ON a.id=last.account_id ORDER BY last.id DESC LIMIT 51 OFFSET %s",(offset,))
+            return json_response({"threads":[{"id":str(aid),"username":name,"preview":message[:100],"from_owner":sender,"created":created} for aid,name,message,sender,created in rows[:50]],"more":len(rows)>50})
+        aid=acct["id"]
+        if owner and "account_id" in data:
+            raw=data["account_id"]
+            if not isinstance(raw,str) or not re.fullmatch(r"[1-9][0-9]{0,18}",raw) or int(raw)>9223372036854775807:
+                return json_response({"error":"Invalid conversation."},400)
+            aid=int(raw)
+            if not await self.db("SELECT 1 FROM web_support_messages WHERE account_id=%s LIMIT 1",(aid,)):
+                return json_response({"error":"Conversation not found."},404)
+        elif "account_id" in data:
+            return json_response({"error":"Owner only."},403)
+        if action=="support_read":
+            rows=await self.db("SELECT id,from_owner,message,created FROM web_support_messages WHERE account_id=%s ORDER BY id DESC LIMIT 100",(aid,))
+            return json_response({"messages":[{"id":str(mid),"from_owner":sender,"message":message,"created":created} for mid,sender,message,created in reversed(rows)]})
+        message=data.get("message")
+        if not isinstance(message,str) or not 1<=len(message.strip())<=1500:
+            return json_response({"error":"Write a message of 1–1500 characters."},400)
+        if not self.rate(("support",acct["id"]),10):return json_response({"error":"Too many messages. Try again shortly."},429)
+        await self.db("INSERT INTO web_support_messages(account_id,from_owner,message,created) VALUES (%s,%s,%s,%s)",(aid,owner and "account_id" in data,message.strip(),int(time.time())))
+        return json_response({"ok":True})
+
+    async def owner_dashboard(self,acct):
+        if self.owner_id<=0 or acct["uid"]!=self.owner_id or acct.get("blocked",False):
+            return json_response({"error":"Owner only."},403)
+        now=int(time.time())
+        rows=await self.db("SELECT "
+            "(SELECT COUNT(*) FROM web_accounts a LEFT JOIN members m ON m.id=a.telegram_uid WHERE NOT a.disabled AND "
+            "((a.telegram_uid IS NULL AND a.vip_expiry>%s) OR (a.telegram_uid IS NOT NULL AND m.expiry>%s AND m.expiry<>a.vip_reset_expiry))),"
+            "(SELECT COUNT(*) FROM payment_requests WHERE web_account_id IS NOT NULL AND status='pending'),"
+            "(SELECT COUNT(*) FROM payment_requests WHERE web_account_id IS NOT NULL AND status='approved'),"
+            "(SELECT COALESCE(SUM(price),0) FROM payment_requests WHERE web_account_id IS NOT NULL AND status='approved'),"
+            "(SELECT COALESCE(SUM(requests),0) FROM web_download_history),"
+            "(SELECT COUNT(*) FROM web_watch_progress WHERE position_seconds>0),"
+            "(SELECT COUNT(*) FROM catalogue)",(now,now))
+        vip,pending,approved,amount,downloads,watched,files=rows[0] if rows else (0,0,0,0,0,0,0)
+        return json_response({"active_vip":int(vip),"pending_payments":int(pending),"approved_payments":int(approved),
+            "approved_amount":int(amount),"download_requests":int(downloads),"watched_titles":int(watched),"catalogue_files":int(files)})
+
     async def catalogue(self,acct,data):
         q=data.get("q","");mode=data.get("mode","latest");offset=data.get("offset",0)
-        if mode not in ("latest","trending") or not isinstance(q,str) or len(q)>100 or type(offset) is not int or not 0<=offset<=480:
+        if mode not in ("latest","trending","continue","history") or not isinstance(q,str) or len(q)>100 or type(offset) is not int or not 0<=offset<=480:
             return json_response({"error":"Invalid search."},400)
         terms=re.findall(r"[^\W_]+",q.casefold())[:8]
         if q.strip() and not terms:return json_response({"error":"Enter a title."},400)
         where=["c.file_id IS NOT NULL","c.file_id<>''","c.kind IN ('video','document')","c.file_size>0"]
-        args=[];join="";order="c.id DESC"
-        for term in terms:where.append("c.name ILIKE %s");args.append("%"+term+"%")
+        args=[acct["id"]];join=" LEFT JOIN web_watch_progress w ON w.movie_id=c.id AND w.account_id=%s AND w.source_file_id=c.file_id";order="c.id DESC"
+        history_column="NULL::bigint"
         if mode=="trending":
-            join=" JOIN (SELECT movie_id,COUNT(*) score FROM movie_popularity WHERE day>=%s GROUP BY movie_id) p ON p.movie_id=c.id"
-            args.insert(0,int(time.time())//86400-6);order="p.score DESC,c.id DESC"
-        rows=await self.db("SELECT c.id,c.name,c.kind,c.file_size FROM catalogue c"+join+" WHERE "+" AND ".join(where)+" ORDER BY "+order+" LIMIT %s OFFSET %s",(*args,25,offset))
-        return json_response({"items":[{"id":str(mid),"name":str(name or "Untitled")[:220],"size":size} for mid,name,kind,size in rows[:24]],"more":len(rows)>24 and offset<480})
+            join+=" JOIN (SELECT movie_id,COUNT(*) score FROM movie_popularity WHERE day>=%s GROUP BY movie_id) p ON p.movie_id=c.id"
+            args.append(int(time.time())//86400-6);order="p.score DESC,c.id DESC"
+        elif mode=="continue":
+            where.extend(("w.position_seconds>0","w.position_seconds<w.duration_seconds-GREATEST(1,LEAST(30,w.duration_seconds/20))"))
+            order="w.updated DESC,c.id DESC"
+        elif mode=="history":
+            join+=" JOIN web_download_history h ON h.movie_id=c.id AND h.account_id=%s";args.append(acct["id"])
+            history_column="h.last_requested";order="h.last_requested DESC,c.id DESC"
+        # Use bounded, server-defined filename patterns, never user-supplied regex.
+        quality=data.get("quality","all");language=data.get("language","all");media_type=data.get("type","all");year=data.get("year","all")
+        qualities={"all":"","480p":"480p","720p":"720p","1080p":"1080p","4k":"(4k|2160p|uhd)"}
+        languages={"all":"","hindi":"(hindi|hin)","english":"(english|eng)","dual":"(dual[ ._-]*audio|dual|multi[ ._-]*audio)"}
+        if not all(isinstance(x,str) for x in (quality,language,media_type,year)) or quality not in qualities or language not in languages or media_type not in ("all","movie","series") or (year!="all" and not re.fullmatch(r"(19[0-9]{2}|20[0-9]{2})",year)):
+            return json_response({"error":"Invalid filters."},400)
+        boundary=lambda pattern:"(^|[^[:alnum:]])"+pattern+"([^[:alnum:]]|$)"
+        for pattern in (qualities[quality],languages[language],year if year!="all" else ""):
+            if pattern:where.append("c.name ~* %s");args.append(boundary(pattern))
+        series=boundary("(s[0-9]{1,2}([ ._-]*e[0-9]{1,3})?|season[ ._-]*[0-9]{1,2}|episode[ ._-]*[0-9]{1,3}|ep[ ._-]*[0-9]{1,3}|series)")
+        if media_type!="all":
+            where.append("c.name ~* %s" if media_type=="series" else "NOT (c.name ~* %s)");args.append(series)
+        for term in terms:where.append("c.name ILIKE %s");args.append("%"+term+"%")
+        rows=await self.db("SELECT c.id,c.name,c.kind,c.file_size,COALESCE(w.position_seconds,0),COALESCE(w.duration_seconds,0),"+history_column+" FROM catalogue c"+join+" WHERE "+" AND ".join(where)+" ORDER BY "+order+" LIMIT %s OFFSET %s",(*args,25,offset))
+        return json_response({"items":[{"id":str(mid),"name":str(name or "Untitled")[:220],"size":size,"position":pos,"duration":duration,"last_download":last} for mid,name,kind,size,pos,duration,last in rows[:24]],"more":len(rows)>24 and offset<480})
+
+    async def save_progress(self,acct,data):
+        token=data.get("token");position=data.get("position");duration=data.get("duration")
+        if not isinstance(token,str) or not TOKEN.fullmatch(token) or type(position) is not int or type(duration) is not int or not 0<=position<=duration<=604800 or duration<1:
+            return json_response({"error":"Invalid watch progress."},400)
+        now=int(time.time())
+        rows=await self.db("SELECT g.movie_id,c.file_id,g.file_digest FROM web_download_grants g JOIN catalogue c ON c.id=g.movie_id "
+            "WHERE g.digest=%s AND g.account_id=%s AND g.expires>%s",(digest(token),acct["id"],now))
+        if not rows or not rows[0][1] or digest(rows[0][1])!=rows[0][2]:
+            return json_response({"error":"Playback link expired."},403)
+        mid,fid,_=rows[0]
+        await self.db("INSERT INTO web_watch_progress(account_id,movie_id,source_file_id,position_seconds,duration_seconds,updated) "
+            "SELECT %s,c.id,c.file_id,%s,%s,%s FROM catalogue c WHERE c.id=%s AND c.file_id=%s "
+            "ON CONFLICT(account_id,movie_id) DO UPDATE SET source_file_id=EXCLUDED.source_file_id,position_seconds=EXCLUDED.position_seconds,duration_seconds=EXCLUDED.duration_seconds,updated=EXCLUDED.updated",(acct["id"],position,duration,now,mid,fid))
+        return json_response({"ok":True})
 
     async def download(self,acct,data):
         from media_stream import eligible
@@ -344,6 +439,14 @@ class Portal:
         if not rows:raise web.HTTPNotFound(text="Link expired. Return to JK Cinema.")
         name,fid,kind,size,expected=rows[0]
         if not fid or digest(fid)!=expected or not eligible(name,kind,size):raise web.HTTPForbidden(text="File unavailable.")
+        if request.method=="GET" and request.path.startswith("/webdownload/"):
+            # Count an authorized download request once per grant, not every range request.
+            try:
+                await self.db("WITH first_request AS (UPDATE web_download_grants SET download_logged=TRUE WHERE digest=%s AND account_id=%s AND NOT download_logged AND expires>%s RETURNING movie_id) "
+                    "INSERT INTO web_download_history(account_id,movie_id,last_requested,requests) SELECT %s,movie_id,%s,1 FROM first_request "
+                    "ON CONFLICT(account_id,movie_id) DO UPDATE SET last_requested=EXCLUDED.last_requested,requests=web_download_history.requests+1",(digest(token),acct["id"],now,acct["id"],now))
+            except Exception:
+                logging.warning("Website download history unavailable")
         return name,fid,kind,size
 
     async def transfer(self,request):
@@ -426,10 +529,12 @@ class Portal:
         return json_response({"url":"https://t.me/"+username+"?start=weblink_"+raw})
 
     def attach(self,application):
-        assets={"/cinema":("web_portal.html","text/html"),"/cinema/style.css":("web_portal.css","text/css"),"/cinema/app.js":("web_portal.js","application/javascript")}
+        assets={"/cinema":("web_portal.html","text/html"),"/cinema/style.css":("web_portal.css","text/css"),"/cinema/app.js":("web_portal.js","application/javascript"),"/cinema/manifest.webmanifest":("web_manifest.json","application/manifest+json"),"/cinema/sw.js":("web_sw.js","application/javascript"),"/cinema/icon-192.png":("jk_icon_192.png","image/png"),"/cinema/icon-512.png":("jk_icon_512.png","image/png")}
         async def asset(request):
             filename,kind=assets[request.path]
-            headers=dict(HEADERS);headers["Content-Security-Policy"]="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; media-src 'self'; img-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+            headers=dict(HEADERS);headers["Content-Security-Policy"]="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; media-src 'self'; img-src 'self'; manifest-src 'self'; worker-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+            if request.path=="/cinema/sw.js":headers["Service-Worker-Allowed"]="/cinema"
+            if kind=="image/png":return web.Response(body=(ROOT/filename).read_bytes(),content_type=kind,headers=headers)
             body=(ROOT/filename).read_text(encoding="utf-8")
             if request.path=="/cinema":
                 headers.pop("X-Robots-Tag",None)

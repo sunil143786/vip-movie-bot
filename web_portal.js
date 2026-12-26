@@ -2,27 +2,28 @@
 const $=id=>document.getElementById(id);
 const modal=$("modal"),content=$("modal-content"),mstatus=$("modal-status");
 let profile=null,mode="latest",offset=0,loading=false,version=0;
+let filters={quality:"all",language:"all",type:"all",year:"all"};
 let ownerPrompt=new URLSearchParams(location.search).get("owner")==="1",ownerReady=!ownerPrompt;
 let noticesBusy=false,toastBusy=false;const toastQueue=[];
 function node(tag,text,cls){const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n}
 function btn(text,fn,cls="secondary"){const b=node("button",text,cls);b.type="button";b.addEventListener("click",fn);return b}
-async function request(path,data){
- const resp=await fetch(path,{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify(data),cache:"no-store"});
+async function request(path,data,keepalive=false){
+ const resp=await fetch(path,{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify(data),cache:"no-store",keepalive});
  let value;try{value=await resp.json()}catch{throw new Error(await resp.text().catch(()=> "Request failed.")||"Request failed.")}
  if(!resp.ok){const err=new Error(value.error||"Request failed.");err.code=value.code;err.status=resp.status;throw err}
  return value
 }
-const api=data=>request("/cinema/api",data);
+const api=(data,keepalive=false)=>request("/cinema/api",data,keepalive);
 function applyProfile(p){
  profile=p;$("login").hidden=true;$("app").hidden=false;$("vip").hidden=p.free_mode;
  $("greeting").textContent="WELCOME, "+p.username.toUpperCase();$("quota").textContent=p.free_mode?"Unlimited free access":p.vip?"Unlimited file access":p.remaining+" / "+p.limit+" files left today";
  $("meter-fill").style.width=(p.vip||p.free_mode?100:p.remaining/p.limit*100)+"%";$("vip").textContent=p.vip?"◆ VIP ACTIVE":"◆ GET VIP";
  $("verify").hidden=p.free_mode;$("verify").textContent=p.verified?"✓ ACCESS VERIFIED":"♻ VERIFY FREE ACCESS";
  $("owner-code").value="";$("owner-login").open=false;
- const stats=p.owner_stats;$("owner-stats").hidden=!stats;$("owner-badge").hidden=!stats;
+ const stats=p.owner_stats;$("owner-stats").hidden=!stats;$("owner-badge").hidden=!stats;$("owner-dashboard").hidden=!stats;
  $("member-count").textContent=stats?Number(stats.registered||0).toLocaleString():"—";$("login-count").textContent=stats?Number(stats.signed_in||0).toLocaleString():"—";$("online-count").textContent=stats?Number(stats.online||0).toLocaleString():"—";
 }
-function signout(){profile=null;toastQueue.length=0;$("toast").hidden=true;$('owner-stats').hidden=true;$('owner-badge').hidden=true;for(const id of ['member-count','login-count','online-count'])$(id).textContent='—';$("app").hidden=true;$("vip").hidden=true;$("login").hidden=false;$("password").value="";$("owner-code").value="";if(modal.open)modal.close()}
+function signout(){version++;loading=false;profile=null;mode="latest";filters={quality:"all",language:"all",type:"all",year:"all"};$("filter-form").reset();$("filter-summary").textContent="All files";$("query").value="";$("heading").textContent="Latest uploads";document.querySelectorAll("[data-mode]").forEach(b=>b.classList.toggle("active",b.dataset.mode==="latest"));$("results").replaceChildren();toastQueue.length=0;$("toast").hidden=true;$('owner-stats').hidden=true;$('owner-badge').hidden=true;$('owner-dashboard').hidden=true;for(const id of ['member-count','login-count','online-count'])$(id).textContent='—';$("app").hidden=true;$("vip").hidden=true;$("login").hidden=false;$("password").value="";$("owner-code").value="";if(modal.open)modal.close()}
 async function refreshProfile(){try{applyProfile(await api({action:"profile"}));checkNotices();return true}catch(e){if(e.status===401){signout();return false}throw e}}
 function toast(title,description,success=true){
  toastQueue.push({title,description,success});nextToast()
@@ -69,29 +70,47 @@ $("owner-auth").addEventListener("submit",async e=>{
 function showModal(title){$("modal-title").textContent=title;stopVideo();content.replaceChildren();mstatus.textContent="";if(!modal.open)modal.showModal()}
 $("close").addEventListener("click",()=>modal.close());
 function size(n){return n>=1073741824?(n/1073741824).toFixed(2)+" GB":(n/1048576).toFixed(1)+" MB"}
-function stopVideo(){for(const v of content.querySelectorAll("video")){v.pause();v.removeAttribute("src");v.load()}}
+function stopVideo(){for(const v of content.querySelectorAll("video")){v._saveProgress?.();v.pause();v.removeAttribute("src");v.load()}}
 modal.addEventListener("close",stopVideo);
+function resumeable(item){return item.position>0&&item.position<item.duration-Math.max(1,Math.min(30,Math.floor(item.duration/20)))}
+function timeLabel(seconds){const s=Math.floor(seconds);return Math.floor(s/3600)+":"+String(Math.floor(s/60)%60).padStart(2,"0")+":"+String(s%60).padStart(2,"0")}
+function trackVideo(video,item,grant){
+ const username=profile.username, token=grant.stream_url.split("/").pop();let lastSent=-1,lastAt=0,ready=false;
+ const save=()=>{
+  if(!ready||profile?.username!==username||!Number.isFinite(video.duration)||video.duration<1||video.duration>604800)return;
+  const duration=Math.round(video.duration),position=Math.min(duration,Math.max(0,Math.round(video.currentTime)));
+  if(position===lastSent)return;lastSent=position;lastAt=Date.now();item.position=position;item.duration=duration;
+  api({action:"progress",token,position,duration},true).catch(()=>{if(lastSent===position)lastSent=-1})
+ };
+ video._saveProgress=save;
+ video.addEventListener("loadedmetadata",()=>{if(resumeable(item)&&item.position<video.duration)video.currentTime=item.position;ready=true});
+ video.addEventListener("timeupdate",()=>{if(Date.now()-lastAt>=15000&&video.currentTime>0)save()});
+ for(const event of ["pause","ended","seeked"])video.addEventListener(event,save);
+}
 function card(item){
  const row=node("article",undefined,"card"),icon=node("div","▸","tile"),box=node("div",undefined,"item");box.append(node("h3",item.name),node("p",size(item.size)+" • Media file"));
+ if(resumeable(item)){box.append(node("p","Resume at "+timeLabel(item.position),"resume-label"));const bar=node("div",undefined,"resume-meter"),fill=node("span");fill.style.width=Math.min(100,item.position/item.duration*100)+"%";bar.append(fill);box.append(bar)}
+ if(mode==="history"&&item.last_download)box.append(node("p","Requested "+new Date(item.last_download*1000).toLocaleString(),"resume-label"));
+ const watchLabel=()=>resumeable(item)?"▶ CONTINUE":"▶ WATCH ONLINE";
  const controls=node("div",undefined,"file-actions");let grant=null;
  async function open(watch){
   play.disabled=get.disabled=true;const pressed=watch?play:get;pressed.textContent="PREPARING…";
   try{
    if(!grant||grant.expires<=Date.now()/1000+5){grant=await api({action:"download",id:item.id});if(!/^\/webdownload\/[A-Za-z0-9_-]{43}$/.test(grant.url)||!/^\/webmedia\/[A-Za-z0-9_-]{43}$/.test(grant.stream_url))throw new Error("Invalid media link.");refreshProfile().catch(()=>{})}
    if(watch){
-    showModal(item.name);const video=node("video",undefined,"player");video.controls=true;video.playsInline=true;video.preload="metadata";video.src=grant.stream_url;
+    showModal(item.name);const video=node("video",undefined,"player");video.controls=true;video.playsInline=true;video.preload="metadata";trackVideo(video,item,grant);video.src=grant.stream_url;
     const download=node("a","DOWNLOAD FILE ↓","primary media-download");download.href=grant.url;download.download="";
     video.addEventListener("error",()=>{mstatus.textContent="This browser could not play the file. Try Download or another browser."});
     content.append(video,download,node("p","Use the player controls to play, pause or seek. Some formats and codecs require downloading.","note"));
    }else{const link=node("a");link.href=grant.url;link.download="";document.body.append(link);link.click();link.remove()}
   }catch(e){grant=null;$("status").textContent=e.message;if(e.code==="verify")verify();else if(e.code==="limit")plans()}
-  finally{play.textContent="▶ WATCH ONLINE";get.textContent="↓ DOWNLOAD";play.disabled=get.disabled=false}
+  finally{play.textContent=watchLabel();get.textContent="↓ DOWNLOAD";play.disabled=get.disabled=false}
  }
- const play=btn("▶ WATCH ONLINE",()=>open(true),"watch"),get=btn("↓ DOWNLOAD",()=>open(false),"get");controls.append(play,get);row.append(icon,box,controls);return row
+ const play=btn(watchLabel(),()=>open(true),"watch"),get=btn("↓ DOWNLOAD",()=>open(false),"get");controls.append(play,get);row.append(icon,box,controls);return row
 }
 async function load(reset=true){
  if(!profile||(!reset&&loading))return;loading=true;const v=++version;if(reset){offset=0;$("results").replaceChildren()};$("more").hidden=true;$("status").textContent="Loading…";
- try{const r=await api({action:"catalogue",q:$("query").value.trim(),mode,offset});if(v!==version)return;const frag=document.createDocumentFragment();r.items.forEach(i=>frag.append(card(i)));$("results").append(frag);offset+=r.items.length;$("more").hidden=!r.more;$("status").textContent=$("results").children.length?"":"No matching files found."}
+ try{const r=await api({action:"catalogue",q:$("query").value.trim(),mode,offset,...filters});if(v!==version)return;const frag=document.createDocumentFragment();r.items.forEach(i=>frag.append(card(i)));$("results").append(frag);offset+=r.items.length;$("more").hidden=!r.more;$("status").textContent=$("results").children.length?"":({continue:"No unfinished videos yet.",history:"No download requests yet."}[mode]||"No matching files found.")}
  catch(e){if(v===version)$("status").textContent=e.message}finally{if(v===version)loading=false}
 }
 async function verify(){
@@ -129,7 +148,7 @@ function account(){
  tools.append(btn("REFRESH MEMBERSHIP",async()=>{try{await refreshProfile();account()}catch(e){mstatus.textContent=e.message}}));
  tools.append(btn("SIGN OUT",async()=>{try{await api({action:"logout"});signout()}catch(e){mstatus.textContent=e.message}}));content.append(tools)
 }
-document.querySelectorAll("[data-mode]").forEach(b=>b.addEventListener("click",()=>{mode=b.dataset.mode;document.querySelectorAll("[data-mode]").forEach(x=>x.classList.toggle("active",x===b));$("heading").textContent=mode==="latest"?"Latest uploads":"Trending this week";load()}));
+document.querySelectorAll("[data-mode]").forEach(b=>b.addEventListener("click",()=>{mode=b.dataset.mode;$("query").value="";document.querySelectorAll("[data-mode]").forEach(x=>x.classList.toggle("active",x===b));$("heading").textContent=({latest:"Latest uploads",trending:"Trending this week",continue:"Continue watching",history:"Download history"}[mode]);load()}));
 $("search").addEventListener("submit",e=>{e.preventDefault();$("query").blur();load()});$("refresh").addEventListener("click",()=>{refreshProfile().catch(()=>{});load()});$("more").addEventListener("click",()=>load(false));$("vip").addEventListener("click",plans);$("verify").addEventListener("click",verify);$("account").addEventListener("click",account);
 async function initialize(){
  if(!ownerPrompt){if(await refreshProfile())load();if(new URLSearchParams(location.search).get("verification")==="expired"){history.replaceState(null,"","/cinema");toast("Verification link expired","Please verify again.",false)}return}
@@ -143,3 +162,64 @@ initialize().catch(e=>$("auth-status").textContent=e.message);
 setInterval(()=>{if(profile&&!document.hidden)refreshProfile().catch(()=>{})},60000);
 setInterval(checkNotices,10000);
 document.addEventListener("visibilitychange",()=>{if(!document.hidden&&profile)checkNotices()});
+
+async function ownerDashboard(){
+ if(!profile?.owner_stats)return;showModal("Private owner");
+ const owner=profile.username;
+ try{
+ const r=await api({action:"owner_dashboard"});if(profile?.username!==owner||!profile?.owner_stats||!modal.open||$("modal-title").textContent!=="Private owner")return;
+ const s=profile.owner_stats,grid=node("div",undefined,"owner-grid");
+ for(const [label,value] of [["Registered",s.registered],["Signed in",s.signed_in],["Active 5 min",s.online],["Active VIP",r.active_vip],["Pending payments",r.pending_payments],["Approved payments",r.approved_payments],["Approved amount","₹"+Number(r.approved_amount).toLocaleString()],["Download requests",r.download_requests],["Tracked titles",r.watched_titles],["Catalogue files",r.catalogue_files]]){
+ const tile=node("div");tile.append(node("strong",typeof value==="number"?value.toLocaleString():value),node("small",label));grid.append(tile)}
+ content.append(btn("OPEN SUPPORT INBOX",()=>supportInbox(),"primary"),grid,node("p","Private website statistics. Downloads count authorized requests, not completed transfers.","note"));
+ }catch(e){mstatus.textContent=e.message}
+}
+$("owner-dashboard").addEventListener("click",ownerDashboard);
+let installPrompt=null;
+function updateInstall(){const installed=matchMedia("(display-mode: standalone)").matches||navigator.standalone===true;for(const id of ["install-login","install-app"])$(id).hidden=installed}
+window.addEventListener("beforeinstallprompt",e=>{e.preventDefault();installPrompt=e});
+window.addEventListener("appinstalled",()=>{installPrompt=null;for(const id of ["install-login","install-app"])$(id).hidden=true;toast("App installed","JK Cinema is on your device.")});
+async function installApp(){
+ if(installPrompt){const prompt=installPrompt;installPrompt=null;try{await prompt.prompt();await prompt.userChoice;return}catch{}}
+ showModal("Install JK Cinema");content.append(node("p","Android: Open Chrome’s ⋮ menu, then choose Install app or Add to Home screen.","note"),node("p","iPhone: In Safari, tap Share, then Add to Home Screen.","note"),node("p","An internet connection is needed to watch and download.","note"))
+}
+$("install-app").addEventListener("click",installApp);$("install-login").addEventListener("click",installApp);updateInstall();
+if("serviceWorker" in navigator)navigator.serviceWorker.register("/cinema/sw.js",{scope:"/cinema"}).catch(()=>{});
+window.addEventListener("pagehide",()=>{for(const v of content.querySelectorAll("video"))v._saveProgress?.()});
+document.addEventListener("visibilitychange",()=>{if(document.hidden)for(const v of content.querySelectorAll("video"))v._saveProgress?.()});
+
+const yearSelect=$("filter-year");for(let y=new Date().getFullYear();y>=1900;y--){const opt=node("option",String(y));opt.value=String(y);yearSelect.append(opt)}
+function applyFilters(){filters=Object.fromEntries(new FormData($("filter-form")));const count=Object.values(filters).filter(v=>v!=="all").length;$("filter-summary").textContent=count?count+" active":"All files";load()}
+$("filter-form").addEventListener("submit",e=>{e.preventDefault();applyFilters();$("smart-filters").open=false});
+$("reset-filters").addEventListener("click",()=>{$("filter-form").reset();applyFilters()});
+
+let supportView=0,supportTimer=null;
+function stopSupport(){supportView++;clearInterval(supportTimer);supportTimer=null}
+modal.addEventListener("close",stopSupport);
+async function supportInbox(offset=0){
+ if(!profile?.owner_stats)return;
+ stopSupport();showModal("Support inbox");const view=supportView;
+ content.append(node("p","Member conversations • newest first","note"));
+ try{
+ const r=await api({action:"support_threads",offset});if(view!==supportView||$("modal-title").textContent!=="Support inbox"||!modal.open)return;
+ const list=node("div",undefined,"support-list");for(const t of r.threads){const b=btn("",()=>supportChat(t.id,t.username),"support-thread");b.append(node("strong",t.username),node("span",(t.from_owner?"Replied: ":"Member: ")+t.preview));list.append(b)}
+ if(!r.threads.length)list.append(node("p","No member messages yet.","note"));
+ const nav=node("div",undefined,"quick-actions");if(offset)nav.append(btn("← Previous",()=>supportInbox(Math.max(0,offset-50))));if(r.more)nav.append(btn("Next →",()=>supportInbox(offset+50)));nav.append(btn("↻ Refresh",()=>supportInbox(offset)));content.append(list,nav)
+ }catch(e){mstatus.textContent=e.message}
+}
+function supportChat(id=null,name=null){
+ stopSupport();showModal(id?"Support • "+name:"Help & support");const view=supportView,username=profile?.username;
+ const current=()=>modal.open&&view===supportView&&profile?.username===username&&$("modal-title").textContent===(id?"Support • "+name:"Help & support");
+ if(id)content.append(btn("← Back to inbox",()=>supportInbox()));else content.append(node("p","Message the JK Cinema owner for account or playback help. Never share your password, OTP or payment PIN.","note"));
+ const thread=node("div",undefined,"support-messages"),form=node("form",undefined,"support-compose"),input=node("textarea"),send=node("button","SEND →","primary");input.placeholder="Write your message…";input.maxLength=1500;input.required=true;input.rows=3;send.type="submit";form.append(input,send);content.append(thread,form);
+ let busy=false,last="";
+ const base=id?{account_id:id}:{};
+ async function read(){if(!current()||busy||document.hidden)return;busy=true;try{
+ const r=await api({action:"support_read",...base});if(!current())return;const key=r.messages.at(-1)?.id||"empty";if(key===last)return;last=key;thread.replaceChildren();
+ if(!r.messages.length)thread.append(node("p","No messages yet.","note"));
+ for(const m of r.messages){const bubble=node("div",undefined,"support-bubble"+(m.from_owner===!!id?" mine":""));bubble.append(node("small",(m.from_owner?"Owner":"Member")+" • "+new Date(m.created*1000).toLocaleString()),node("p",m.message));thread.append(bubble)}thread.scrollTop=thread.scrollHeight
+ }catch(e){if(current())mstatus.textContent=e.message}finally{busy=false}}
+ form.addEventListener("submit",async e=>{e.preventDefault();if(!current()||!input.value.trim())return;send.disabled=true;try{await api({action:"support_send",...base,message:input.value.trim()});if(current()){input.value="";mstatus.textContent="";await read()}}catch(e){if(current())mstatus.textContent=e.message}finally{send.disabled=false}});
+ read();supportTimer=setInterval(()=>{if(current())read();else stopSupport()},8000)
+}
+$("support-chat").addEventListener("click",()=>profile?.owner_stats?supportInbox():supportChat());

@@ -275,3 +275,67 @@ class PortalTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(response.status,200)
             self.assertEqual(await response.read(),b"google-site-verification: google30b31ce5c2f0cbaa.html")
             portal.db.assert_not_awaited()
+
+    async def test_smart_filters_validated_and_account_scoped(self):
+        db=AsyncMock(return_value=[(42,"Sample.1080p.Hindi.2024.mp4","video",100,20,100,None)])
+        portal=p.Portal(NS(),db,BASE,None)
+        result=await portal.catalogue({"id":9},{"quality":"1080p","language":"hindi","type":"movie","year":"2024","mode":"continue","q":"Sample"})
+        self.assertEqual(result.status,200)
+        sql,args=db.await_args.args
+        self.assertIn("w.account_id=%s",sql);self.assertIn("NOT (c.name ~* %s)",sql)
+        self.assertIn("w.position_seconds>0",sql);self.assertEqual(args[0],9)
+        self.assertTrue(any("1080p" in str(a) for a in args))
+        db.reset_mock()
+        for bad in ({"quality":".*"},{"year":"202A"},{"language":[]},{"type":"x"}):
+            self.assertEqual((await portal.catalogue({"id":9},bad)).status,400)
+        db.assert_not_awaited()
+
+    async def test_history_and_progress_are_account_scoped(self):
+        db=AsyncMock(return_value=[])
+        portal=p.Portal(NS(),db,BASE,None)
+        await portal.catalogue({"id":9},{"mode":"history"})
+        sql,args=db.await_args.args
+        self.assertIn("h.account_id=%s",sql);self.assertEqual(args[:2],(9,9))
+        token="x"*43
+        db.side_effect=[[(42,"fid",p.digest("fid"))],[]]
+        result=await portal.save_progress({"id":9},{"token":token,"position":20,"duration":100})
+        self.assertEqual(result.status,200)
+        self.assertEqual(db.await_args.args[1][0],9)
+        self.assertIn("ON CONFLICT(account_id,movie_id)",db.await_args.args[0])
+        db.reset_mock();db.side_effect=None;db.return_value=[]
+        self.assertEqual((await portal.save_progress({"id":9},{"token":token,"position":200,"duration":100})).status,400)
+        db.assert_not_awaited()
+        self.assertEqual((await portal.save_progress({"id":9},{"token":token,"position":20,"duration":100})).status,403)
+
+    async def test_owner_dashboard_and_support_privacy(self):
+        db=AsyncMock(return_value=[])
+        portal=p.Portal(NS(),db,BASE,None);portal.owner_id=202
+        member={"id":7,"uid":101};owner={"id":8,"uid":202}
+        self.assertEqual((await portal.owner_dashboard(member)).status,403)
+        self.assertEqual((await portal.support(member,{},"support_threads")).status,403)
+        self.assertEqual((await portal.support(member,{"account_id":"8"},"support_read")).status,403)
+        db.assert_not_awaited()
+        self.assertEqual((await portal.support(member,{"message":"Help please"},"support_send")).status,200)
+        self.assertEqual(db.await_args.args[1][:3],(7,False,"Help please"))
+        self.assertEqual((await portal.support(member,{},"support_read")).status,200)
+        self.assertEqual(db.await_args.args[1],(7,))
+        db.side_effect=[[(1,)],[]]
+        self.assertEqual((await portal.support(owner,{"account_id":"7","message":"Happy to help"},"support_send")).status,200)
+        self.assertEqual(db.await_args.args[1][:3],(7,True,"Happy to help"))
+
+    async def test_install_assets(self):
+        portal=p.Portal(NS(),AsyncMock(),BASE,None)
+        app=web.Application();portal.attach(app)
+        async with TestClient(TestServer(app)) as c:
+            page=await c.get("/cinema")
+            self.assertIn("manifest-src 'self'",page.headers["Content-Security-Policy"])
+            self.assertIn("Smart Filters",await page.text())
+            manifest=await c.get("/cinema/manifest.webmanifest")
+            self.assertEqual(manifest.status,200)
+            self.assertEqual((await manifest.json(content_type=None))["start_url"],"/cinema")
+            worker=await c.get("/cinema/sw.js")
+            self.assertEqual(worker.headers["Service-Worker-Allowed"],"/cinema")
+            for n in (192,512):
+                icon=await c.get(f"/cinema/icon-{n}.png")
+                self.assertEqual(icon.content_type,"image/png")
+                self.assertTrue((await icon.read()).startswith(b"\x89PNG"))
