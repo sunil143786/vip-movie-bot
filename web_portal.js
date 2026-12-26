@@ -2,6 +2,7 @@
 const $=id=>document.getElementById(id);
 const modal=$("modal"),content=$("modal-content"),mstatus=$("modal-status");
 let profile=null,mode="latest",offset=0,loading=false,version=0;
+let libraryBusy=false;
 let ownerPrompt=new URLSearchParams(location.search).get("owner")==="1",ownerReady=!ownerPrompt;
 let noticesBusy=false,toastBusy=false;const toastQueue=[];
 function node(tag,text,cls){const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n}
@@ -14,15 +15,26 @@ async function request(path,data,keepalive=false){
 }
 const api=(data,keepalive=false)=>request("/cinema/api",data,keepalive);
 function applyProfile(p){
+ const first=!profile||profile.username!==p.username;
  profile=p;$("login").hidden=true;$("app").hidden=false;$("vip").hidden=p.free_mode;
  $("greeting").textContent="WELCOME, "+p.username.toUpperCase();$("quota").textContent=p.free_mode?"Unlimited free access":p.vip?"Unlimited file access":p.remaining+" / "+p.limit+" files left today";
  $("meter-fill").style.width=(p.vip||p.free_mode?100:p.remaining/p.limit*100)+"%";$("vip").textContent=p.vip?"◆ VIP ACTIVE":"◆ GET VIP";
  $("verify").hidden=p.free_mode;$("verify").textContent=p.verified?"✓ ACCESS VERIFIED":"♻ VERIFY FREE ACCESS";
  $("owner-code").value="";$("owner-login").open=false;
  const stats=p.owner_stats;$("owner-stats").hidden=!stats;$("owner-badge").hidden=!stats;$("owner-dashboard").hidden=!stats;
+ if(first)refreshLibraryCount();
  $("member-count").textContent=stats?Number(stats.registered||0).toLocaleString():"—";$("login-count").textContent=stats?Number(stats.signed_in||0).toLocaleString():"—";$("online-count").textContent=stats?Number(stats.online||0).toLocaleString():"—";
 }
-function signout(){version++;loading=false;profile=null;mode="latest";$("query").value="";$("heading").textContent="Latest uploads";document.querySelectorAll("[data-mode]").forEach(b=>b.classList.toggle("active",b.dataset.mode==="latest"));$("results").replaceChildren();toastQueue.length=0;$("toast").hidden=true;$('owner-stats').hidden=true;$('owner-badge').hidden=true;$('owner-dashboard').hidden=true;for(const id of ['member-count','login-count','online-count'])$(id).textContent='—';$("app").hidden=true;$("vip").hidden=true;$("login").hidden=false;$("password").value="";$("owner-code").value="";if(modal.open)modal.close()}
+function signout(){version++;loading=false;profile=null;$("library-total").textContent="—";$("library-live-status").textContent="SYNCING";$("library-live-status").classList.remove("live-ready");mode="latest";$("query").value="";$("heading").textContent="Latest uploads";document.querySelectorAll("[data-mode]").forEach(b=>b.classList.toggle("active",b.dataset.mode==="latest"));$("results").replaceChildren();toastQueue.length=0;$("toast").hidden=true;$('owner-stats').hidden=true;$('owner-badge').hidden=true;$('owner-dashboard').hidden=true;for(const id of ['member-count','login-count','online-count'])$(id).textContent='—';$("app").hidden=true;$("vip").hidden=true;$("login").hidden=false;$("password").value="";$("owner-code").value="";if(modal.open)modal.close()}
+async function refreshLibraryCount(){
+ if(!profile||libraryBusy||document.hidden)return;
+ libraryBusy=true;const user=profile.username;
+ try{const r=await api({action:"library_count"});if(profile?.username!==user)return;
+ if(!Number.isSafeInteger(r.files)||r.files<0)throw new Error("Count unavailable");
+ $("library-total").textContent=r.files.toLocaleString("en-IN");$("library-live-status").textContent="LIVE";$("library-live-status").classList.add("live-ready")
+ }catch{if(profile?.username===user){$("library-live-status").textContent="OFFLINE";$("library-live-status").classList.remove("live-ready")}}
+ finally{libraryBusy=false}
+}
 async function refreshProfile(){try{applyProfile(await api({action:"profile"}));checkNotices();return true}catch(e){if(e.status===401){signout();return false}throw e}}
 function toast(title,description,success=true){
  toastQueue.push({title,description,success});nextToast()
@@ -173,6 +185,8 @@ initialize().catch(e=>$("auth-status").textContent=e.message);
 
 setInterval(()=>{if(profile&&!document.hidden)refreshProfile().catch(()=>{})},60000);
 setInterval(checkNotices,10000);
+setInterval(refreshLibraryCount,30000);
+document.addEventListener("visibilitychange",()=>{if(!document.hidden)refreshLibraryCount()});
 document.addEventListener("visibilitychange",()=>{if(!document.hidden&&profile)checkNotices()});
 
 async function ownerDashboard(){

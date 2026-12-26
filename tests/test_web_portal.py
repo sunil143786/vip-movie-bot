@@ -443,3 +443,17 @@ class PortalTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("Max-Age=0",result.headers["Set-Cookie"])
             self.assertIn("DELETE FROM web_sessions",db.await_args.args[0])
             self.assertEqual(db.await_args.args[1],(p.digest(token),))
+
+    async def test_live_library_count_uses_catalogue_eligibility_and_cache(self):
+        import json
+        db=AsyncMock(return_value=[(12345,)])
+        portal=p.Portal(NS(),db,BASE,None)
+        result=json.loads((await portal.library_count()).text)
+        self.assertEqual(result,{"files":12345})
+        self.assertIn("file_size>0",db.await_args.args[0])
+        self.assertIn("kind IN ('video','document')",db.await_args.args[0])
+        db.return_value=[(12346,)]
+        self.assertEqual(json.loads((await portal.library_count()).text),{"files":12345})
+        self.assertEqual(db.await_count,1)
+        portal.library_count_cache=(0,12345)
+        self.assertEqual(json.loads((await portal.library_count()).text),{"files":12346})

@@ -103,6 +103,8 @@ class Portal:
         self.auth_slots=asyncio.Semaphore(2)
         self.limits=OrderedDict()
         self.qr_cache=None
+        self.library_count_cache=None
+        self.library_count_lock=asyncio.Lock()
 
     def rate(self,key,limit=12):
         now=time.monotonic()
@@ -254,6 +256,8 @@ class Portal:
         now=int(time.time());vip=acct["expiry"]>now
         if action=="catalogue":
             return await self.catalogue(acct,data)
+        if action=="library_count":
+            return await self.library_count()
         if action=="verify":
             if vip or not verify or acct["verified"]>now:return json_response({"ok":True})
             if not self.rate(("verify",acct["id"]),2):return json_response({"error":"Wait before requesting another verification link."},429)
@@ -349,6 +353,16 @@ class Portal:
         vip,pending,approved,amount,downloads,watched,files=rows[0] if rows else (0,0,0,0,0,0,0)
         return json_response({"active_vip":int(vip),"pending_payments":int(pending),"approved_payments":int(approved),
             "approved_amount":int(amount),"download_requests":int(downloads),"watched_titles":int(watched),"catalogue_files":int(files)})
+
+    async def library_count(self):
+        # Same file eligibility as catalogue listings. Cache globally to avoid
+        # a full COUNT for every member's 30-second refresh.
+        async with self.library_count_lock:
+            now=time.monotonic()
+            if self.library_count_cache is None or now-self.library_count_cache[0]>=15:
+                rows=await self.db("SELECT COUNT(*) FROM catalogue WHERE file_id IS NOT NULL AND file_id<>'' AND kind IN ('video','document') AND file_size>0")
+                self.library_count_cache=(time.monotonic(),int(rows[0][0]) if rows else 0)
+            return json_response({"files":self.library_count_cache[1]})
 
     async def catalogue(self,acct,data):
         q=data.get("q","");mode=data.get("mode","latest");offset=data.get("offset",0)
