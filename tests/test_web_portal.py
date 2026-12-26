@@ -362,6 +362,52 @@ class PortalTests(unittest.IsolatedAsyncioTestCase):
         db.return_value=[]
         self.assertEqual((await portal.owner_payments(owner,{"payment_id":"12","decision":"approve","payment_verified":True},"owner_review_payment")).status,409)
 
+    async def test_music_page_separate_and_private(self):
+        portal=p.Portal(NS(),AsyncMock(),BASE,None)
+        portal.account=AsyncMock(return_value={"id":7,"blocked":False})
+        app=web.Application();portal.attach(app)
+        async with TestClient(TestServer(app)) as c:
+            page=await c.get("/cinema")
+            self.assertIn('href="/cinema/music"',await page.text())
+            music=await c.get("/cinema/music")
+            self.assertEqual(music.status,200)
+            body=await music.text()
+            self.assertIn("JK MUSIC",body);self.assertIn('href="/cinema"',body)
+            self.assertNotIn("Latest uploads",body)
+            portal.account.return_value=None
+            response=await c.get("/cinema/music",allow_redirects=False)
+            self.assertEqual(response.status,303)
+            self.assertEqual((await c.get("/cinema/music/library")).status,401)
+            self.assertEqual((await c.get("/cinema/music/media/missing")).status,401)
+
+    async def test_music_authorized_catalogue_search_and_download_gate(self):
+        import json,tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        portal=p.Portal(NS(),AsyncMock(),BASE,None)
+        portal.account=AsyncMock(return_value={"id":7,"blocked":False,"expiry":0,"verified":9999999999})
+        portal.access=AsyncMock(return_value=(False,True,24,True,False))
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);folder=root/"music_library";folder.mkdir()
+            (folder/"test.mp3").write_bytes(b"test fixture bytes")
+            (folder/"manifest.json").write_text(json.dumps([
+              {"id":"demo","file":"test.mp3","title":"Test track","artist":"Original artist","album":"Test movie","language":"Hindi","authorized":True,"download":False},
+              {"id":"not-authorized","file":"test.mp3","title":"Not authorized","authorized":False},
+              {"id":"unsafe","file":"../test.mp3","title":"Unsafe","authorized":True}]))
+            with patch.object(p,"ROOT",root):
+                app=web.Application();portal.attach(app)
+                async with TestClient(TestServer(app)) as c:
+                    response=await c.get("/cinema/music/library?q=Test+movie&language=Hindi")
+                    data=await response.json()
+                    self.assertEqual(data["total"],1);self.assertEqual(data["matches"],1)
+                    self.assertNotIn("path",data["tracks"][0]);self.assertFalse(data["tracks"][0]["download"])
+                    result=await c.get("/cinema/music/media/demo",headers={"Range":"bytes=0-3"})
+                    self.assertEqual(result.status,206);self.assertEqual(await result.read(),b"test")
+                    self.assertEqual((await c.get("/cinema/music/media/demo?download=1")).status,403)
+                    self.assertEqual((await c.get("/cinema/music/media/not-authorized")).status,404)
+                    portal.account.return_value["verified"]=0
+                    self.assertEqual((await c.get("/cinema/music/media/demo")).status,403)
+
     async def test_install_assets(self):
         portal=p.Portal(NS(),AsyncMock(),BASE,None)
         app=web.Application();portal.attach(app)

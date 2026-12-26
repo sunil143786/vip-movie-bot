@@ -27,6 +27,30 @@ GRANT_TTL=6*3600
 OWNER_CODE_MIN=8
 OWNER_CODE_MAX=128
 
+MUSIC_TYPES={".mp3":"audio/mpeg",".m4a":"audio/mp4",".ogg":"audio/ogg",".opus":"audio/ogg",".wav":"audio/wav",".flac":"audio/flac"}
+
+def music_tracks():
+    """Only locally supplied files explicitly listed by the authorized catalogue."""
+    root=(ROOT/"music_library").resolve()
+    try:
+        manifest=json.loads((root/"manifest.json").read_text(encoding="utf-8"))
+    except (OSError,ValueError):
+        return []
+    if not isinstance(manifest,list):return []
+    results=[];seen=set()
+    for item in manifest:
+        if not isinstance(item,dict):continue
+        key=item.get("id");file=item.get("file")
+        if not isinstance(key,str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,80}",key) or key in seen or not isinstance(file,str):continue
+        if not re.fullmatch(r"[a-zA-Z0-9_. -]{1,180}",file) or not item.get("authorized") is True:continue
+        path=(root/file).resolve()
+        if path.parent!=root or path.suffix.lower() not in MUSIC_TYPES or not path.is_file():continue
+        fields={name:item.get(name,"") for name in ("title","artist","album","language")}
+        if not all(isinstance(v,str) and len(v)<=200 for v in fields.values()) or not fields["title"]:continue
+        seen.add(key)
+        results.append(dict(fields,id=key,download=item.get("download") is True,path=path))
+    return results
+
 def enabled(base):
     return bool(base and os.getenv("WEBHOOK_SECRET","").strip() and os.getenv("WEB_PORTAL_ENABLED","1").lower() not in ("0","off","false","no"))
 
@@ -654,9 +678,45 @@ class Portal:
         if not re.fullmatch(r"[A-Za-z0-9_]{5,32}",str(username)):return json_response({"error":"Bot unavailable."},503)
         return json_response({"url":"https://t.me/"+username+"?start=weblink_"+raw})
 
+    async def music_catalogue(self,request):
+        acct=await self.account(request)
+        if not acct:return json_response({"error":"Sign in to continue."},401)
+        protected,verify,hours,stream,free=await self.access(acct)
+        allowed=not protected and stream and (not verify or acct["expiry"]>int(time.time()) or acct["verified"]>int(time.time()))
+        query=request.query.get("q","").strip().casefold()
+        language=request.query.get("language","").strip().casefold()
+        if len(query)>100 or len(language)>50:return json_response({"error":"Invalid search."},400)
+        tracks=await asyncio.to_thread(music_tracks)
+        languages=sorted({t["language"] for t in tracks if t["language"]})
+        filtered=[{k:v for k,v in t.items() if k!="path"} for t in tracks
+            if (not language or t["language"].casefold()==language)
+            and all(term in " ".join(t[k] for k in ("title","artist","album","language")).casefold() for term in query.split())]
+        return json_response({"tracks":filtered[:200],"total":len(tracks),"matches":len(filtered),"languages":languages,"allowed":allowed})
+
+    async def music_media(self,request):
+        acct=await self.account(request)
+        if not acct:raise web.HTTPUnauthorized()
+        protected,verify,hours,stream,free=await self.access(acct)
+        if protected or not stream or (verify and acct["expiry"]<=int(time.time()) and acct["verified"]<=int(time.time())):
+            raise web.HTTPForbidden(text="Complete verification or activate VIP in Cinema first.")
+        tracks=await asyncio.to_thread(music_tracks)
+        track=next((t for t in tracks if t["id"]==request.match_info["track"]),None)
+        if not track:raise web.HTTPNotFound()
+        download=request.query.get("download")=="1"
+        if download and not track["download"]:raise web.HTTPForbidden()
+        path=track["path"]
+        headers=dict(HEADERS)
+        if download:headers["Content-Disposition"]='attachment; filename="'+path.name+'"'
+        response=web.FileResponse(path,headers=headers)
+        response.content_type=MUSIC_TYPES[path.suffix.lower()]
+        return response
+
     def attach(self,application):
-        assets={"/cinema":("web_portal.html","text/html"),"/cinema/style.css":("web_portal.css","text/css"),"/cinema/app.js":("web_portal.js","application/javascript"),"/cinema/manifest.webmanifest":("web_manifest.json","application/manifest+json"),"/cinema/sw.js":("web_sw.js","application/javascript"),"/cinema/icon-192.png":("jk_icon_192.png","image/png"),"/cinema/icon-512.png":("jk_icon_512.png","image/png")}
+        assets={"/cinema/music":("web_music.html","text/html"),"/cinema/music.js":("web_music.js","application/javascript"),"/cinema":("web_portal.html","text/html"),"/cinema/style.css":("web_portal.css","text/css"),"/cinema/app.js":("web_portal.js","application/javascript"),"/cinema/manifest.webmanifest":("web_manifest.json","application/manifest+json"),"/cinema/sw.js":("web_sw.js","application/javascript"),"/cinema/icon-192.png":("jk_icon_192.png","image/png"),"/cinema/icon-512.png":("jk_icon_512.png","image/png")}
         async def asset(request):
+            if request.path=="/cinema/music":
+                acct=await self.account(request)
+                if not acct or acct["blocked"]:raise web.HTTPSeeOther(location="/cinema",headers=HEADERS)
             filename,kind=assets[request.path]
             headers=dict(HEADERS);headers["Content-Security-Policy"]="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; media-src 'self'; img-src 'self'; manifest-src 'self'; worker-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
             if request.path=="/cinema/sw.js":headers["Service-Worker-Allowed"]="/cinema"
@@ -683,6 +743,8 @@ class Portal:
         application.router.add_get("/robots.txt",robots)
         application.router.add_get("/sitemap.xml",sitemap)
         for path in assets:application.router.add_get(path,asset)
+        application.router.add_get("/cinema/music/library",self.music_catalogue)
+        application.router.add_get("/cinema/music/media/{track}",self.music_media)
         application.router.add_post("/cinema/auth",self.auth)
         application.router.add_post("/cinema/api",self.api)
         application.router.add_get("/cinema/qr",self.qr)
