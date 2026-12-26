@@ -178,12 +178,142 @@ async def range_chunks(client,file_id,size,start,end):
         await chunks.aclose()
 
 
+class PersistentMediaReader:
+    """Reuse authorized per-DC document sessions on Pyrofork 2.3.45.
+
+    The pinned library's stream_media creates a new DC auth/session for each
+    range. Keep one in memory per DC instead; no keys persist or leave the bot.
+    """
+    def __init__(self,client):
+        self.client=client
+        self.sessions={}
+        self.locks={}
+        self.rpc_slots=asyncio.Semaphore(6)
+        self.pending=set()
+        self.closed=False
+
+    async def create_session(self,dc):
+        from pyrogram import raw
+        from pyrogram.session import Auth,Session
+        client=self.client
+        home=await client.storage.dc_id()
+        test=await client.storage.test_mode()
+        key=await client.storage.auth_key() if dc==home else await Auth(client,dc,test).create()
+        session=Session(client,dc,key,test,is_media=True)
+        try:
+            await session.start()
+            if dc!=home:
+                auth=await client.invoke(raw.functions.auth.ExportAuthorization(dc_id=dc))
+                await session.invoke(raw.functions.auth.ImportAuthorization(id=auth.id,bytes=auth.bytes),retries=1,timeout=10)
+            return session
+        except BaseException:
+            await self.stop_session(session)
+            raise
+
+    @staticmethod
+    async def stop_session(session):
+        try:
+            if getattr(session,"connection",None) is not None:
+                await asyncio.wait_for(session.stop(),timeout=5)
+        except Exception:
+            logging.debug("Media session cleanup unavailable")
+
+    async def get_session(self,dc):
+        if self.closed:raise IOError("Media service closed")
+        lock=self.locks.setdefault(dc,asyncio.Lock())
+        async with lock:
+            session=self.sessions.get(dc)
+            if session is None:
+                session=await asyncio.wait_for(self.create_session(dc),timeout=25)
+                self.sessions[dc]=session
+            return session
+
+    async def invalidate(self,dc,session):
+        async with self.locks.setdefault(dc,asyncio.Lock()):
+            if self.sessions.get(dc) is session:
+                self.sessions.pop(dc,None)
+                await self.stop_session(session)
+
+    async def rpc(self,dc,query):
+        from pyrogram.errors import Unauthorized
+        await self.rpc_slots.acquire()
+        async def perform():
+            try:
+                session=await self.get_session(dc)
+                try:
+                    return await session.invoke(query,retries=1,timeout=10,sleep_threshold=0)
+                except Unauthorized:
+                    await self.invalidate(dc,session)
+                    session=await self.get_session(dc)
+                    return await session.invoke(query,retries=0,timeout=10,sleep_threshold=0)
+            finally:
+                self.rpc_slots.release()
+        task=asyncio.create_task(perform())
+        self.pending.add(task)
+        def done(future):
+            self.pending.discard(future)
+            if not future.cancelled():future.exception()
+        task.add_done_callback(done)
+        # Pyrofork 2.3.45 leaves pending RPC results on cancellation.
+        # Bound and shield each request so an abandoned HTTP seek cannot leak
+        # request state or tear down a media session used by other viewers.
+        return await asyncio.shield(task)
+
+    async def stream_media(self,file_id,offset=0,limit=0):
+        from pyrogram import raw
+        from pyrogram.file_id import FileId,FileType
+        decoded=FileId.decode(file_id)
+        if decoded.dc_id not in range(1,6) or decoded.file_type not in (FileType.VIDEO,FileType.DOCUMENT,FileType.ANIMATION,FileType.DOCUMENT_AS_FILE):
+            async for chunk in self.client.stream_media(file_id,offset=offset,limit=limit):
+                yield chunk
+            return
+        location=raw.types.InputDocumentFileLocation(id=decoded.media_id,access_hash=decoded.access_hash,file_reference=decoded.file_reference,thumb_size=decoded.thumbnail_size)
+        # Keep one request ahead, bounded by rpc_slots across all HTTP streams.
+        tasks=[]
+        index=offset
+        end=offset+limit
+        def enqueue(part):
+            query=raw.functions.upload.GetFile(location=location,offset=part*CHUNK,limit=CHUNK,cdn_supported=False)
+            tasks.append(asyncio.create_task(self.rpc(decoded.dc_id,query)))
+        try:
+            while index<end:
+                while len(tasks)<2 and index+len(tasks)<end:enqueue(index+len(tasks))
+                result=await tasks[0]
+                tasks.pop(0)
+                if not isinstance(result,raw.types.upload.File):
+                    # Preserve the library's verified CDN handling when needed.
+                    for task in tasks:task.cancel()
+                    await asyncio.gather(*tasks,return_exceptions=True)
+                    tasks.clear()
+                    async for chunk in self.client.stream_media(file_id,offset=index,limit=end-index):
+                        yield chunk
+                    return
+                yield result.bytes
+                if len(result.bytes)<CHUNK:return
+                index+=1
+        finally:
+            for task in tasks:task.cancel()
+            await asyncio.gather(*tasks,return_exceptions=True)
+
+    async def close(self):
+        self.closed=True
+        pending=list(self.pending)
+        if pending:
+            _,waiting=await asyncio.wait(pending,timeout=5)
+            for task in waiting:task.cancel()
+            await asyncio.gather(*waiting,return_exceptions=True)
+        for session in list(self.sessions.values()):
+            await self.stop_session(session)
+        self.sessions.clear()
+
+
 class StreamService:
     def __init__(self,bot,sql,admin_id):
         self.bot=bot
         self.sql=sql
         self.admin_ids=frozenset((admin_id,) if isinstance(admin_id,int) else admin_id)
         self.mt=None
+        self.reader=None
         self.lock=asyncio.Lock()
         self.slots=asyncio.Semaphore(MAX_STREAMS)
         self.chunk_cache=OrderedDict()
@@ -191,7 +321,7 @@ class StreamService:
     @asynccontextmanager
     async def stream_slot(self):
         try:
-            await asyncio.wait_for(self.slots.acquire(),timeout=4)
+            await asyncio.wait_for(self.slots.acquire(),timeout=10)
         except TimeoutError:
             raise web.HTTPServiceUnavailable(text="Stream slots are busy. Try again shortly.",headers={"Retry-After":"3"})
         try:
@@ -212,7 +342,8 @@ class StreamService:
                 index+=1
                 continue
             # Read aligned full chunks, so a nearby seek can reuse them.
-            upstream=range_chunks(client,candidate,size,index*CHUNK,min(size-1,(last+1)*CHUNK-1))
+            reader=self.reader if self.reader is not None and client is self.mt else client
+            upstream=range_chunks(reader,candidate,size,index*CHUNK,min(size-1,(last+1)*CHUNK-1))
             try:
                 async for chunk in upstream:
                     self.chunk_cache[(key,index)]=chunk
@@ -243,9 +374,13 @@ class StreamService:
                         pass
                 raise
             self.mt=client
+            self.reader=PersistentMediaReader(client)
             return client
 
     async def close(self):
+        if self.reader is not None:
+            await self.reader.close()
+            self.reader=None
         if self.mt is not None:
             try:
                 await self.mt.stop()
@@ -412,10 +547,12 @@ class StreamService:
                         break
                     await asyncio.wait_for(response.write(chunk),timeout=40)
                 await response.write_eof()
-            except Exception:
+            except (ConnectionResetError,BrokenPipeError):
+                logging.debug("Media player closed its range")
+            except Exception as exc:
                 if request.transport is not None:
                     request.transport.close()
-                logging.warning("Browser media transfer interrupted")
+                logging.warning("Browser media transfer interrupted (%s)",type(exc).__name__)
             finally:
                 await iterator.aclose()
             return response

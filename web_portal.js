@@ -109,7 +109,7 @@ function card(item){
   try{
    if(!grant||grant.expires<=Date.now()/1000+5){grant=await api({action:"download",id:item.id});if(!/^\/webdownload\/[A-Za-z0-9_-]{43}$/.test(grant.url)||!/^\/webmedia\/[A-Za-z0-9_-]{43}$/.test(grant.stream_url))throw new Error("Invalid media link.");refreshProfile().catch(()=>{})}
    if(watch){
-    showModal(item.name);const video=node("video",undefined,"player");video.controls=true;video.playsInline=true;video.preload="auto";trackVideo(video,item,grant);video.src=grant.stream_url;
+    showModal(item.name);const video=node("video",undefined,"player");video.controls=true;video.playsInline=true;video.preload="metadata";trackVideo(video,item,grant);video.src=grant.stream_url;
     const download=node("a","DOWNLOAD FILE ↓","primary media-download");download.href=grant.url;download.download="";
     const buffer=node("p","", "playback-status");buffer.setAttribute("role","status");
     for(const event of ["waiting","seeking","stalled"])video.addEventListener(event,()=>{buffer.textContent="Buffering…"});
@@ -247,6 +247,13 @@ function supportChat(id=null,name=null){
 $("support-chat").addEventListener("click",()=>profile?.owner_stats?supportInbox():supportChat());
 
 function externalPlayers(box,grant,video){
+ const resume=btn("▶ BACK TO BROWSER PLAYER",()=>{video.src=grant.stream_url;video.preload="metadata";video.load();resume.hidden=true},"secondary");
+ resume.hidden=true;
+ function handoff(){
+  video._saveProgress?.();video.pause();
+  if(video.hasAttribute("src")){video.removeAttribute("src");video.load()}
+  resume.hidden=false;
+ }
  box.append(node("h3","Open in video player"));
  const enable=btn("LOAD PLAYER OPTIONS",async()=>{
   enable.disabled=true;enable.textContent="Preparing…";
@@ -260,11 +267,11 @@ function externalPlayers(box,grant,video){
    for(const [label,pkg] of [["MX Player","com.mxtech.videoplayer.ad"],["PLAYit","com.playit.videoplayer"],["VLC","org.videolan.vlc"]]){
     const a=node("a","▶ "+label,"secondary external-choice");
     a.href="intent://"+u.host+u.pathname+"#Intent;scheme=https;action=android.intent.action.VIEW;type="+mime+";package="+pkg+";S.browser_fallback_url="+encodeURIComponent("https://play.google.com/store/apps/details?id="+pkg)+";end";
-    a.addEventListener("click",()=>{video.pause()});if(android)grid.append(a);
+    a.addEventListener("click",handoff);if(android)grid.append(a);
    }
    const input=node("input");input.type="text";input.readOnly=true;input.value=u.href;input.setAttribute("aria-label","Private player URL");
-   const copy=btn("COPY PLAYER LINK",async()=>{video.pause();try{await navigator.clipboard.writeText(u.href);copy.textContent="COPIED ✓"}catch{input.hidden=false;input.select()}});
-   input.hidden=true;box.replaceChildren(node("h3","Open in video player"),grid,copy,input,node("p","If an app does not open, paste the private link into its Open Network Stream option. Keep this temporary link private; anyone holding it may play until it expires or you sign out.","note"));
+   const copy=btn("COPY PLAYER LINK",async()=>{handoff();try{await navigator.clipboard.writeText(u.href);copy.textContent="COPIED ✓"}catch{input.hidden=false;input.select()}});
+   input.hidden=true;box.replaceChildren(node("h3","Open in video player"),grid,copy,resume,input,node("p","If an app does not open, paste the private link into its Open Network Stream option. Keep this temporary link private; anyone holding it may play until it expires or you sign out.","note"));
   }catch(e){enable.disabled=false;enable.textContent="TRY AGAIN";mstatus.textContent=e.message}
   },"secondary");box.append(enable,node("p","MX Player · PLAYit · VLC","note"));enable.click();
 }

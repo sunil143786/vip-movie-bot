@@ -457,3 +457,40 @@ class PortalTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(db.await_count,1)
         portal.library_count_cache=(0,12345)
         self.assertEqual(json.loads((await portal.library_count()).text),{"files":12346})
+
+    async def test_persistent_dc_session_is_reused_for_multiple_seeks(self):
+        import media_stream as m
+        try:
+            from pyrogram import raw
+            from pyrogram.file_id import FileId, FileType
+        except ImportError:
+            self.skipTest("Pinned Pyrofork not installed locally")
+        fid=FileId(file_type=FileType.DOCUMENT,dc_id=4,media_id=123,access_hash=456,file_reference=b"sample").encode()
+        reads=[]
+        async def invoke(query,**kwargs):
+            reads.append(query.offset)
+            data=b"A"*m.CHUNK if query.offset==0 else b"B"*m.CHUNK
+            return raw.types.upload.File(type=raw.types.storage.FileUnknown(),mtime=0,bytes=data)
+        session=NS(invoke=invoke)
+        reader=m.PersistentMediaReader(NS())
+        reader.create_session=AsyncMock(return_value=session)
+        a,b=await asyncio.gather(reader.get_session(4),reader.get_session(4))
+        self.assertIs(a,b)
+        self.assertEqual(reader.create_session.await_count,1)
+        first=b"".join([part async for part in reader.stream_media(fid,offset=0,limit=2)])
+        self.assertEqual(first,b"A"*m.CHUNK+b"B"*m.CHUNK)
+        second=b"".join([part async for part in reader.stream_media(fid,offset=1,limit=1)])
+        self.assertEqual(second,b"B"*m.CHUNK)
+        self.assertEqual(reader.create_session.await_count,1)
+        self.assertEqual(sorted(reads),[0,m.CHUNK,m.CHUNK])
+        await reader.close()
+        self.assertEqual(reader.sessions,{})
+
+    async def test_player_handoff_releases_browser_source(self):
+        portal=p.Portal(NS(),AsyncMock(),BASE,None)
+        app=web.Application();portal.attach(app)
+        async with TestClient(TestServer(app)) as c:
+            js=await (await c.get("/cinema/app.js")).text()
+            self.assertIn("function handoff()",js)
+            self.assertIn('video.removeAttribute("src");video.load()',js)
+            self.assertIn('a.addEventListener("click",handoff)',js)
