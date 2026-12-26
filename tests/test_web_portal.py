@@ -141,3 +141,33 @@ class PortalTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("signed_in",result)
             self.assertNotIn("online",result)
             self.assertEqual(db.await_count,2)
+
+    async def test_premium_reset_preview_is_read_only(self):
+        db=AsyncMock(return_value=[(3,2)])
+        self.assertEqual(await p.premium_reset_preview(db),(3,2))
+        db.assert_awaited_once()
+        self.assertTrue(db.await_args.args[0].startswith("SELECT"))
+
+    async def test_premium_reset_scopes_linked_and_local_and_keeps_payments(self):
+        db=AsyncMock(return_value=[(3,2,4)])
+        self.assertEqual(await p.reset_all_website_premium(db),(3,2,4))
+        db.assert_awaited_once()
+        statement,params=db.await_args.args
+        self.assertIn("UPDATE web_accounts a SET vip_expiry=0",statement)
+        self.assertNotIn("UPDATE members",statement)
+        self.assertNotIn("DELETE FROM members",statement)
+        self.assertIn("vip_reset_expiry=CASE",statement)
+        self.assertIn("DELETE FROM web_download_grants g USING reset",statement)
+        self.assertNotIn("payment_requests",statement)
+        self.assertEqual(params[0],params[1])
+
+    async def test_linked_reset_is_enforced_in_account_and_media_grants(self):
+        db=AsyncMock(return_value=[(7,"sample",202,0,99,False,0,False)])
+        portal=p.Portal(NS(),db,BASE,None)
+        account=await portal.account(NS(cookies={p.COOKIE:"a"*43}))
+        self.assertEqual(account["expiry"],0)
+        self.assertIn("CASE WHEN m.expiry=a.vip_reset_expiry THEN 0",db.await_args.args[0])
+        db=AsyncMock(side_effect=[[("sample.mp4","authorized-fid","video",100)],[]])
+        portal=p.Portal(NS(),db,BASE,NS())
+        await portal.download({"id":7},{"id":"42"})
+        self.assertEqual(db.await_args.args[0].count("m.expiry<>a.vip_reset_expiry"),2)

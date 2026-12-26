@@ -117,6 +117,7 @@ ADMIN_SECTIONS = (
         ("setplans", "[SIX PRICES]", "Set all six legacy receipt prices in rupees"),
         ("setwebprice", "[PLAN PRICE]", "Set website-only prices; six amounts also accepted"),
         ("setwebplans", "[SIX PRICES]", "Set all six website-only plan prices in rupees"),
+        ("webresetpremium", "", "Owner only: preview and confirm reset of all website VIP without changing bot VIP"),
         ("setstars", "[SIX PRICES]", "Set or view six Telegram Stars prices for new purchases"),
         ("paymentqr", "", "Privately test the configured legacy QR photo (admin only)"),
         ("makecode", "DAYS [USES] [HOURS]", "Generate a VIP redemption code (defaults: 1 use, 24h)"),

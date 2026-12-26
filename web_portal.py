@@ -32,6 +32,7 @@ def url(base):
 
 def setup(sql):
     sql("CREATE TABLE IF NOT EXISTS web_accounts (id BIGSERIAL PRIMARY KEY, username TEXT UNIQUE NOT NULL, password_hash TEXT NOT NULL, telegram_uid BIGINT UNIQUE, vip_expiry BIGINT NOT NULL DEFAULT 0, verified_until BIGINT NOT NULL DEFAULT 0, created BIGINT NOT NULL, disabled BOOLEAN NOT NULL DEFAULT FALSE)")
+    sql("ALTER TABLE web_accounts ADD COLUMN IF NOT EXISTS vip_reset_expiry BIGINT NOT NULL DEFAULT 0")
     sql("CREATE TABLE IF NOT EXISTS web_sessions (digest TEXT PRIMARY KEY, account_id BIGINT NOT NULL REFERENCES web_accounts(id) ON DELETE CASCADE, expires BIGINT NOT NULL)")
     sql("CREATE INDEX IF NOT EXISTS web_sessions_expiry ON web_sessions(expires)")
     sql("ALTER TABLE web_sessions ADD COLUMN IF NOT EXISTS last_seen BIGINT NOT NULL DEFAULT 0")
@@ -100,7 +101,7 @@ class Portal:
     async def account(self,request):
         raw=request.cookies.get(COOKIE,"")
         if not TOKEN.fullmatch(raw):return None
-        rows=await self.db("SELECT a.id,a.username,a.telegram_uid,a.vip_expiry,a.verified_until,a.disabled,m.expiry,"
+        rows=await self.db("SELECT a.id,a.username,a.telegram_uid,a.vip_expiry,a.verified_until,a.disabled,CASE WHEN m.expiry=a.vip_reset_expiry THEN 0 ELSE m.expiry END,"
             "EXISTS(SELECT 1 FROM banned_users b WHERE b.uid=a.telegram_uid) FROM web_sessions s JOIN web_accounts a ON a.id=s.account_id "
             "LEFT JOIN members m ON m.id=a.telegram_uid WHERE s.digest=%s AND s.expires>%s",(digest(raw),int(time.time())))
         return account_state(rows[0]) if rows else None
@@ -258,13 +259,13 @@ class Portal:
         day=daily_quota.day(now)
         granted=await self.db(
             "WITH allowed AS (SELECT a.id,COALESCE(a.telegram_uid,-a.id) quota_uid,"
-            "(ws.free_mode OR CASE WHEN a.telegram_uid IS NULL THEN a.vip_expiry>%s ELSE COALESCE(m.expiry,0)>%s END) vip "
+            "(ws.free_mode OR CASE WHEN a.telegram_uid IS NULL THEN a.vip_expiry>%s ELSE (COALESCE(m.expiry,0)>%s AND m.expiry<>a.vip_reset_expiry) END) vip "
             "FROM web_accounts a LEFT JOIN members m ON m.id=a.telegram_uid "
             "CROSS JOIN bot_preferences bp CROSS JOIN search_preferences sp CROSS JOIN verification_settings vs CROSS JOIN stream_settings ss CROSS JOIN web_access_settings ws "
             "JOIN catalogue c ON c.id=%s AND c.file_id=%s "
             "WHERE a.id=%s AND NOT a.disabled AND NOT EXISTS(SELECT 1 FROM banned_users b WHERE b.uid=a.telegram_uid) "
             "AND ws.id=1 AND bp.id=1 AND NOT bp.maintenance AND sp.id=1 AND sp.private_enabled AND NOT sp.protect AND vs.id=1 AND ss.id=1 AND ss.enabled "
-            "AND (ws.free_mode OR NOT vs.enabled OR a.verified_until>%s OR (CASE WHEN a.telegram_uid IS NULL THEN a.vip_expiry>%s ELSE COALESCE(m.expiry,0)>%s END)) FOR UPDATE OF a), "
+            "AND (ws.free_mode OR NOT vs.enabled OR a.verified_until>%s OR (CASE WHEN a.telegram_uid IS NULL THEN a.vip_expiry>%s ELSE (COALESCE(m.expiry,0)>%s AND m.expiry<>a.vip_reset_expiry) END)) FOR UPDATE OF a), "
             "charged AS (INSERT INTO daily_file_quota(uid,day,used) SELECT quota_uid,%s,1 FROM allowed WHERE NOT vip "
             "ON CONFLICT(uid,day) DO UPDATE SET used=daily_file_quota.used+1 WHERE daily_file_quota.used<%s RETURNING uid), "
             "issued AS (INSERT INTO web_download_grants(digest,account_id,movie_id,file_digest,expires) "
@@ -470,3 +471,25 @@ async def set_free_mode(db,mode=None):
         # Revoke website grants on switching from unlimited to normal access.
         rows=await db("WITH changed AS (UPDATE web_access_settings SET free_mode=%s WHERE id=1 AND free_mode<>%s RETURNING free_mode), revoked AS (DELETE FROM web_download_grants WHERE EXISTS(SELECT 1 FROM changed WHERE NOT free_mode)) SELECT free_mode FROM changed UNION ALL SELECT free_mode FROM web_access_settings WHERE id=1 AND NOT EXISTS(SELECT 1 FROM changed)",(mode,mode))
     return bool(rows and rows[0][0])
+
+async def premium_reset_preview(db):
+    now=int(time.time())
+    rows=await db("SELECT COUNT(*) FILTER (WHERE a.telegram_uid IS NULL AND a.vip_expiry>%s),"
+        "COUNT(*) FILTER (WHERE a.telegram_uid IS NOT NULL AND m.expiry>%s AND m.expiry<>a.vip_reset_expiry) "
+        "FROM web_accounts a LEFT JOIN members m ON m.id=a.telegram_uid",(now,now))
+    return tuple(rows[0]) if rows else (0,0)
+
+async def reset_all_website_premium(db):
+    """Reset current website VIP only, including linked accounts. Bot VIP is read-only."""
+    now=int(time.time())
+    rows=await db(
+        "WITH accounts AS MATERIALIZED (SELECT a.id,a.telegram_uid,a.vip_expiry,a.vip_reset_expiry,m.expiry AS bot_expiry "
+        "FROM web_accounts a LEFT JOIN members m ON m.id=a.telegram_uid ORDER BY a.id FOR UPDATE OF a), "
+        "reset AS (UPDATE web_accounts a SET vip_expiry=0,vip_reset_expiry=CASE WHEN x.telegram_uid IS NULL THEN 0 ELSE x.bot_expiry END "
+        "FROM accounts x WHERE a.id=x.id AND ((x.telegram_uid IS NULL AND x.vip_expiry>%s) OR "
+        "(x.telegram_uid IS NOT NULL AND x.bot_expiry>%s AND x.bot_expiry<>x.vip_reset_expiry)) "
+        "RETURNING a.id,a.telegram_uid), "
+        "revoked AS (DELETE FROM web_download_grants g USING reset a WHERE g.account_id=a.id RETURNING g.digest) "
+        "SELECT (SELECT COUNT(*) FROM reset WHERE telegram_uid IS NULL),(SELECT COUNT(*) FROM reset WHERE telegram_uid IS NOT NULL),(SELECT COUNT(*) FROM revoked)",
+        (now,now))
+    return tuple(rows[0]) if rows else (0,0,0)

@@ -4719,6 +4719,36 @@ async def website_command(u,c):
         reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🌐 OPEN WEBSITE",url=link,style="success")]]))
 
 
+async def webresetpremium_command(u,c):
+    if not koyeb_deploy.owner_private(u,ADMIN,clone_setup.clone_mode()):
+        return
+    m=u.effective_message
+    args=c.args or []
+    key="webresetpremium_confirmation"
+    if not args:
+        local,linked=await web_portal.premium_reset_preview(db_query)
+        if not local and not linked:
+            c.user_data.pop(key,None)
+            await m.reply_text("No active website VIP memberships to reset.")
+            return
+        code=secrets.token_hex(3).upper()
+        c.user_data[key]=(code,time.monotonic()+120)
+        await m.reply_text(f"⚠️ RESET ALL WEBSITE PREMIUM\nActive website-only VIP: {local}\nActive linked VIP: {linked}\n\nOnly website VIP will be reset. Telegram bot VIP remains unchanged, even for linked members. Existing payment history and accounts remain. Future membership updates or payment approvals may restore website VIP. This action cannot be undone.\n\nTo confirm within 2 minutes, send:\n/webresetpremium CONFIRM {code}\n\nOr cancel with /webresetpremium cancel")
+        return
+    if len(args)==1 and args[0].lower()=="cancel":
+        c.user_data.pop(key,None)
+        await m.reply_text("Website premium reset cancelled.")
+        return
+    confirmation=c.user_data.get(key)
+    if (len(args)!=2 or args[0].upper()!="CONFIRM" or not confirmation
+            or time.monotonic()>confirmation[1] or args[1].upper()!=confirmation[0]):
+        await m.reply_text("Invalid or expired confirmation. Start again with /webresetpremium.")
+        return
+    c.user_data.pop(key,None)
+    local,linked,revoked=await web_portal.reset_all_website_premium(db_query)
+    await m.reply_text(f"✅ Website VIP reset complete.\nWebsite-only memberships reset: {local}\nLinked website memberships reset: {linked}\nWebsite media links revoked: {revoked}\nTelegram bot VIP, accounts and payment history preserved.")
+
+
 async def webfree_command(u,c):
     if not vip_features.private(u) or not is_admin(u.effective_user.id):return
     args=c.args or []
@@ -5169,6 +5199,7 @@ def run_bot():
     app.add_handler(CommandHandler("webpayments",webpayments_command))
     app.add_handler(CommandHandler(["webprice","setwebprice","setwebplans"],webprice_command))
     app.add_handler(CommandHandler("webfree",webfree_command))
+    app.add_handler(CommandHandler("webresetpremium",webresetpremium_command))
     app.add_handler(CommandHandler("limit",file_limit_command))
     app.add_handler(CommandHandler(["help","features"],features_page))
     app.add_handler(CommandHandler(["commands","allcommands"],commands_page))
