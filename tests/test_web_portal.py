@@ -255,6 +255,8 @@ class PortalTests(unittest.IsolatedAsyncioTestCase):
         sql=db.await_args.args[0]
         self.assertIn("RETURNING a.id,v.hours",sql)
         self.assertIn("SELECT id,'verification',hours",sql)
+        self.assertIn("verification_log_summary.total+1",sql)
+        self.assertIn("FROM verified v",sql)
         db=AsyncMock(side_effect=[[(7,"sample",None,0,0,False,None,False)],[]])
         portal=p.Portal(NS(),db,BASE,None)
         with self.assertRaises(web.HTTPSeeOther) as result:

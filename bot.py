@@ -14,6 +14,7 @@ from types import SimpleNamespace
 import media_stream
 import mini_app
 import web_portal
+import verification_log
 import daily_quota
 import group_guard
 import force_subscribe
@@ -700,14 +701,17 @@ async def complete_verification(u,c,token):
         await m.reply_text("Verification status changed. Open your file again.",reply_markup=InlineKeyboardMarkup(keys))
         return
     expiry=now+policy[1]*3600
-    saved=(await db_query("WITH consumed AS (DELETE FROM verification_tokens WHERE digest=%s AND uid=%s AND expiry>%s AND stage=%s RETURNING uid) "
-              "INSERT INTO verified_users(uid,expiry,stage,checked_at) SELECT uid,%s,%s,%s FROM consumed "
-              "ON CONFLICT(uid) DO UPDATE SET expiry=EXCLUDED.expiry,stage=EXCLUDED.stage,checked_at=EXCLUDED.checked_at RETURNING uid",
-              (digest,uid,now,stage,expiry,stage,now)))
+    user=u.effective_user
+    latest_name=getattr(user,"full_name",None) or getattr(user,"username",None) or "Telegram member"
+    saved=(await db_query("WITH consumed AS (DELETE FROM verification_tokens WHERE digest=%s AND uid=%s AND expiry>%s AND stage=%s RETURNING uid), "
+              "verified AS (INSERT INTO verified_users(uid,expiry,stage,checked_at) SELECT uid,%s,%s,%s FROM consumed "
+              "ON CONFLICT(uid) DO UPDATE SET expiry=EXCLUDED.expiry,stage=EXCLUDED.stage,checked_at=EXCLUDED.checked_at RETURNING uid,expiry), "
+              +verification_log.COUNT_CTE+" SELECT uid FROM verified",
+              (digest,uid,now,stage,expiry,stage,now,*verification_log.count_args("Telegram bot",latest_name,uid,now))))
     if not saved:
         await m.reply_text("Link already used. Open the original file again.",reply_markup=InlineKeyboardMarkup(keys))
         return
-    await log_member_event(c,u.effective_user,"verify",now,expiry=expiry)
+    verification_log.schedule(db_query,c.bot)
     message="✅ Verification successful! "
     message+="Tap Get All Files to continue." if batch_key else "Tap Get File to continue." if movie_id else "Search for your file."
     await m.reply_text(message,reply_markup=InlineKeyboardMarkup(keys))

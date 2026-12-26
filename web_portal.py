@@ -17,6 +17,7 @@ from aiohttp import web
 import daily_quota
 import price_settings
 import web_push
+import verification_log
 
 ROOT=Path(__file__).resolve().parent
 HEADERS={"Cache-Control":"private, no-store","Referrer-Policy":"no-referrer","X-Content-Type-Options":"nosniff","X-Robots-Tag":"noindex, nofollow"}
@@ -103,6 +104,7 @@ def setup(sql):
     sql("CREATE TABLE IF NOT EXISTS web_plan_prices (name TEXT PRIMARY KEY, price INT NOT NULL CHECK(price>=0), days INT NOT NULL CHECK(days>0))")
     sql("INSERT INTO web_plan_prices(name,price,days) SELECT name,price,days FROM plans WHERE price>=0 AND days>0 ON CONFLICT DO NOTHING")
     web_push.setup(sql)
+    verification_log.setup(sql)
 
 def digest(value):
     return hashlib.sha256(value.encode()).hexdigest()
@@ -648,9 +650,12 @@ class Portal:
         if not acct or acct["blocked"] or not TOKEN.fullmatch(raw):raise web.HTTPForbidden(text="Sign into the same JK Cinema account and retry verification.")
         now=int(time.time())
         rows=await self.db("WITH consumed AS (DELETE FROM web_verify_tokens WHERE digest=%s AND account_id=%s AND expires>%s RETURNING account_id), "
-            "verified AS (UPDATE web_accounts a SET verified_until=%s+v.hours*3600 FROM consumed c,verification_settings v WHERE a.id=c.account_id AND v.id=1 AND v.enabled RETURNING a.id,v.hours) "
-            "INSERT INTO web_notices(account_id,kind,duration,created) SELECT id,'verification',hours,%s FROM verified "
-            "ON CONFLICT(account_id,kind) DO UPDATE SET duration=EXCLUDED.duration,created=EXCLUDED.created RETURNING account_id",(digest(raw),acct["id"],now,now,now))
+            "verified AS (UPDATE web_accounts a SET verified_until=%s+v.hours*3600 FROM consumed c,verification_settings v WHERE a.id=c.account_id AND v.id=1 AND v.enabled RETURNING a.id,v.hours,a.verified_until AS expiry), "
+            "notice AS (INSERT INTO web_notices(account_id,kind,duration,created) SELECT id,'verification',hours,%s FROM verified "
+            "ON CONFLICT(account_id,kind) DO UPDATE SET duration=EXCLUDED.duration,created=EXCLUDED.created RETURNING account_id), "
+            +verification_log.COUNT_CTE+" SELECT account_id FROM notice",
+            (digest(raw),acct["id"],now,now,now,*verification_log.count_args("Website / App",acct["username"],acct["id"],now)))
+        if rows:verification_log.schedule(self.db,self.bot)
         raise web.HTTPSeeOther(location="/cinema" if rows else "/cinema?verification=expired",headers=HEADERS)
 
     async def plans(self,acct):
