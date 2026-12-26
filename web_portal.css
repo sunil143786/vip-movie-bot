@@ -145,3 +145,35 @@ body:has(#login:not([hidden])) .shell{max-width:510px;padding:12px 12px calc(24p
 
 .remove-site-vip{display:block;width:100%;border-color:#9f565b;background:#371c25;color:#ffb9bd;min-height:42px;font-weight:850;letter-spacing:.1px}
 .remove-site-vip:hover:not(:disabled){background:#542733;border-color:#d07b7e}
+
+/* Golden Ticket membership: scoped to the VIP plan chooser only. */
+dialog.vip-ticket-modal{--ticket-dark:#090e17;--ticket-gold:#f5cb70;background:radial-gradient(ellipse at 50% 0,#24201b 0,transparent 37%),var(--ticket-dark);border:1px solid #a88543;border-radius:19px;padding:17px 14px 22px;width:min(94vw,500px);max-height:min(90vh,850px);color:#f9f1e1;box-shadow:0 18px 60px #000b}
+.vip-ticket-modal .modal-head{position:relative;display:grid;place-items:center;text-align:center;padding:0 27px 13px;margin:0 0 12px;border-bottom:1px solid #c89e4d55;overflow:hidden}
+.vip-ticket-modal .modal-head::before{content:"♛";display:block;font-size:42px;line-height:1;color:#f5d07e;text-shadow:0 2px 14px #e5ad4d45}
+.vip-ticket-modal .modal-head::after{content:"JK CINEMA CLUB";grid-row:2;font-size:10px;letter-spacing:3px;font-weight:750;color:#ecd8ac;margin:2px 0 8px}
+.vip-ticket-modal .modal-head h2{grid-row:3;margin:0;font:700 clamp(23px,6.2vw,31px)/1.05 Georgia,serif;letter-spacing:.3px;color:#ffdc89;text-transform:uppercase}
+.vip-ticket-modal .modal-head #close{position:absolute;right:0;top:0;padding:9px;color:#f9df9b;font-size:16px}
+.vip-ticket-view .vip-benefits{padding:8px 4px;margin:0 0 16px;border:1px solid #9c7940;border-radius:11px;background:linear-gradient(145deg,#171c27,#0d111a)}
+.vip-ticket-view .benefit-grid{grid-template-columns:repeat(4,minmax(0,1fr));gap:0}
+.vip-ticket-view .benefit-row{border:0;border-right:1px solid #7f6e444d;border-radius:0;background:none;display:flex;flex-direction:column;align-items:center;text-align:center;gap:5px;padding:6px 3px}
+.vip-ticket-view .benefit-row:last-child{border:0}
+.vip-ticket-view .benefit-icon{display:grid;place-items:center;width:24px;height:24px;flex:none;background:transparent;color:#ffd47b;font-size:24px;line-height:1}
+.vip-ticket-view .benefit-row strong{font-size:10px;line-height:1.25;color:#f5f1e8;font-weight:650;overflow-wrap:normal}
+.vip-ticket-view .ticket-heading{display:flex;align-items:center;justify-content:center;gap:10px;margin:0 0 13px;font:700 16px/1.2 Georgia,serif;color:#f7d177;text-transform:uppercase;letter-spacing:2px}
+.vip-ticket-view .ticket-heading::before,.vip-ticket-view .ticket-heading::after{content:"";height:1px;flex:1;max-width:58px;background:linear-gradient(90deg,transparent,#deaf55,transparent)}
+.ticket-list{display:grid;gap:10px}
+.gold-ticket{position:relative;isolation:isolate;display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;gap:7px;padding:12px 10px;border:1px solid #ffe19c;border-radius:7px;background:linear-gradient(130deg,#ffe29a 0%,#f0bc54 48%,#d49c3c 100%);color:#181207;box-shadow:0 3px 12px #0005;min-height:63px}
+.gold-ticket::before,.gold-ticket::after{content:"";position:absolute;top:50%;width:13px;height:13px;border-radius:50%;background:var(--ticket-dark);transform:translateY(-50%);pointer-events:none}
+.gold-ticket::before{left:-7px}.gold-ticket::after{right:-7px}
+.ticket-duration{display:flex;align-items:center;gap:7px;min-width:0}
+.ticket-icon{font-size:19px;color:#372508;flex-shrink:0;line-height:1}
+.ticket-label{min-width:0}.ticket-label strong,.ticket-label small{display:block}
+.ticket-label strong{font-size:14px;line-height:1.25;overflow-wrap:anywhere}
+.ticket-label small{font-size:10px;line-height:1.3;color:#473413;margin-top:3px}
+.ticket-price{border-left:1.5px dashed #5d421e99;padding-left:9px;white-space:nowrap;font-size:20px;line-height:1.1;font-variant-numeric:tabular-nums;color:#16100a}
+.ticket-choose{border:1px solid #382b18;background:#100f12;color:#ffdf96;border-radius:7px;min-height:40px;font-size:12px;font-weight:800;padding:8px 10px;white-space:nowrap;box-shadow:0 1px 4px #0003}
+.ticket-choose:hover:not(:disabled){background:#342718}
+.ticket-history{border-top:1px solid #9b794244;margin-top:18px;padding-top:12px}.ticket-history h3{font-size:14px;margin:0 0 7px;color:#f2d18a}.ticket-history .order{margin:0;padding:8px 0;border-bottom:1px solid #ffffff10;overflow-wrap:anywhere}
+.vip-ticket-modal #modal-status:empty{display:none}
+@media(min-width:420px){dialog.vip-ticket-modal{padding:22px}.gold-ticket{padding:14px;gap:12px}.ticket-label strong{font-size:16px}.ticket-price{font-size:24px;padding-left:13px}.ticket-choose{font-size:13px;padding:10px 15px}.vip-ticket-view .benefit-row strong{font-size:11px}}
+@media(max-width:345px){dialog.vip-ticket-modal{padding:12px 10px}.gold-ticket{gap:5px;padding:11px 8px}.ticket-icon{display:none}.ticket-label strong{font-size:13px}.ticket-price{font-size:18px;padding-left:6px}.ticket-choose{padding:7px 8px;font-size:11px}.vip-ticket-view .benefit-row strong{font-size:9px}}

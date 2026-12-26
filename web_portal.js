@@ -139,7 +139,7 @@ $("owner-auth").addEventListener("submit",async e=>{
  catch(e){$("owner-status").textContent=e.message}
  finally{$("owner-submit").disabled=$("signin").disabled=$("register").disabled=false}
 });
-function showModal(title){$("modal-title").textContent=title;stopVideo();content.replaceChildren();mstatus.textContent="";if(!modal.open)modal.showModal()}
+function showModal(title){modal.classList.toggle("vip-ticket-modal",title==="VIP Membership");$("modal-title").textContent=title;stopVideo();content.replaceChildren();mstatus.textContent="";if(!modal.open)modal.showModal()}
 $("close").addEventListener("click",()=>modal.close());
 function size(n){return n>=1073741824?(n/1073741824).toFixed(2)+" GB":(n/1048576).toFixed(1)+" MB"}
 function stopVideo(){for(const v of content.querySelectorAll("video")){v._saveProgress?.();v.pause();v.removeAttribute("src");v.load()}}
@@ -195,26 +195,45 @@ async function verify(){
   start.disabled=true;try{const r=await api({action:"verify"});if(r.ok){await refreshProfile();mstatus.textContent="Access is verified.";return}const u=new URL(r.url);if(u.protocol!=="https:"||!["softurl.in","www.softurl.in"].includes(u.hostname))throw new Error("Invalid verification link.");window.location.assign(u.href)}catch(e){mstatus.textContent=e.message}finally{start.disabled=false}
  },"secondary");const choices=node("div",undefined,"account-tools");choices.append(start,btn("◆ GET VIP — SKIP VERIFICATION",plans,"primary"));content.append(choices)
 }
-async function quote(plan){
- try{const r=await api({action:"quote",plan});showModal("BharatPe payment");const pic=node("img",undefined,"qr");pic.src=r.qr;pic.alt="Merchant payment QR";const instructions=node("p","Amount: ₹"+r.price+" • "+r.days+" days. Pay the exact amount only after checking the recipient. Enter the actual 12-digit UTR/RRN from your receipt. VIP activates after admin approval.","note");
+async function quote(plan,isCurrent=()=>true){
+ try{const r=await api({action:"quote",plan});if(!isCurrent())return;showModal("BharatPe payment");const pic=node("img",undefined,"qr");pic.src=r.qr;pic.alt="Merchant payment QR";const instructions=node("p","Amount: ₹"+r.price+" • "+r.days+" days. Pay the exact amount only after checking the recipient. Enter the actual 12-digit UTR/RRN from your receipt. VIP activates after admin approval.","note");
  const form=node("form",undefined,"payform"),label=node("label","Payment UTR"),input=node("input");input.inputMode="numeric";input.pattern="[0-9]{12}";input.maxLength=12;input.required=true;input.placeholder="12-digit UTR";label.append(input);
  const submit=node("button","SUBMIT FOR APPROVAL","primary");submit.type="submit";submit.disabled=true;pic.addEventListener("load",()=>submit.disabled=false);pic.addEventListener("error",()=>mstatus.textContent="QR could not load. Do not pay.");
  form.append(label,submit);form.addEventListener("submit",async e=>{e.preventDefault();submit.disabled=true;try{const r=await api({action:"receipt",utr:input.value.trim()});mstatus.textContent="Receipt #"+r.id+" submitted. Wait for admin approval.";form.remove()}catch(err){mstatus.textContent=err.message;submit.disabled=false}});content.append(instructions,pic,form,node("p","Never share your UPI PIN, OTP or card information.","note"))
- }catch(e){mstatus.textContent=e.message}
+ }catch(e){if(isCurrent())mstatus.textContent=e.message}
 }
 async function plans(){
  showModal("VIP Membership");
+ const view=node("div",undefined,"vip-ticket-view"),owner=profile?.username;
+ const current=()=>view.isConnected&&modal.open&&profile?.username===owner&&$("modal-title").textContent==="VIP Membership";
  const benefits=node("section",undefined,"vip-benefits");
- benefits.append(node("h3","VIP benefits"));
+ benefits.setAttribute("aria-label","VIP benefits");
  const tiles=node("div",undefined,"benefit-grid");
  const items=[["∞","Unlimited files"],["✓","No shortlink verification"],["▶","Watch & download"],["↗","Linked Telegram VIP"]];
  for(const [symbol,title] of items){const row=node("div",undefined,"benefit-row"),icon=node("span",symbol,"benefit-icon");icon.setAttribute("aria-hidden","true");row.append(icon,node("strong",title));tiles.append(row)}
  benefits.append(tiles);
- content.append(benefits,node("h3","Choose your plan"));
- try{const r=await api({action:"plans"});if(!r.enabled)content.append(node("p","Website QR payment is not enabled. Contact the administrator.","status-pill"));
- for(const p of r.plans){const row=node("div",undefined,"plan");const info=node("div");info.append(node("strong",p.label),node("div","₹"+p.price+" • "+p.days+" days","note"));const b=btn("SELECT PLAN",()=>quote(p.id),"primary");b.disabled=!r.enabled;row.append(info,b);content.append(row)}
- if(r.orders.length){content.append(node("h3","Payment history"));for(const o of r.orders)content.append(node("p","#"+o.id+" • "+o.plan+" • ₹"+o.price+" • "+o.status,"order"))}
- }catch(e){mstatus.textContent=e.message}
+ const heading=node("h3","Choose plan","ticket-heading"),list=node("div",undefined,"ticket-list"),loading=node("p","Loading plans…","note");
+ list.append(loading);view.append(benefits,heading,list);content.append(view);
+ try{
+  const r=await api({action:"plans"});if(!current())return;
+  list.replaceChildren();
+  if(!r.enabled)list.append(node("p","Website QR payment is not enabled. Contact the administrator.","status-pill"));
+  if(!r.plans.length)list.append(node("p","No membership plans available.","note"));
+  const choices=[];
+  for(const p of r.plans){
+   const row=node("div",undefined,"gold-ticket"),info=node("div",undefined,"ticket-duration"),icon=node("span","▣","ticket-icon"),label=node("div",undefined,"ticket-label");
+   icon.setAttribute("aria-hidden","true");label.append(node("strong",p.label),node("small",p.days+" days"));info.append(icon,label);
+   const price=node("strong","₹"+p.price,"ticket-price");
+   const choice=btn("Choose",async()=>{
+    if(!current()||choice.disabled)return;
+    choices.forEach(b=>b.disabled=true);choice.textContent="Wait…";
+    try{await quote(p.id,current)}finally{if(current()){choices.forEach(b=>b.disabled=!r.enabled);choice.textContent="Choose"}}
+   },"ticket-choose");
+   choice.setAttribute("aria-label","Choose "+p.label+" plan, ₹"+p.price);choice.disabled=!r.enabled;choices.push(choice);
+   row.append(info,price,choice);list.append(row);
+  }
+  if(r.orders.length){const history=node("section",undefined,"ticket-history");history.append(node("h3","Payment history"));for(const o of r.orders)history.append(node("p","#"+o.id+" • "+o.plan+" • ₹"+o.price+" • "+o.status,"order"));view.append(history)}
+ }catch(e){if(current()){list.replaceChildren();mstatus.textContent=e.message}}
 }
 async function logout(){
  if(!profile||$("logout").disabled||!window.confirm("Log out of JK Cinema?"))return;

@@ -686,6 +686,22 @@ class PortalTests(unittest.IsolatedAsyncioTestCase):
         await reader.close()
         self.assertEqual(reader.sessions,{})
 
+    async def test_golden_ticket_membership_uses_current_server_plans(self):
+        portal=p.Portal(NS(),AsyncMock(),BASE,None)
+        app=web.Application();portal.attach(app)
+        async with TestClient(TestServer(app)) as c:
+            js=await (await c.get("/cinema/app.js")).text()
+            css=await (await c.get("/cinema/style.css")).text()
+            self.assertIn('modal.classList.toggle("vip-ticket-modal",title==="VIP Membership")',js)
+            self.assertIn('for(const p of r.plans)',js)
+            self.assertIn('node("strong","₹"+p.price,"ticket-price")',js)
+            self.assertIn('await quote(p.id,current)',js)
+            self.assertIn('choice.disabled=!r.enabled',js)
+            self.assertIn('action:"receipt",utr:input.value.trim()',js)
+            self.assertIn('r.orders',js)
+            self.assertIn('.gold-ticket',css)
+            self.assertIn('dialog.vip-ticket-modal',css)
+
     async def test_cinema_entry_login_assets(self):
         portal=p.Portal(NS(),AsyncMock(),BASE,None)
         app=web.Application();portal.attach(app)
