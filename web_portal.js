@@ -16,7 +16,7 @@ async function request(path,data,keepalive=false,signal=undefined){
 const api=(data,keepalive=false,signal=undefined)=>request("/cinema/api",data,keepalive,signal);
 function applyProfile(p){
  const first=!profile||profile.username!==p.username;
- profile=p;$("login").hidden=true;$("app").hidden=false;$("vip").hidden=p.free_mode;
+ profile=p;$("login").hidden=true;$("session-loading").hidden=true;$("app").hidden=false;$("vip").hidden=p.free_mode;
  $("greeting").textContent="WELCOME, "+p.username.toUpperCase();$("quota").textContent=p.free_mode?"Unlimited free access":p.vip?"Unlimited file access":p.remaining+" / "+p.limit+" files left today";
  $("meter-fill").style.width=(p.vip||p.free_mode?100:p.remaining/p.limit*100)+"%";$("vip").textContent=p.vip?"◆ VIP ACTIVE":"◆ GET VIP";
  $("verify").hidden=p.free_mode;$("verify").textContent=p.verified?"✓ ACCESS VERIFIED":"♻ VERIFY FREE ACCESS";
@@ -25,7 +25,7 @@ function applyProfile(p){
  if(first)refreshLibraryCount();
  $("member-count").textContent=stats?Number(stats.registered||0).toLocaleString():"—";$("login-count").textContent=stats?Number(stats.signed_in||0).toLocaleString():"—";$("online-count").textContent=stats?Number(stats.online||0).toLocaleString():"—";
 }
-function signout(){if(catalogueRequest)catalogueRequest.abort();version++;loading=false;profile=null;$("library-total").textContent="—";$("library-live-status").textContent="SYNCING";$("library-live-status").classList.remove("live-ready");mode="latest";$("query").value="";$("heading").textContent="Latest uploads";document.querySelectorAll("[data-mode]").forEach(b=>b.classList.toggle("active",b.dataset.mode==="latest"));$("results").replaceChildren();toastQueue.length=0;$("toast").hidden=true;$('owner-stats').hidden=true;$('owner-badge').hidden=true;$('owner-dashboard').hidden=true;for(const id of ['member-count','login-count','online-count'])$(id).textContent='—';$("app").hidden=true;$("vip").hidden=true;$("login").hidden=false;$("password").value="";$("owner-code").value="";if(modal.open)modal.close()}
+function signout(){if(catalogueRequest)catalogueRequest.abort();version++;loading=false;profile=null;$("library-total").textContent="—";$("library-live-status").textContent="SYNCING";$("library-live-status").classList.remove("live-ready");mode="latest";$("query").value="";$("heading").textContent="Latest uploads";document.querySelectorAll("[data-mode]").forEach(b=>b.classList.toggle("active",b.dataset.mode==="latest"));$("results").replaceChildren();toastQueue.length=0;$("toast").hidden=true;$('owner-stats').hidden=true;$('owner-badge').hidden=true;$('owner-dashboard').hidden=true;for(const id of ['member-count','login-count','online-count'])$(id).textContent='—';$("app").hidden=true;$("vip").hidden=true;$("session-loading").hidden=true;$("login").hidden=false;$("password").value="";$("owner-code").value="";if(modal.open)modal.close()}
 async function refreshLibraryCount(){
  if(!profile||libraryBusy||document.hidden)return;
  libraryBusy=true;const user=profile.username;
@@ -176,13 +176,19 @@ function account(){
 document.querySelectorAll("[data-mode]").forEach(b=>b.addEventListener("click",()=>{mode=b.dataset.mode;$("query").value="";document.querySelectorAll("[data-mode]").forEach(x=>x.classList.toggle("active",x===b));$("heading").textContent=({latest:"Latest uploads",trending:"Trending this week",continue:"Continue watching",history:"Download history"}[mode]);load()}));
 $("search").addEventListener("submit",e=>{e.preventDefault();$("query").blur();load()});$("refresh").addEventListener("click",()=>{refreshProfile().catch(()=>{});load()});$("more").addEventListener("click",()=>load(false));$("vip").addEventListener("click",plans);$("verify").addEventListener("click",verify);$("account").addEventListener("click",account);
 async function initialize(){
+ $("session-loading").hidden=false;$("session-status").textContent="Opening JK Cinema…";$("session-retry").hidden=true;
+ $("login").hidden=true;$("app").hidden=true;
  if(!ownerPrompt){if(await refreshProfile())load();if(new URLSearchParams(location.search).get("verification")==="expired"){history.replaceState(null,"","/cinema");toast("Verification link expired","Please verify again.",false)}return}
  $("login-kicker").textContent="PRIVATE CINEMA ACCESS";$("login-title").textContent="Owner Login";$("login-description").textContent="Enter your permanent owner passcode to continue.";
  $("auth").hidden=true;$("member-login").hidden=false;$("owner-login").open=true;$("owner-submit").disabled=true;
- try{await request("/cinema/auth",{action:"owner_reauth"});ownerReady=true;$("owner-submit").disabled=false}
- catch(e){$("auth-status").textContent="Could not lock the previous session. Refresh this page and retry."}
+ await request("/cinema/auth",{action:"owner_reauth"});ownerReady=true;$("owner-submit").disabled=false;
+ $("session-loading").hidden=true;$("login").hidden=false;
 }
-initialize().catch(e=>$("auth-status").textContent=e.message);
+function initializeSession(){
+ initialize().catch(e=>{$("session-status").textContent=e.message||"Could not open JK Cinema. Check your connection.";$("session-retry").hidden=false});
+}
+$("session-retry").addEventListener("click",initializeSession);
+initializeSession();
 
 setInterval(()=>{if(profile&&!document.hidden)refreshProfile().catch(()=>{})},60000);
 setInterval(checkNotices,10000);
