@@ -54,6 +54,8 @@ def setup(sql):
     sql("CREATE INDEX IF NOT EXISTS web_download_history_recent ON web_download_history(account_id,last_requested DESC)")
     sql("CREATE TABLE IF NOT EXISTS web_support_messages (id BIGSERIAL PRIMARY KEY, account_id BIGINT NOT NULL REFERENCES web_accounts(id) ON DELETE CASCADE, from_owner BOOLEAN NOT NULL DEFAULT FALSE, message TEXT NOT NULL, created BIGINT NOT NULL)")
     sql("CREATE INDEX IF NOT EXISTS web_support_thread ON web_support_messages(account_id,id DESC)")
+    sql("CREATE TABLE IF NOT EXISTS web_manual_vip_grants (request_id TEXT PRIMARY KEY, account_id BIGINT NOT NULL REFERENCES web_accounts(id) ON DELETE CASCADE, owner_uid BIGINT NOT NULL, days INT NOT NULL CHECK(days BETWEEN 1 AND 3650), created BIGINT NOT NULL)")
+    sql("CREATE INDEX IF NOT EXISTS web_manual_vip_account ON web_manual_vip_grants(account_id,created DESC)")
     sql("CREATE TABLE IF NOT EXISTS web_notices (account_id BIGINT NOT NULL REFERENCES web_accounts(id) ON DELETE CASCADE, kind TEXT NOT NULL, duration INT NOT NULL, created BIGINT NOT NULL, PRIMARY KEY(account_id,kind))")
     sql("CREATE TABLE IF NOT EXISTS web_quotes (account_id BIGINT PRIMARY KEY REFERENCES web_accounts(id) ON DELETE CASCADE, plan TEXT NOT NULL, price INT NOT NULL, days INT NOT NULL, expires BIGINT NOT NULL)")
     sql("ALTER TABLE payment_requests ADD COLUMN IF NOT EXISTS web_account_id BIGINT REFERENCES web_accounts(id)")
@@ -242,6 +244,8 @@ class Portal:
             return await self.notices(acct)
         if action=="owner_dashboard":
             return await self.owner_dashboard(acct)
+        if action in ("owner_members","owner_grant_vip"):
+            return await self.manage_members(acct,data,action)
         if action in ("support_threads","support_read","support_send"):
             return await self.support(acct,data,action)
         if action=="plans":
@@ -336,6 +340,52 @@ class Portal:
         if not self.rate(("support",acct["id"]),10):return json_response({"error":"Too many messages. Try again shortly."},429)
         await self.db("INSERT INTO web_support_messages(account_id,from_owner,message,created) VALUES (%s,%s,%s,%s)",(aid,owner and "account_id" in data,message.strip(),int(time.time())))
         return json_response({"ok":True})
+
+    async def manage_members(self,acct,data,action):
+        # Only the primary linked owner can inspect accounts or grant access.
+        if self.owner_id<=0 or acct["uid"]!=self.owner_id or acct.get("blocked",False):
+            return json_response({"error":"Owner only."},403)
+        now=int(time.time())
+        if action=="owner_members":
+            query=data.get("q","");offset=data.get("offset",0)
+            if not isinstance(query,str) or len(query)>32 or type(offset) is not int or not 0<=offset<=100000:
+                return json_response({"error":"Invalid member search."},400)
+            query=query.strip().lower()
+            if not re.fullmatch(r"[a-z0-9_]*",query):
+                return json_response({"error":"Enter a website username."},400)
+            rows=await self.db("SELECT a.id,a.username,a.telegram_uid IS NOT NULL,"
+                "CASE WHEN a.telegram_uid IS NULL THEN a.vip_expiry WHEN m.expiry=a.vip_reset_expiry THEN 0 ELSE COALESCE(m.expiry,0) END,"
+                "a.disabled OR EXISTS(SELECT 1 FROM banned_users b WHERE b.uid=a.telegram_uid) "
+                "FROM web_accounts a LEFT JOIN members m ON m.id=a.telegram_uid WHERE strpos(a.username,%s)>0 "
+                "ORDER BY a.username LIMIT 31 OFFSET %s",(query,offset))
+            return json_response({"members":[{"id":str(aid),"username":name,"linked":linked,"expiry":int(expiry),"vip":expiry>now,"blocked":blocked} for aid,name,linked,expiry,blocked in rows[:30]],"more":len(rows)>30})
+        raw=data.get("account_id");days=data.get("days");request_id=data.get("request_id")
+        if not isinstance(raw,str) or not re.fullmatch(r"[1-9][0-9]{0,18}",raw) or int(raw)>9223372036854775807 or type(days) is not int or not 1<=days<=3650 or not isinstance(request_id,str) or not re.fullmatch(r"[a-f0-9]{32}",request_id):
+            return json_response({"error":"Select a member and enter 1–3650 whole days."},400)
+        aid=int(raw)
+        # One transaction: lock account, claim the idempotency key, extend the
+        # existing expiry, and deliver an owner-granted (not payment) notice.
+        rows=await self.db("WITH target AS (SELECT a.id,a.telegram_uid FROM web_accounts a WHERE a.id=%s AND NOT a.disabled "
+            "AND NOT EXISTS(SELECT 1 FROM banned_users b WHERE b.uid=a.telegram_uid) FOR UPDATE OF a), "
+            "requested AS (INSERT INTO web_manual_vip_grants(request_id,account_id,owner_uid,days,created) SELECT %s,t.id,%s,%s,%s FROM target t "
+            "ON CONFLICT(request_id) DO NOTHING RETURNING account_id,days), "
+            "site AS (UPDATE web_accounts a SET vip_expiry=GREATEST(a.vip_expiry,%s)+r.days*86400::bigint "
+            "FROM requested r JOIN target t ON t.id=r.account_id WHERE a.id=r.account_id AND t.telegram_uid IS NULL RETURNING a.id,a.vip_expiry), "
+            "bot AS (INSERT INTO members(id,expiry) SELECT t.telegram_uid,%s+r.days*86400::bigint FROM requested r JOIN target t ON t.id=r.account_id WHERE t.telegram_uid IS NOT NULL "
+            "ON CONFLICT(id) DO UPDATE SET expiry=GREATEST(members.expiry,%s)+(EXCLUDED.expiry-%s) RETURNING id,expiry), "
+            "notice AS (INSERT INTO web_notices(account_id,kind,duration,created) SELECT account_id,'grant',days,%s FROM requested "
+            "ON CONFLICT(account_id,kind) DO UPDATE SET duration=EXCLUDED.duration,created=EXCLUDED.created RETURNING account_id) "
+            "SELECT t.id,COALESCE(site.vip_expiry,bot.expiry),t.telegram_uid IS NOT NULL FROM target t JOIN requested r ON r.account_id=t.id "
+            "LEFT JOIN site ON site.id=t.id LEFT JOIN bot ON bot.id=t.telegram_uid",
+            (aid,request_id,self.owner_id,days,now,now,now,now,now,now))
+        if rows and rows[0][1] is not None:
+            return json_response({"ok":True,"expiry":int(rows[0][1]),"linked":bool(rows[0][2])})
+        # Safe retry after a lost response. A different account/duration cannot reuse the key.
+        prior=await self.db("SELECT CASE WHEN a.telegram_uid IS NULL THEN a.vip_expiry ELSE COALESCE(m.expiry,0) END,a.telegram_uid IS NOT NULL "
+            "FROM web_manual_vip_grants g JOIN web_accounts a ON a.id=g.account_id LEFT JOIN members m ON m.id=a.telegram_uid "
+            "WHERE g.request_id=%s AND g.account_id=%s AND g.owner_uid=%s AND g.days=%s",(request_id,aid,self.owner_id,days))
+        if prior:return json_response({"ok":True,"expiry":int(prior[0][0]),"linked":bool(prior[0][1]),"already_granted":True})
+        return json_response({"error":"Member unavailable or request already used."},409)
 
     async def owner_dashboard(self,acct):
         if self.owner_id<=0 or acct["uid"]!=self.owner_id or acct.get("blocked",False):

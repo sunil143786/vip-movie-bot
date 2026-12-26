@@ -494,3 +494,56 @@ class PortalTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("function handoff()",js)
             self.assertIn('video.removeAttribute("src");video.load()',js)
             self.assertIn('a.addEventListener("click",handoff)',js)
+
+    async def test_owner_member_list_and_manual_grant_are_private(self):
+        import json
+        db=AsyncMock(return_value=[(7,"sample",False,0,False)])
+        portal=p.Portal(NS(),db,BASE,None);portal.owner_id=202
+        member={"id":7,"uid":101};owner={"id":8,"uid":202}
+        data={"account_id":"7","days":30,"request_id":"a"*32}
+        self.assertEqual((await portal.manage_members(member,{},"owner_members")).status,403)
+        self.assertEqual((await portal.manage_members(member,data,"owner_grant_vip")).status,403)
+        self.assertEqual((await portal.manage_members(dict(owner,blocked=True),data,"owner_grant_vip")).status,403)
+        db.assert_not_awaited()
+        listing=json.loads((await portal.manage_members(owner,{"q":"sample"},"owner_members")).text)
+        self.assertEqual(listing["members"][0]["username"],"sample")
+        self.assertFalse(listing["members"][0]["vip"])
+        self.assertEqual(db.await_args.args[1],("sample",0))
+        db.reset_mock()
+        db.return_value=[(7,9999999999,False)]
+        result=json.loads((await portal.manage_members(owner,data,"owner_grant_vip")).text)
+        self.assertTrue(result["ok"]);self.assertEqual(result["expiry"],9999999999)
+        sql,args=db.await_args.args
+        self.assertIn("FOR UPDATE OF a",sql)
+        self.assertIn("GREATEST(a.vip_expiry",sql)
+        self.assertIn("INSERT INTO members",sql)
+        self.assertIn("ON CONFLICT(request_id) DO NOTHING",sql)
+        self.assertIn("SELECT account_id,'grant'",sql)
+        self.assertNotIn("payment_requests",sql)
+        self.assertEqual(args[:4],(7,"a"*32,202,30))
+
+    async def test_owner_grant_validation_and_idempotent_retry(self):
+        import json
+        db=AsyncMock(return_value=[])
+        portal=p.Portal(NS(),db,BASE,None);portal.owner_id=202
+        owner={"id":8,"uid":202}
+        data={"account_id":"7","days":30,"request_id":"a"*32}
+        for override in ({"days":0},{"days":3651},{"days":True},{"days":"30"},{"account_id":"7;DROP"},{"request_id":"invalid"}):
+            result=await portal.manage_members(owner,dict(data,**override),"owner_grant_vip")
+            self.assertEqual(result.status,400)
+        db.assert_not_awaited()
+        db.side_effect=[[],[(9999999999,True)]]
+        result=json.loads((await portal.manage_members(owner,data,"owner_grant_vip")).text)
+        self.assertTrue(result["already_granted"]);self.assertTrue(result["linked"])
+        self.assertEqual(db.await_args.args[1],("a"*32,7,202,30))
+
+    async def test_owner_grant_endpoint_denies_regular_member(self):
+        db=AsyncMock(return_value=[])
+        portal=p.Portal(NS(),db,BASE,None);portal.owner_id=202
+        portal.account=AsyncMock(return_value={"id":7,"uid":101,"blocked":False})
+        app=web.Application();portal.attach(app)
+        async with TestClient(TestServer(app)) as c:
+            for action in ("owner_members","owner_grant_vip"):
+                response=await c.post("/cinema/api",json={"action":action},headers={"Origin":BASE,"Cookie":p.COOKIE+"="+"x"*43})
+                self.assertEqual(response.status,403)
+            self.assertTrue(all("UPDATE web_sessions" in call.args[0] for call in db.await_args_list))

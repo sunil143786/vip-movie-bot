@@ -55,6 +55,7 @@ async function checkNotices(){
   if(!await refreshProfile()||profile?.username!==username)return;
   for(const n of r.items){
    if(n.kind==="verification")toast("Verification complete","Valid for "+n.duration+" hours");
+   if(n.kind==="grant")toast("VIP activated",n.duration+" days added by Owner");
    if(n.kind==="payment"){
     if(modal.open&&$("modal-title").textContent==="BharatPe payment")modal.close();
     toast("Payment complete",(profile?.vip?"VIP active • ":"")+n.duration+" days added")
@@ -192,12 +193,13 @@ document.addEventListener("visibilitychange",()=>{if(!document.hidden&&profile)c
 async function ownerDashboard(){
  if(!profile?.owner_stats)return;showModal("Private owner");
  const owner=profile.username;
+ const ownerTools=node("div",undefined,"account-tools");ownerTools.append(btn("◆ MANAGE MEMBERS",()=>manageMembers(),"primary"),btn("OPEN SUPPORT INBOX",()=>supportInbox(),"secondary"));content.append(ownerTools);
  try{
  const r=await api({action:"owner_dashboard"});if(profile?.username!==owner||!profile?.owner_stats||!modal.open||$("modal-title").textContent!=="Private owner")return;
  const s=profile.owner_stats,grid=node("div",undefined,"owner-grid");
  for(const [label,value] of [["Registered",s.registered],["Signed in",s.signed_in],["Active 5 min",s.online],["Active VIP",r.active_vip],["Pending payments",r.pending_payments],["Approved payments",r.approved_payments],["Approved amount","₹"+Number(r.approved_amount).toLocaleString()],["Download requests",r.download_requests],["Tracked titles",r.watched_titles],["Catalogue files",r.catalogue_files]]){
  const tile=node("div");tile.append(node("strong",typeof value==="number"?value.toLocaleString():value),node("small",label));grid.append(tile)}
- content.append(btn("OPEN SUPPORT INBOX",()=>supportInbox(),"primary"),grid,node("p","Private website statistics. Downloads count authorized requests, not completed transfers.","note"));
+ content.append(grid,node("p","Private website statistics. Downloads count authorized requests, not completed transfers.","note"));
  }catch(e){mstatus.textContent=e.message}
 }
 $("owner-dashboard").addEventListener("click",ownerDashboard);
@@ -274,4 +276,46 @@ function externalPlayers(box,grant,video){
    input.hidden=true;box.replaceChildren(node("h3","Open in video player"),grid,copy,resume,input,node("p","If an app does not open, paste the private link into its Open Network Stream option. Keep this temporary link private; anyone holding it may play until it expires or you sign out.","note"));
   }catch(e){enable.disabled=false;enable.textContent="TRY AGAIN";mstatus.textContent=e.message}
   },"secondary");box.append(enable,node("p","MX Player · PLAYit · VLC","note"));enable.click();
+}
+
+async function manageMembers(query="",offset=0,notice=""){
+ if(!profile?.owner_stats)return;
+ showModal("Manage members");
+ const owner=profile.username,view=node("div",undefined,"member-manager");
+ const current=()=>view.isConnected&&modal.open&&$("modal-title").textContent==="Manage members"&&profile?.username===owner&&!!profile.owner_stats;
+ const search=node("form",undefined,"member-search"),field=node("input"),find=node("button","FIND","primary");
+ field.placeholder="Search username";field.maxLength=32;field.value=query;field.setAttribute("aria-label","Search member username");find.type="submit";
+ search.append(field,find);view.append(btn("← PRIVATE OWNER",ownerDashboard,"secondary"),search);
+ if(notice)view.append(node("p",notice,"status-pill"));
+ const list=node("div",undefined,"member-list");list.append(node("p","Loading members…","note"));view.append(list);content.append(view);
+ search.addEventListener("submit",e=>{e.preventDefault();manageMembers(field.value.trim(),0)});
+ try{
+  const r=await api({action:"owner_members",q:query,offset});if(!current())return;list.replaceChildren();
+  if(!r.members.length)list.append(node("p","No matching members.","note"));
+  for(const member of r.members){
+   const card=node("div",undefined,"member-row"),top=node("div",undefined,"member-row-top"),details=node("div");
+   details.append(node("strong",member.username),node("small",member.blocked?"Restricted":member.vip?"VIP until "+new Date(member.expiry*1000).toLocaleDateString("en-IN"):"Free member"));
+   top.append(details,node("span",member.linked?"Telegram linked":"Website only","member-link"));card.append(top);
+   if(!member.blocked){
+    const form=node("form",undefined,"member-grant"),days=node("input"),give=node("button","GIVE VIP","primary");days.type="number";days.min="1";days.max="3650";days.step="1";days.required=true;days.inputMode="numeric";days.placeholder="Days";days.setAttribute("aria-label","VIP duration in days for "+member.username);give.type="submit";form.append(days,give);
+    let requestId=null,lastDays=null;
+    form.addEventListener("submit",async e=>{
+     e.preventDefault();if(!current()||give.disabled||!form.reportValidity())return;
+     const duration=Number(days.value);if(!Number.isInteger(duration)||duration<1||duration>3650)return;
+     const scope=member.linked?"Website + linked Telegram VIP":"Website VIP";
+     if(!window.confirm("Grant "+duration+" days of "+scope+" to "+member.username+"? Existing VIP days will be extended."))return;
+     if(requestId===null||lastDays!==duration){requestId=Array.from(crypto.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,"0")).join("");lastDays=duration}
+     give.disabled=true;days.disabled=true;give.textContent="SAVING…";
+     try{const result=await api({action:"owner_grant_vip",account_id:member.id,days:duration,request_id:requestId});if(!current())return;
+      const message=member.username+" • VIP until "+new Date(result.expiry*1000).toLocaleDateString("en-IN");
+      await manageMembers(query,offset,message);refreshProfile().catch(()=>{})
+     }catch(err){if(current())mstatus.textContent=err.message}
+     finally{give.disabled=false;days.disabled=false;give.textContent="GIVE VIP"}
+    });
+    card.append(form)
+   }
+   list.append(card)
+  }
+  const nav=node("div",undefined,"quick-actions");if(offset)nav.append(btn("← Previous",()=>manageMembers(query,Math.max(0,offset-30))));if(r.more)nav.append(btn("Next →",()=>manageMembers(query,offset+30)));view.append(nav,node("p","Grant 1–3650 days. Existing active membership is extended. Linked accounts receive website and Telegram VIP.","note"))
+ }catch(e){if(current())mstatus.textContent=e.message}
 }
