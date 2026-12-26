@@ -4742,7 +4742,9 @@ async def setownercode_command(u,c):
     await web_portal.set_owner_passcode(db_query,ADMIN,code)
     msg="🔐 OWNER PASSCODE SET\n\n"+("Your generated permanent passcode:\n"+code+"\n\n" if not args else "")+(
         "Use Owner Login on the website. Your passcode works until you replace it using /setownercode. All previous owner website sessions have been signed out. Keep the passcode private; it cannot be recovered from the database.")
-    await m.reply_text(msg,reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🌐 OPEN WEBSITE",url=web_portal.url(media_stream.browser_base()))]]),protect_content=True)
+    keys=InlineKeyboardMarkup([[InlineKeyboardButton("📋 COPY PASSCODE",copy_text=CopyTextButton(text=code))],
+        [InlineKeyboardButton("🌐 OPEN WEBSITE",url=web_portal.url(media_stream.browser_base()))]])
+    await m.reply_text(msg,reply_markup=keys)
 
 
 async def webresetpremium_command(u,c):
