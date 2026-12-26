@@ -1,6 +1,6 @@
 "use strict";
 const $=id=>document.getElementById(id);
-const audio=$("music-audio");let version=0,mode="trending";
+const audio=$("music-audio");let version=0,mode="trending",requestController=null;const resultCache=new Map();
 const languages=["Hindi","Bhojpuri","Punjabi","Tamil","Telugu","Marathi","Bengali","English"];
 function node(tag,text,cls){const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n}
 const storageKey="jkMusicState:"+$("music-shell").dataset.musicAccount;
@@ -62,29 +62,36 @@ function playYouTube(video){
  $("youtube-title").textContent=video.title;$("youtube-open").href="https://www.youtube.com/watch?v="+video.id;
  $("youtube-frame").append(iframe);$("youtube-now").hidden=false;$("youtube-now").scrollIntoView({behavior:"smooth",block:"start"})
 }
-async function getJSON(url){
- const r=await fetch(url,{credentials:"same-origin",cache:"no-store"});
+async function getJSON(url,signal){
+ const r=await fetch(url,{credentials:"same-origin",cache:"no-store",signal});
  if(r.status===401){location.replace("/cinema");throw Error("Sign in to continue.")}
  const data=await r.json().catch(()=>({}));if(!r.ok)throw Error(data.error||"Music access unavailable. Try again.");return data
 }
+async function getOnline(url,signal){
+ const cached=resultCache.get(url);if(cached&&cached.expires>Date.now())return cached.data;
+ const data=await getJSON(url,signal);resultCache.set(url,{data,expires:Date.now()+60000});
+ while(resultCache.size>20)resultCache.delete(resultCache.keys().next().value);
+ return data
+}
 async function loadSongs(){
  saveState();const v=++version,active=mode,query=$("music-query").value.trim(),language=$("music-language").value;
+ if(requestController)requestController.abort();requestController=new AbortController();const signal=requestController.signal;
  $("music-status").textContent="Loading…";$("music-results").replaceChildren();
  try{
   if(active!=="local"){
    $("music-count").textContent=active==="trending"?"Trending music in India · YouTube":"Search official YouTube player";
    if(active==="search"&&!query&&!language){$("music-status").textContent="Enter a song, artist or movie name to search.";return}
-   const data=await getJSON("/cinema/music/online?"+new URLSearchParams({mode:active,q:active==="trending"?"":query,language:active==="trending"?"":language}));
+   const data=await getOnline("/cinema/music/online?"+new URLSearchParams({mode:active,q:active==="trending"?"":query,language:active==="trending"?"":language}),signal);
    if(v!==version)return;
    $("music-status").textContent=data.videos.length?"":"No matching videos available.";
-   for(const video of data.videos){
+   const fragment=document.createDocumentFragment();for(const video of data.videos){
     const card=node("article",undefined,"music-card"),disc=node("span","♫","music-disc"),info=node("div");
     info.append(node("strong",video.title),node("small",video.channel+" · YouTube"));
-    const buttons=node("div",undefined,"music-buttons"),play=node("button","▶ PLAY","primary");play.addEventListener("click",()=>playYouTube(video));buttons.append(play);card.append(disc,info,buttons);$("music-results").append(card)
+    const buttons=node("div",undefined,"music-buttons"),play=node("button","▶ PLAY","primary");play.addEventListener("click",()=>playYouTube(video));buttons.append(play);card.append(disc,info,buttons);fragment.append(card)
    }
-   return
+   $("music-results").append(fragment);return
   }
-  const data=await getJSON("/cinema/music/library?"+new URLSearchParams({q:query,language}));if(v!==version)return;
+  const data=await getJSON("/cinema/music/library?"+new URLSearchParams({q:query,language}),signal);if(v!==version)return;
   $("music-count").textContent=Number(data.total).toLocaleString("en-IN")+" authorized local songs";
   setLanguages(data.languages,language);const results=$("music-results");
   $("music-status").textContent=!data.total?"No authorized local songs have been added yet. Try Trending or Search.":!data.allowed?"Complete verification or activate VIP in Cinema to listen or download local songs.":!data.tracks.length?"No matching songs.":data.matches>data.tracks.length?"Showing first "+data.tracks.length+" results. Refine your search.":"";
@@ -96,7 +103,7 @@ async function loadSongs(){
    if(song.download&&data.allowed){const down=node("a","↓ DOWNLOAD","secondary");down.href="/cinema/music/media/"+encodeURIComponent(song.id)+"?download=1";down.download="";buttons.append(down)}
    card.append(disc,info,buttons);results.append(card)
   }
- }catch(e){if(v===version)$("music-status").textContent=e.message}
+ }catch(e){if(v===version&&e.name!=="AbortError")$("music-status").textContent=e.message}
 }
 for(const b of document.querySelectorAll("[data-music-mode]"))b.addEventListener("click",()=>{setMode(b.dataset.musicMode);loadSongs()});
 $("music-search").addEventListener("submit",e=>{e.preventDefault();if(mode!=="local")setMode("search");loadSongs()});

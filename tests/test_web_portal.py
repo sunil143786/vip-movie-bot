@@ -457,6 +457,37 @@ class PortalTests(unittest.IsolatedAsyncioTestCase):
         with patch.dict("os.environ",{"YOUTUBE_API_KEY":""}):
             self.assertEqual((await portal.music_youtube(NS(query={}))).status,503)
 
+    async def test_concurrent_youtube_searches_share_fetch_and_cached_results_are_fast(self):
+        from unittest.mock import patch,MagicMock
+        import time
+        portal=p.Portal(NS(),AsyncMock(),BASE,None)
+        portal.account=AsyncMock(return_value={"id":7,"blocked":False})
+        started=asyncio.Event();release=asyncio.Event()
+        response=MagicMock(status_code=200)
+        response.json.return_value={"items":[]}
+        async def slow_get(*args,**kwargs):
+            started.set();await release.wait();return response
+        client=AsyncMock();client.get.side_effect=slow_get
+        context=MagicMock();context.__aenter__=AsyncMock(return_value=client);context.__aexit__=AsyncMock(return_value=False)
+        portal.youtube_cache[("trending",)]=(time.monotonic()+60,[])
+        request=NS(query={"mode":"search","q":"sample"})
+        with patch.dict("os.environ",{"YOUTUBE_API_KEY":"test-private-key"}),patch.object(p.httpx,"AsyncClient",return_value=context):
+            first=asyncio.create_task(portal.music_youtube(request))
+            await asyncio.wait_for(started.wait(),1)
+            second=asyncio.create_task(portal.music_youtube(request))
+            try:
+                cached=await asyncio.wait_for(portal.music_youtube(NS(query={"mode":"trending"})),1)
+                self.assertEqual(cached.status,200)
+                self.assertEqual(client.get.await_count,1)
+                first.cancel()
+                with self.assertRaises(asyncio.CancelledError):await first
+            finally:release.set()
+            result=await asyncio.wait_for(second,1)
+            self.assertEqual(result.status,200)
+            self.assertEqual(client.get.await_count,1)
+            self.assertEqual(len(portal.youtube_search_times),1)
+            self.assertFalse(portal.youtube_inflight)
+
     async def test_install_assets(self):
         portal=p.Portal(NS(),AsyncMock(),BASE,None)
         app=web.Application();portal.attach(app)

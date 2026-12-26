@@ -134,6 +134,8 @@ class Portal:
         self.youtube_cache=OrderedDict()
         self.youtube_search_times=deque()
         self.youtube_lock=asyncio.Lock()
+        self.youtube_inflight={}
+        self.youtube_slots=asyncio.Semaphore(4)
 
     def rate(self,key,limit=12):
         now=time.monotonic()
@@ -702,28 +704,42 @@ class Portal:
             if cached and cached[0]>now:
                 self.youtube_cache.move_to_end(cache_key)
                 return json_response({"videos":cached[1]})
-            if mode=="search":
-                while self.youtube_search_times and self.youtube_search_times[0]<now-86400:self.youtube_search_times.popleft()
-                if len(self.youtube_search_times)>=90:
-                    return json_response({"error":"Today's online search limit has been reached. Trending songs may still be available."},429)
-                self.youtube_search_times.append(now)
-                params={"part":"snippet","q":" ".join(x for x in (q,language,"song") if x),"type":"video","videoCategoryId":"10",
-                    "videoEmbeddable":"true","videoSyndicated":"true","safeSearch":"moderate","regionCode":"IN","maxResults":"20"}
-                method="search"
-            else:
-                params={"part":"snippet,status","chart":"mostPopular","regionCode":"IN","videoCategoryId":"10","maxResults":"30"}
-                method="videos"
+            task=self.youtube_inflight.get(cache_key)
+            if task is None:
+                if len(self.youtube_inflight)>=12:
+                    return json_response({"error":"Music search is busy. Try again shortly."},429)
+                if mode=="search":
+                    while self.youtube_search_times and self.youtube_search_times[0]<now-86400:self.youtube_search_times.popleft()
+                    if len(self.youtube_search_times)>=90:
+                        return json_response({"error":"Today's online search limit has been reached. Trending songs may still be available."},429)
+                    self.youtube_search_times.append(now)
+                    params={"part":"snippet","q":" ".join(x for x in (q,language,"song") if x),"type":"video","videoCategoryId":"10",
+                        "videoEmbeddable":"true","videoSyndicated":"true","safeSearch":"moderate","regionCode":"IN","maxResults":"20"}
+                    method="search"
+                else:
+                    params={"part":"snippet,status","chart":"mostPopular","regionCode":"IN","videoCategoryId":"10","maxResults":"30"}
+                    method="videos"
+                task=asyncio.create_task(self.fetch_youtube_metadata(cache_key,key,mode,method,params))
+                self.youtube_inflight[cache_key]=task
+        # Identical requests share one metadata fetch; unrelated cached queries
+        # do not wait behind network latency. Cancelling one browser is safe.
+        payload,status=await asyncio.shield(task)
+        return json_response(payload,status)
+
+    async def fetch_youtube_metadata(self,cache_key,key,mode,method,params):
+        try:
             try:
-                async with httpx.AsyncClient(timeout=8) as client:
-                    resp=await client.get("https://www.googleapis.com/youtube/v3/"+method,params=params,headers={"x-goog-api-key":key})
-                    if resp.status_code in (403,429):
-                        return json_response({"error":"YouTube API quota or access restriction. Try later or contact the owner."},503)
-                    resp.raise_for_status()
-                    payload=resp.json()
+                async with self.youtube_slots:
+                    async with httpx.AsyncClient(timeout=8) as client:
+                        resp=await client.get("https://www.googleapis.com/youtube/v3/"+method,params=params,headers={"x-goog-api-key":key})
+                        if resp.status_code in (403,429):
+                            return {"error":"YouTube API quota or access restriction. Try later or contact the owner."},503
+                        resp.raise_for_status()
+                        payload=resp.json()
             except Exception:
-                return json_response({"error":"YouTube music search is temporarily unavailable."},503)
+                return {"error":"YouTube music search is temporarily unavailable."},503
             if not isinstance(payload,dict) or not isinstance(payload.get("items"),list):
-                return json_response({"error":"YouTube returned an invalid response."},503)
+                return {"error":"YouTube returned an invalid response."},503
             videos=[];seen=set()
             for item in payload["items"]:
                 if not isinstance(item,dict):continue
@@ -737,10 +753,14 @@ class Portal:
                 if not isinstance(title,str) or not isinstance(channel,str):continue
                 seen.add(vid)
                 videos.append({"id":vid,"title":html.unescape(title)[:300],"channel":html.unescape(channel)[:150]})
-            self.youtube_cache[cache_key]=(now+(1800 if mode=="trending" else 900),videos)
-            self.youtube_cache.move_to_end(cache_key)
-            while len(self.youtube_cache)>200:self.youtube_cache.popitem(last=False)
-        return json_response({"videos":videos})
+            async with self.youtube_lock:
+                self.youtube_cache[cache_key]=(time.monotonic()+(1800 if mode=="trending" else 900),videos)
+                self.youtube_cache.move_to_end(cache_key)
+                while len(self.youtube_cache)>200:self.youtube_cache.popitem(last=False)
+            return {"videos":videos},200
+        finally:
+            async with self.youtube_lock:
+                self.youtube_inflight.pop(cache_key,None)
 
     async def music_catalogue(self,request):
         acct=await self.account(request)
