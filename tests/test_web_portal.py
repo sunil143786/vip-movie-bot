@@ -31,8 +31,9 @@ class PortalTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn('id="login" class="login-panel cinema-entry" hidden',page_text)
             self.assertIn('id="session-loading"',page_text)
             self.assertIn('id="session-retry"',page_text)
-            self.assertIn('class="session-loading royal-splash"',page_text)
-            self.assertIn('/cinema/royal-splash-192.png',page_text)
+            self.assertIn('class="session-loading compact-session"',page_text)
+            self.assertNotIn('royal-splash-brand',page_text)
+            self.assertNotIn('/cinema/royal-splash-192.png',page_text)
             manifest=await client.get("/cinema/manifest.webmanifest")
             manifest_data=await manifest.json()
             for icon in manifest_data["icons"]:
@@ -98,13 +99,29 @@ class PortalTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_profile_counts_distinct_signed_in_and_active(self):
         import json
-        db=AsyncMock(side_effect=[[(False,12,False)],[(3,)],[(20,11,4)]])
+        db=AsyncMock(side_effect=[[(False,12,False,3)],[(20,11,4)]])
         portal=p.Portal(NS(),db,BASE,None)
         portal.owner_id=202
         reply=await portal.profile({"username":"sample","uid":202,"expiry":0,"verified":0,"quota_uid":202})
         result=json.loads(reply.text)
         self.assertEqual(result["owner_stats"],{"registered":20,"signed_in":11,"online":4})
         self.assertEqual(result["remaining"],12)
+
+    async def test_initial_profile_defers_owner_counts_without_changing_access(self):
+        import json
+        db=AsyncMock(return_value=[(True,12,False,4)])
+        portal=p.Portal(NS(),db,BASE,None);portal.owner_id=202
+        acct={"username":"owner","uid":202,"expiry":0,"verified":0,"quota_uid":202}
+        result=json.loads((await portal.profile(acct,initial=True)).text)
+        self.assertEqual(result["remaining"],11)
+        self.assertFalse(result["verified"])
+        self.assertFalse(result["vip"])
+        self.assertEqual(result["owner_stats"],{"registered":None,"signed_in":None,"online":None})
+        self.assertTrue(result["owner_stats_deferred"])
+        db.assert_awaited_once()
+        self.assertIn("daily_file_quota",db.await_args.args[0])
+        result=json.loads((await portal.profile(dict(acct,uid=203),initial=True)).text)
+        self.assertNotIn("owner_stats",result)
 
     async def test_media_grant_returns_both_routes_with_same_token(self):
         import json
@@ -145,7 +162,7 @@ class PortalTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_free_mode_no_quota_or_verification(self):
         import json
-        db=AsyncMock(side_effect=[[(True,12,True)]])
+        db=AsyncMock(side_effect=[[(True,12,True,0)]])
         portal=p.Portal(NS(),db,BASE,None)
         reply=await portal.profile({"username":"sample","uid":None,"expiry":0,"verified":0,"quota_uid":-7})
         result=json.loads(reply.text)
@@ -176,7 +193,7 @@ class PortalTests(unittest.IsolatedAsyncioTestCase):
     async def test_owner_stats_not_returned_to_other_accounts(self):
         import json
         for uid in (None,203):
-            db=AsyncMock(side_effect=[[(False,12,False)],[(3,)]])
+            db=AsyncMock(side_effect=[[(False,12,False,3)]])
             portal=p.Portal(NS(),db,BASE,None)
             portal.owner_id=202
             reply=await portal.profile({"username":"member","uid":uid,"expiry":0,"verified":0,"quota_uid":uid or -7})
@@ -185,7 +202,7 @@ class PortalTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("registered",result)
             self.assertNotIn("signed_in",result)
             self.assertNotIn("online",result)
-            self.assertEqual(db.await_count,2)
+            self.assertEqual(db.await_count,1)
 
     async def test_premium_reset_preview_is_read_only(self):
         db=AsyncMock(return_value=[(3,2)])

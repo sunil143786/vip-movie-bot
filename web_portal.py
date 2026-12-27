@@ -318,7 +318,7 @@ class Portal:
             ok=await self.push.unsubscribe(acct,data.get("endpoint"))
             return json_response({"ok":True}) if ok else json_response({"error":"Invalid subscription."},400)
         if action=="profile":
-            return await self.profile(acct)
+            return await self.profile(acct,initial=data.get("initial") is True)
         if action=="notices":
             return await self.notices(acct)
         if action=="owner_verification":
@@ -382,20 +382,27 @@ class Portal:
             "SELECT kind,duration FROM delivered WHERE created>%s ORDER BY created,kind",(acct["id"],int(time.time())-7*86400))
         return json_response({"items":[{"kind":kind,"duration":duration} for kind,duration in rows]})
 
-    async def profile(self,acct):
+    async def profile(self,acct,initial=False):
         now=int(time.time());vip=acct["expiry"]>now
-        rows=await self.db("SELECT v.enabled,v.hours,w.free_mode FROM verification_settings v CROSS JOIN web_access_settings w WHERE v.id=1 AND w.id=1")
-        verify,hours,free=rows[0] if rows else (True,0,False)
-        remaining=None if vip or free else await daily_quota.remaining(self.db,acct["quota_uid"])
+        # Read the day's quota in the same database round trip as access settings.
+        rows=await self.db("SELECT v.enabled,v.hours,w.free_mode,COALESCE((SELECT used FROM daily_file_quota WHERE uid=%s AND day=%s),0) "
+            "FROM verification_settings v CROSS JOIN web_access_settings w WHERE v.id=1 AND w.id=1",
+            (acct["quota_uid"],daily_quota.day(now)))
+        verify,hours,free,used=rows[0] if rows else (True,0,False,0)
+        remaining=None if vip or free else max(0,daily_quota.LIMIT-used)
         payload={"free_mode":free,"username":acct["username"],"linked":bool(acct["uid"]),"vip":vip,"expiry":acct["expiry"],
             "verified":vip or free or not verify or acct["verified"]>now,"verify_hours":hours,"remaining":remaining,"limit":daily_quota.LIMIT,
             "payment":qr_enabled() and not free}
-        # Only the primary owner can see aggregate member/session counts. A
-        # verified Telegram account link is required; ordinary users never receive the data.
+        # Only the primary verified owner sees counts. On initial opening the
+        # expensive aggregate is deferred; membership and authorization are not.
         if self.owner_id>0 and acct["uid"]==self.owner_id and not acct.get("blocked",False):
-            stats=await self.db("SELECT (SELECT COUNT(*) FROM web_accounts WHERE NOT disabled),COUNT(DISTINCT s.account_id),COUNT(DISTINCT CASE WHEN s.last_seen>%s THEN s.account_id END) FROM web_sessions s JOIN web_accounts a ON a.id=s.account_id WHERE NOT a.disabled AND s.expires>%s",(now-300,now))
-            registered,signed_in,online=stats[0] if stats else (0,0,0)
-            payload["owner_stats"]={"registered":registered,"signed_in":signed_in,"online":online}
+            if initial:
+                payload["owner_stats"]={"registered":None,"signed_in":None,"online":None}
+                payload["owner_stats_deferred"]=True
+            else:
+                stats=await self.db("SELECT (SELECT COUNT(*) FROM web_accounts WHERE NOT disabled),COUNT(DISTINCT s.account_id),COUNT(DISTINCT CASE WHEN s.last_seen>%s THEN s.account_id END) FROM web_sessions s JOIN web_accounts a ON a.id=s.account_id WHERE NOT a.disabled AND s.expires>%s",(now-300,now))
+                registered,signed_in,online=stats[0] if stats else (0,0,0)
+                payload["owner_stats"]={"registered":registered,"signed_in":signed_in,"online":online}
         return json_response(payload)
 
     async def owner_premium_mode(self,acct,data):

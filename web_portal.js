@@ -24,8 +24,11 @@ function applyProfile(p){
  $("verify").hidden=p.free_mode;$("verify").textContent=p.verified?"✓ ACCESS VERIFIED":"♻ VERIFY FREE ACCESS";
  $("owner-code").value="";$("owner-login").open=false;
  const stats=p.owner_stats;$("owner-stats").hidden=!stats;$("owner-badge").hidden=!stats;$("owner-dashboard").hidden=!stats;
- if(first){refreshLibraryCount();refreshFeatured();syncPush().catch(()=>{})}
- $("member-count").textContent=stats?Number(stats.registered||0).toLocaleString():"—";$("login-count").textContent=stats?Number(stats.signed_in||0).toLocaleString():"—";$("online-count").textContent=stats?Number(stats.online||0).toLocaleString():"—";
+ if(first){
+  // Let the initial latest catalogue request start before optional background work.
+  const user=p.username;setTimeout(()=>{if(profile?.username!==user)return;refreshLibraryCount();refreshFeatured();syncPush().catch(()=>{});if(p.owner_stats_deferred)refreshProfile().catch(()=>{});else checkNotices()},400);
+ }
+ $("member-count").textContent=stats?.registered!=null?Number(stats.registered).toLocaleString():"—";$("login-count").textContent=stats?.signed_in!=null?Number(stats.signed_in).toLocaleString():"—";$("online-count").textContent=stats?.online!=null?Number(stats.online).toLocaleString():"—";
 }
 function signout(){resetFeatured();pushGeneration++;pushEnabled=false;updatePushButton();if(catalogueRequest)catalogueRequest.abort();version++;loading=false;profile=null;$("library-total").textContent="—";$("library-live-status").textContent="SYNCING";$("library-live-status").classList.remove("live-ready");mode="latest";$("query").value="";$("heading").textContent="Latest uploads";document.querySelectorAll("[data-mode]").forEach(b=>b.classList.toggle("active",b.dataset.mode==="latest"));$("results").replaceChildren();toastQueue.length=0;$("toast").hidden=true;$('owner-stats').hidden=true;$('owner-badge').hidden=true;$('owner-dashboard').hidden=true;for(const id of ['member-count','login-count','online-count'])$(id).textContent='—';$("app").hidden=true;$("vip").hidden=true;$("account").hidden=true;$("session-loading").hidden=true;$("login").hidden=false;$("password").value="";setPasswordVisible(false);$("owner-code").value="";$("owner-status").textContent="";if(modal.open)modal.close()}
 function showFeatured(){
@@ -71,7 +74,7 @@ async function refreshLibraryCount(){
  }catch{if(profile?.username===user){$("library-live-status").textContent="OFFLINE";$("library-live-status").classList.remove("live-ready")}}
  finally{libraryBusy=false}
 }
-async function refreshProfile(){try{applyProfile(await api({action:"profile"}));checkNotices();return true}catch(e){if(e.status===401){signout();return false}throw e}}
+async function refreshProfile(initial=false){try{applyProfile(await api({action:"profile",initial}));if(!initial)checkNotices();return true}catch(e){if(e.status===401){signout();return false}throw e}}
 function toast(title,description,success=true){
  toastQueue.push({title,description,success});nextToast()
 }
@@ -127,7 +130,7 @@ async function auth(action){
  const name=$("username").value,pass=$("password").value;
  if(!$("auth").reportValidity())return;setPasswordVisible(false);
  $("signin").disabled=$("register").disabled=true;$("auth-status").textContent="Please wait…";
- try{await request("/cinema/auth",{action,username:name,password:pass});$("password").value="";$("auth-status").textContent="";await refreshProfile();load()}
+ try{await request("/cinema/auth",{action,username:name,password:pass});$("password").value="";$("auth-status").textContent="";await refreshProfile(true);load()}
  catch(e){$("auth-status").textContent=action==="register"&&e.status===409?"Username unavailable. Choose another, or tap Login if you already have an account.":action==="login"&&e.status===401?"Incorrect username or password. New member? Tap Create New Account.":e.message}finally{$("signin").disabled=$("register").disabled=false}
 }
 $("auth").addEventListener("submit",e=>{e.preventDefault();auth(authMode)});$("register").addEventListener("click",()=>setAuthMode(authMode==="register"?"login":"register",true));
@@ -135,7 +138,7 @@ if(!ownerPrompt)setAuthMode(authMode);
 $("owner-auth").addEventListener("submit",async e=>{
  e.preventDefault();if(!ownerReady)return;const code=$("owner-code").value;if(!code)return;
  $("owner-submit").disabled=$("signin").disabled=$("register").disabled=true;$("owner-status").textContent="Checking owner code…";
- try{await request("/cinema/auth",{action:"owner",code});$("owner-code").value="";$("owner-status").textContent="";if(await refreshProfile()){if(ownerPrompt){ownerPrompt=false;history.replaceState(null,"","/cinema");$("auth").hidden=false;$("member-login").hidden=true;$("login-kicker").textContent="YOUR CINEMA ACCOUNT";setAuthMode("login",true)}load()}}
+ try{await request("/cinema/auth",{action:"owner",code});$("owner-code").value="";$("owner-status").textContent="";if(await refreshProfile(true)){if(ownerPrompt){ownerPrompt=false;history.replaceState(null,"","/cinema");$("auth").hidden=false;$("member-login").hidden=true;$("login-kicker").textContent="YOUR CINEMA ACCOUNT";setAuthMode("login",true)}load()}}
  catch(e){$("owner-status").textContent=e.message}
  finally{$("owner-submit").disabled=$("signin").disabled=$("register").disabled=false}
 });
@@ -306,9 +309,9 @@ document.querySelectorAll("[data-mode]").forEach(b=>b.addEventListener("click",(
 $("browse-movies").addEventListener("click",()=>{const item=featuredItems[featuredIndex];if(item){showModal("Trending movie");content.append(card(item));return}document.querySelector('[data-mode="latest"]').click();$("heading").focus({preventScroll:true});$("heading").scrollIntoView({block:"start",behavior:"instant"})});
 $("search").addEventListener("submit",e=>{e.preventDefault();$("query").blur();load()});$("refresh").addEventListener("click",()=>{refreshProfile().catch(()=>{});refreshFeatured();load()});$("more").addEventListener("click",()=>load(false));$("vip").addEventListener("click",plans);$("verify").addEventListener("click",verify);$("account").addEventListener("click",account);
 async function initialize(){
- $("session-loading").hidden=false;$("session-status").textContent="Opening JK Cinema…";$("session-retry").hidden=true;
+ $("session-loading").hidden=false;$("session-status").textContent="Checking account…";$("session-retry").hidden=true;
  $("login").hidden=true;$("app").hidden=true;
- if(!ownerPrompt){if(await refreshProfile())load();if(new URLSearchParams(location.search).get("verification")==="expired"){history.replaceState(null,"","/cinema");toast("Verification link expired","Please verify again.",false)}return}
+ if(!ownerPrompt){if(await refreshProfile(true))load();if(new URLSearchParams(location.search).get("verification")==="expired"){history.replaceState(null,"","/cinema");toast("Verification link expired","Please verify again.",false)}return}
  $("login-kicker").textContent="PRIVATE CINEMA ACCESS";$("login-title").textContent="Owner Login";$("login-description").textContent="Enter your permanent owner passcode to continue.";
  $("auth").hidden=true;$("member-login").hidden=false;$("owner-login").open=true;$("owner-submit").disabled=true;
  await request("/cinema/auth",{action:"owner_reauth"});ownerReady=true;$("owner-submit").disabled=false;
