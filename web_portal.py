@@ -76,11 +76,56 @@ def series_sql_columns():
     return ("COALESCE("+season+",CASE WHEN "+episode+" IS NOT NULL THEN 0 END)",
             "CASE WHEN c.name ~ '"+SERIES_RANGE+"' THEN NULL ELSE "+episode+" END")
 
+QUALITY_TAG=re.compile(r"(?i)(?<![a-z0-9])(2160p|4k|1080p|720p|540p|480p|360p|240p)(?![a-z0-9])")
+LANGUAGE_TAGS={
+    "Hindi":r"hindi|hin","English":r"english|eng","Bhojpuri":r"bhojpuri",
+    "Tamil":r"tamil","Telugu":r"telugu","Malayalam":r"malayalam",
+    "Kannada":r"kannada","Marathi":r"marathi","Bengali":r"bengali|bangla",
+    "Punjabi":r"punjabi","Gujarati":r"gujarati","Korean":r"korean",
+    "Japanese":r"japanese","Dual audio":r"dual(?:[ ._-]*audio)?",
+    "Multi audio":r"multi(?:[ ._-]*audio)?"
+}
+MEDIA_SUFFIX=re.compile(r"(?i)(?:[ ._\-\[\]()]+)(?:hindi|hin|english|eng|bhojpuri|tamil|telugu|malayalam|kannada|marathi|bengali|bangla|punjabi|gujarati|korean|japanese|dual(?:[ ._-]*audio)?|multi(?:[ ._-]*audio)?|org|hq|hd|sd|fhd|uhd|10[ ._-]*bit|8[ ._-]*bit|web[ ._-]*dl|web[ ._-]*rip|bluray|hdtc|hdrip|webrip|nf|amzn|aac|x264|x265|h[ ._-]*264|h[ ._-]*265|hevc|hdr|esub|sub)(?=[ ._\-\[\]()]+|$)")
+
+def media_labels(name):
+    name=str(name or "")
+    m=QUALITY_TAG.search(name)
+    quality=("2160p" if m.group(1).lower()=="4k" else m.group(1).lower()) if m else None
+    cleaned=re.sub(r"^\s*(?:\[[^]]{1,120}\]\s*)+","",name)
+    identity=series_identity(cleaned) if series_tags(cleaned)[0] is not None else movie_identity(cleaned)
+    tokens=list(re.finditer(r"[^\W_]+",cleaned))
+    suffix=cleaned[tokens[len(identity)-1].end():] if identity and len(tokens)>=len(identity) else cleaned
+    languages=[label for label,pattern in LANGUAGE_TAGS.items() if re.search(r"(?i)(?<![a-z0-9])(?:"+pattern+r")(?![a-z0-9])",suffix)]
+    return quality,languages
+
+def movie_identity(name):
+    """Conservative title/version key: keep release year and don't merge ambiguous titles."""
+    name=re.sub(r"^\s*(?:\[[^]]{1,120}\]\s*)+","",str(name or ""))
+    name=re.sub(r"(?i)\.(mkv|mp4|avi|mov|webm|m4v|ts)$","",name)
+    m=QUALITY_TAG.search(name)
+    if m:
+        prefix=name[:m.start()].rstrip(" ._-[]()")
+        # Remove only recognized trailing tags; never remove words in the middle of a title.
+        while True:
+            matches=[x for x in MEDIA_SUFFIX.finditer(prefix) if x.end()==len(prefix)]
+            if not matches:break
+            prefix=prefix[:matches[-1].start()].rstrip(" ._-[]()")
+        name=prefix
+    return tuple(re.findall(r"[^\W_]+",name.casefold()))
+
+def media_variant_key(name):
+    season,episode=series_tags(name)
+    if season is not None:
+        return ("episode",series_identity(name),season,episode) if episode is not None else None
+    identity=movie_identity(name)
+    return ("movie",identity) if identity else None
+
 def catalogue_item(row):
     mid,name,kind,size,pos,duration,last,has_thumb=row[:8]
     season,episode=series_tags(name)
+    quality,languages=media_labels(name)
     return {"id":str(mid),"name":str(name or "Untitled")[:220],"size":size,"position":pos,"duration":duration,
-            "last_download":last,"thumbnail":f"/cinema/thumbnail/{mid}" if has_thumb else None,"season":season,"episode":episode}
+            "last_download":last,"thumbnail":f"/cinema/thumbnail/{mid}" if has_thumb else None,"season":season,"episode":episode,"quality":quality,"languages":languages}
 
 
 def smart_search_patterns(terms):
@@ -439,6 +484,9 @@ class Portal:
             return await self.catalogue(acct,data)
         if action=="next_episode":
             return await self.next_episode(acct,data)
+        if action in ("media_variants","season_files"):
+            if not self.rate(("media-versions",acct["id"]),12):return json_response({"error":"Please wait before searching more versions."},429)
+            return await self.media_versions(acct,data,action=="season_files")
         if action=="library_count":
             return await self.library_count()
         if action=="verify":
@@ -728,6 +776,42 @@ class Portal:
                 "GROUP BY season_no ORDER BY season_no NULLS LAST",params)
             payload["seasons"]=[{"season":-2 if number is None else int(number),"episodes":int(episodes),"files":int(files)} for number,episodes,files in groups]
         return json_response(payload)
+
+    async def media_versions(self,acct,data,whole_season=False):
+        from media_stream import eligible as file_eligible
+        raw=data.get("id")
+        if not isinstance(raw,str) or not re.fullmatch(r"[1-9][0-9]{0,18}",raw) or int(raw)>9223372036854775807:
+            return json_response({"error":"Invalid file."},400)
+        eligible="c.file_id IS NOT NULL AND c.file_id<>'' AND c.kind IN ('video','document') AND c.file_size>0"
+        rows=await self.db("SELECT c.id,c.name,c.kind,c.file_size,COALESCE(w.position_seconds,0),COALESCE(w.duration_seconds,0),NULL::bigint,c.thumbnail_file_id IS NOT NULL FROM catalogue c LEFT JOIN web_watch_progress w ON w.movie_id=c.id AND w.account_id=%s AND w.source_file_id=c.file_id WHERE c.id=%s AND "+eligible,(acct["id"],int(raw)))
+        if not rows:return json_response({"error":"File not found."},404)
+        original=rows[0];name=original[1];key=media_variant_key(name)
+        if not file_eligible(name,original[2],original[3]):return json_response({"error":"Unsupported file."},404)
+        if not key:
+            return json_response({"title":str(name)[:220],"items":[catalogue_item(original)],"truncated":False})
+        identity=key[1];season,episode=series_tags(name)
+        if whole_season and (key[0]!="episode" or episode is None):
+            return json_response({"error":"Choose a numbered episode first."},400)
+        if not identity or len(identity)>24:
+            return json_response({"title":str(name)[:220],"items":[catalogue_item(original)],"truncated":False})
+        where=eligible+"".join(" AND c.name ILIKE %s" for _ in identity[:8])
+        args=[acct["id"],*("%"+word+"%" for word in identity[:8])]
+        if key[0]=="episode":
+            season_sql,episode_sql=series_sql_columns()
+            where+=" AND "+season_sql+"=%s";args.append(season)
+            if not whole_season:where+=" AND "+episode_sql+"=%s";args.append(episode)
+            else:where+=" AND "+episode_sql+" IS NOT NULL"
+        bound=5000 if whole_season else 500
+        candidates=await self.db("SELECT c.id,c.name,c.kind,c.file_size,COALESCE(w.position_seconds,0),COALESCE(w.duration_seconds,0),NULL::bigint,c.thumbnail_file_id IS NOT NULL FROM catalogue c LEFT JOIN web_watch_progress w ON w.movie_id=c.id AND w.account_id=%s AND w.source_file_id=c.file_id WHERE "+where+" ORDER BY c.id DESC LIMIT %s",(*args,bound+1))
+        found={original[0]:original}
+        for row in candidates[:bound]:
+            other=media_variant_key(row[1])
+            matches=bool(other and (other[:3]==key[:3] if whole_season else other==key))
+            if matches and file_eligible(row[1],row[2],row[3]):found[row[0]]=row
+        items=[catalogue_item(row) for row in found.values()]
+        items.sort(key=lambda item:(item["episode"] or 0,int((item["quality"] or "0p")[:-1]),int(item["id"])))
+        return json_response({"title":" ".join(identity).title()[:160],"items":items,"truncated":len(candidates)>bound,
+                              "season":season,"episode":episode})
 
     async def next_episode(self,acct,data):
         raw=data.get("id")

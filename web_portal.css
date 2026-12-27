@@ -261,3 +261,11 @@ dialog.vip-payment-modal{--ticket-dark:#0a0e16;background:radial-gradient(ellips
 .up-next .series-card-tag{font-size:12px}.next-episode-preview{display:flex;align-items:center;gap:10px}
 .next-episode-preview img{width:94px;aspect-ratio:16/9;object-fit:cover;border-radius:6px}
 .next-episode-label{font-size:15px!important;font-weight:800;margin:0}.up-next button{width:100%}
+/* Quality and language chooser, aligned with the existing cinema theme. */
+.royal-home .media-title-link{display:block;width:100%;padding:0;border:0;background:none;color:inherit;text-align:left;font:inherit;white-space:normal;overflow-wrap:anywhere;cursor:pointer}
+.royal-home .file-actions .version-choice{grid-column:1/-1;color:#e8ce91;background:#1b2231;border:1px solid #66583d}
+.version-panel{display:grid;gap:12px}.version-header{display:flex;align-items:center;gap:12px;padding:10px;border:1px solid #514735;border-radius:12px;background:#101827}.version-header strong{overflow-wrap:anywhere;color:#f0d18a}.version-header img{width:100px;aspect-ratio:16/9;object-fit:cover;border-radius:8px}
+.version-list{display:grid;gap:10px}.version-row{min-width:0;padding:12px;display:grid;gap:7px;background:#101827;border:1px solid #3b4658;border-radius:12px}.version-row strong{color:#f3d38a}.version-row p{margin:0}.version-filename{font-size:11px;line-height:1.4;color:#aab3c8;overflow-wrap:anywhere}.version-actions,.version-filter-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.version-actions button{padding:9px 4px;font-size:11px;min-height:42px;white-space:normal}
+.version-filter{display:grid;gap:4px;color:#c7cedb;font-size:12px}.version-filter select,.version-row select{width:100%;min-width:0;padding:9px 7px;background:#0f1725;border:1px solid #596377;border-radius:8px;color:#f5f6fa;font:inherit}.episode-check{display:flex;align-items:center;gap:9px;cursor:pointer}.episode-check input{width:20px;height:20px;accent-color:#f4c969}.season-summary{margin:0;color:#edd399;font-weight:700}.season-ready{display:block;text-align:center;font-size:11px;text-decoration:none;padding:8px}
+
+.royal-home .media-title-link{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}

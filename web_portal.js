@@ -163,7 +163,7 @@ function trackVideo(video,item,grant){
  for(const event of ["pause","ended","seeked"])video.addEventListener(event,save);
 }
 function card(item){
- const row=node("article",undefined,"card"),icon=node("div","▸","tile"),box=node("div",undefined,"item");icon.setAttribute("aria-hidden","true");box.append(node("h3",item.name),node("p",size(item.size)+" • Media file"));
+ const row=node("article",undefined,"card"),icon=node("div","▸","tile"),box=node("div",undefined,"item");icon.setAttribute("aria-hidden","true");const title=node("h3",item.name);const titleButton=btn(item.name,()=>chooseVersions(item),"media-title-link");title.replaceChildren(titleButton);box.append(title,node("p",size(item.size)+" • "+(item.quality||"Media file")));
  if(Number.isInteger(item.season))box.prepend(node("span",(item.season>0?"Season "+item.season:"Episodes")+(Number.isInteger(item.episode)?" • Episode "+item.episode:""),"series-card-tag"));
  if(typeof item.thumbnail==="string"&&/^\/cinema\/thumbnail\/[1-9][0-9]{0,18}$/.test(item.thumbnail)){
   const img=node("img");img.alt="";img.loading="lazy";img.decoding="async";img.style.opacity="0";
@@ -191,11 +191,117 @@ function card(item){
     content.append(video,buffer,upNext,players,download,back,node("p","External apps use their own playback controls. Continue Watching on the website only saves browser playback.","note"));
     externalPlayers(players,grant,video);if(Number.isInteger(item.episode))showNextEpisode(upNext,item,video);
    }else{const link=node("a");link.href=grant.url;link.download="";document.body.append(link);link.click();link.remove()}
-  }catch(e){grant=null;$("status").textContent=e.message;if(e.code==="verify")verify();else if(e.code==="limit")plans()}
+  }catch(e){grant=null;$("status").textContent=e.message;if(modal.open)mstatus.textContent=e.message;if(e.code==="verify")verify();else if(e.code==="limit")plans()}
   finally{play.textContent=watchLabel();get.textContent="↓ DOWNLOAD";play.disabled=get.disabled=false}
  }
- const play=btn(watchLabel(),()=>open(true),"watch"),get=btn("↓ DOWNLOAD",()=>open(false),"get");controls.append(play,get);row.append(icon,box,controls);row._openWatch=()=>open(true);return row
+ const play=btn(watchLabel(),()=>open(true),"watch"),get=btn("↓ DOWNLOAD",()=>open(false),"get");controls.append(play,get);
+ controls.append(btn("QUALITY / LANGUAGE",()=>chooseVersions(item),"secondary version-choice"));
+ if(Number.isInteger(item.episode))controls.append(btn("↓ ALL EPISODES",()=>chooseSeason(item),"secondary version-choice"));
+ row.append(icon,box,controls);row._openWatch=()=>open(true);row._openDownload=()=>open(false);return row
 }
+function qualityName(value){return value==="2160p"?"4K / 2160p":value||"Original file"}
+function languageName(item){return item.languages?.length?item.languages.join(" • "):"Language not specified"}
+function filterControl(label,values,onChange){
+ const wrap=node("label",undefined,"version-filter"),name=node("span",label),select=node("select");
+ for(const [value,text] of values){const option=node("option",text);option.value=value;select.append(option)}
+ select.addEventListener("change",onChange);wrap.append(name,select);return {wrap,select}
+}
+function languageOptions(items){return [["","All languages"],...Array.from(new Set(items.flatMap(i=>i.languages||[]))).sort().map(l=>[l,l]),...(items.some(i=>!i.languages?.length)?[["unknown","Not specified"]]:[])]}
+function matchesLanguage(item,lang){return !lang||(lang==="unknown"?!item.languages?.length:item.languages?.includes(lang))}
+function versionHeader(item,title){
+ const box=node("div",undefined,"version-header");
+ if(typeof item.thumbnail==="string"&&/^\/cinema\/thumbnail\/[1-9][0-9]{0,18}$/.test(item.thumbnail)){
+  const image=node("img");image.alt="";image.src=item.thumbnail;image.addEventListener("error",()=>image.remove(),{once:true});box.append(image)
+ }
+ box.append(node("strong",title));return box
+}
+async function chooseVersions(item){
+ showModal("Choose quality");const panel=node("div",undefined,"version-panel");content.append(panel);panel.append(node("p","Finding available versions…","note"));
+ const user=profile?.username;const current=()=>modal.open&&panel.isConnected&&profile?.username===user;
+ try{
+  const data=await api({action:"media_variants",id:item.id});if(!current())return;
+  panel.replaceChildren(versionHeader(item,data.title||item.name));
+  const items=data.items||[],list=node("div",undefined,"version-list");
+  const render=()=>{list.replaceChildren();const shown=items.filter(x=>matchesLanguage(x,language.select.value));
+   if(!shown.length)list.append(node("p","No files match this language.","note"));
+   for(const version of shown){
+    const row=node("div",undefined,"version-row");row.append(node("strong",qualityName(version.quality)+" • "+size(version.size)),node("p",languageName(version),"note"),node("p",version.name,"version-filename"));
+    const target=card(version),actions=node("div",undefined,"version-actions");
+    const download=btn("↓ DOWNLOAD",async()=>{download.disabled=true;try{await target._openDownload()}finally{download.disabled=false}},"primary");
+    const watch=btn("▶ WATCH ONLINE",async()=>{watch.disabled=true;try{await target._openWatch()}finally{watch.disabled=false}},"secondary");
+    actions.append(download,watch);row.append(actions);list.append(row)
+   }
+  };
+  const language=filterControl("Language",languageOptions(items),render);panel.append(language.wrap,list);
+  if(data.truncated)panel.append(node("p","Many matching files. Use a more specific title for additional versions.","note"));
+  panel.append(btn("← BACK",()=>modal.close(),"secondary media-back"));render()
+ }catch(e){if(current())panel.replaceChildren(node("p",e.message,"note"),btn("← BACK",()=>modal.close(),"secondary media-back"))}
+}
+async function chooseSeason(item){
+ showModal("Download all episodes");const panel=node("div",undefined,"version-panel");content.append(panel);panel.append(node("p","Finding episodes in this season…","note"));
+ const user=profile?.username,current=()=>modal.open&&panel.isConnected&&profile?.username===user;
+ try{
+  const data=await api({action:"season_files",id:item.id});if(!current())return;
+  const items=(data.items||[]).filter(i=>Number.isInteger(i.episode)),allEpisodes=new Set(items.map(i=>i.episode));
+  const heading=data.season>0?"Season "+data.season:"Episodes";panel.replaceChildren(versionHeader(item,(data.title||"Series")+" • "+heading));
+  const filters=node("div",undefined,"version-filter-grid"),list=node("div",undefined,"version-list"),summary=node("p",undefined,"season-summary"),ready=new Map(),selection=new Map();
+  let busy=false;
+  const qualityOptions=[["","All qualities"],...Array.from(new Set(items.map(i=>i.quality).filter(Boolean))).sort((a,b)=>parseInt(a)-parseInt(b)).map(q=>[q,qualityName(q)])];
+  if(items.some(i=>!i.quality))qualityOptions.push(["unknown","Not specified"]);
+  const quality=filterControl("Quality",qualityOptions,render),language=filterControl("Language",languageOptions(items),render);
+  const check=btn("Select all",()=>{const chosen=Array.from(selection.values());const selectAll=chosen.some(x=>!x.check.checked);chosen.forEach(x=>x.check.checked=selectAll);updateSummary()},"secondary");
+  const batch=btn("↓ DOWNLOAD ALL SELECTED",launch,"primary");
+  function updateSummary(){
+   const choices=Array.from(selection.values()).filter(x=>x.check.checked&&x.item);const total=choices.reduce((n,x)=>n+Number(x.item.size||0),0);
+   const pending=choices.filter(x=>!ready.has(x.item.id)).length;summary.textContent=choices.length+" selected • "+size(total)+(pending!==choices.length?" • "+(choices.length-pending)+" links prepared":"");
+   batch.disabled=busy||pending===0;check.disabled=busy;quality.select.disabled=language.select.disabled=busy;for(const entry of selection.values()){entry.check.disabled=busy;entry.select.disabled=busy}
+  }
+  function drawReady(entry){
+   entry.link.replaceChildren();const grant=ready.get(entry.item.id);
+   if(grant){const link=node("a","↓ DOWNLOAD AGAIN / OPEN LINK","secondary season-ready");link.href=grant.url;link.download="";entry.link.append(link)}
+  }
+  function render(){
+   if(busy)return;list.replaceChildren();selection.clear();
+   const groups=new Map(),q=quality.select.value,l=language.select.value;
+   for(const f of items){if(q&&(q==="unknown"?!!f.quality:f.quality!==q)||!matchesLanguage(f,l))continue;if(!groups.has(f.episode))groups.set(f.episode,[]);groups.get(f.episode).push(f)}
+   for(const [episode,versions] of [...groups].sort((a,b)=>a[0]-b[0])){
+    const row=node("div",undefined,"version-row"),label=node("label",undefined,"episode-check"),checkBox=node("input");checkBox.type="checkbox";checkBox.checked=true;
+    label.append(checkBox,node("strong","Episode "+episode));row.append(label);
+    const select=node("select");select.setAttribute("aria-label","Choose version for episode "+episode);
+    for(const v of versions){const option=node("option",qualityName(v.quality)+" • "+languageName(v)+" • "+size(v.size));option.value=v.id;select.append(option)}
+    const preferred=versions.find(v=>v.quality===item.quality&&JSON.stringify(v.languages)===JSON.stringify(item.languages))||versions.find(v=>v.quality===item.quality)||versions[0];select.value=preferred.id;
+    const fileName=node("p",preferred.name,"version-filename"),link=node("div");const entry={item:preferred,check:checkBox,select,link};
+    selection.set(episode,entry);select.addEventListener("change",()=>{entry.item=versions.find(v=>v.id===select.value);fileName.textContent=entry.item.name;drawReady(entry);updateSummary()});checkBox.addEventListener("change",updateSummary);row.append(select,fileName,link);list.append(row);drawReady(entry)
+   }
+   if(!groups.size)list.append(node("p","No episodes match these filters.","note"));
+   if(groups.size<allEpisodes.size)list.prepend(node("p",(allEpisodes.size-groups.size)+" available episodes do not have matching versions for these filters.","note"));
+   updateSummary()
+  }
+  async function launch(){
+   if(busy||!current())return;
+   // Browser controls actual transfer completion; limit simultaneous launch bursts.
+   const pending=Array.from(selection.values()).filter(x=>x.check.checked&&!ready.has(x.item.id));
+   const batchItems=pending.slice(0,5);if(!batchItems.length)return;
+   busy=true;updateSummary();let count=0;
+   try{
+    for(const entry of batchItems){
+     if(!current())break;
+     const grant=await api({action:"download",id:entry.item.id});
+     if(!/^\/webdownload\/[A-Za-z0-9_-]{43}$/.test(grant.url))throw new Error("Invalid download link.");
+     if(!current())break;ready.set(entry.item.id,grant);drawReady(entry);
+     const link=entry.link.querySelector("a");link?.click();count++;mstatus.textContent=count+" download requests sent. Check your browser downloads.";
+     await new Promise(resolve=>setTimeout(resolve,1000))
+    }
+    if(current())mstatus.textContent=count+" download requests sent. "+(pending.length>count?"Tap Download all selected again for the next files. ":"")+"If a download was blocked, tap its prepared link.";
+   }catch(e){if(current()){mstatus.textContent=e.message+" "+count+" requests sent.";if(e.code==="verify")mstatus.append(btn("VERIFY ACCESS",verify,"secondary"),btn("GET VIP",plans,"secondary"));else if(e.code==="limit")mstatus.append(btn("GET VIP",plans,"secondary"))}}
+   finally{busy=false;if(current()){updateSummary();refreshProfile().catch(()=>{})}}
+  }
+  filters.append(quality.wrap,language.wrap);panel.append(filters,check,summary,batch,node("p","Downloads start in batches of up to 5 to reduce overload. Each file uses your normal allowance. Allow multiple downloads if prompted.","note"),list);
+  if(data.truncated)panel.append(node("p","Some matching files were omitted because the season is unusually large.","note"));
+  panel.append(btn("← BACK",()=>modal.close(),"secondary media-back"));render()
+ }catch(e){if(current())panel.replaceChildren(node("p",e.message,"note"),btn("← BACK",()=>modal.close(),"secondary media-back"))}
+}
+
 async function showNextEpisode(panel,item,video){
  const user=profile?.username;
  try{

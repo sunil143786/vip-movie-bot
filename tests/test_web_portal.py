@@ -585,6 +585,42 @@ class PortalTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("w.source_file_id=c.file_id",sql)
         self.assertIn("/cinema/thumbnail/42",result.text)
 
+    def test_media_versions_parse_quality_language_and_release(self):
+        a="[Channel] Example (2024) Hindi English 720p.mkv"
+        b="Example.2024.1080p.English.mkv"
+        self.assertEqual(p.media_variant_key(a),p.media_variant_key(b))
+        self.assertNotEqual(p.media_variant_key(a),p.media_variant_key("Example.2025.1080p.mkv"))
+        self.assertEqual(p.media_labels(a),("720p",["Hindi","English"]))
+        self.assertEqual(p.media_labels("Hindi Medium (2017) 4K.mkv"),("2160p",[]))
+        self.assertEqual(p.media_labels("Example S02E01 1080p Dual Audio.mkv"),("1080p",["Dual audio"]))
+        self.assertIsNone(p.media_variant_key("Example S02E01-E05.mkv"))
+
+    async def test_movie_versions_do_not_mix_release_years_or_similar_titles(self):
+        import json
+        row=lambda i,n:(i,n,"video",100,0,0,None,False)
+        current=row(10,"Example.2024.Hindi.720p.mkv")
+        db=AsyncMock(side_effect=[[current],[current,row(11,"Example 2024 English 1080p.mkv"),
+            row(12,"Example 2025 English 1080p.mkv"),row(13,"Example Extra 2024 1080p.mkv")]])
+        portal=p.Portal(NS(),db,BASE,None)
+        result=json.loads((await portal.media_versions({"id":9},{"id":"10"})).text)
+        self.assertEqual([i["id"] for i in result["items"]],["10","11"])
+        self.assertEqual(result["items"][1]["languages"],["English"])
+        self.assertEqual(db.await_args.args[1],(9,"%example%","%2024%",501))
+
+    async def test_season_batch_includes_episode_versions_only_for_same_series_and_season(self):
+        import json
+        row=lambda i,n:(i,n,"video",100,0,0,None,False)
+        current=row(10,"Example.S02E03.720p.Hindi.mkv")
+        db=AsyncMock(side_effect=[[current],[current,row(11,"Example.S02E03.1080p.mkv"),
+             row(12,"Example.S02E01.720p.mkv"),row(13,"Example.S01E03.720p.mkv"),
+             row(14,"Example Extra.S02E04.720p.mkv"),row(15,"Example.S02E01-E03.mkv")]])
+        portal=p.Portal(NS(),db,BASE,None)
+        result=json.loads((await portal.media_versions({"id":9},{"id":"10"},True)).text)
+        self.assertEqual([i["id"] for i in result["items"]],["12","10","11"])
+        self.assertEqual(result["season"],2)
+        self.assertEqual(db.await_args.args[1],(9,"%example%",2,5001))
+        self.assertIn("IS NOT NULL",db.await_args.args[0])
+
     def test_series_filename_tags(self):
         for name,expected in (
             ("[Channel] Example.S01E03.720p.mkv",(1,3)),
