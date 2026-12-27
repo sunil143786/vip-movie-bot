@@ -185,7 +185,8 @@ function card(item){
     for(const event of ["playing","canplay","seeked"])video.addEventListener(event,()=>{buffer.textContent=""});
     video.addEventListener("error",()=>{buffer.textContent="Browser codec unsupported. Try MX Player, VLC or PLAYit."});
     const players=node("div",undefined,"external-players");
-    content.append(video,buffer,players,download,node("p","External apps use their own playback controls. Continue Watching on the website only saves browser playback.","note"));
+    const back=btn("← BACK",()=>modal.close(),"secondary media-back");
+    content.append(video,buffer,players,download,back,node("p","External apps use their own playback controls. Continue Watching on the website only saves browser playback.","note"));
     externalPlayers(players,grant,video);
    }else{const link=node("a");link.href=grant.url;link.download="";document.body.append(link);link.click();link.remove()}
   }catch(e){grant=null;$("status").textContent=e.message;if(e.code==="verify")verify();else if(e.code==="limit")plans()}
