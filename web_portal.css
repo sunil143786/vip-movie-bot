@@ -241,3 +241,5 @@ dialog.vip-payment-modal{--ticket-dark:#0a0e16;background:radial-gradient(ellips
 .premium-state.is-off{background:#493726;color:#ffe1aa}
 .owner-premium-mode .note{margin:0}
 .owner-premium-mode .primary{width:100%}
+
+.smart-search-choices{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}.smart-search-choice{min-height:38px;color:var(--gold);border-color:#8b7347;text-transform:none;overflow-wrap:anywhere;max-width:100%}

@@ -49,6 +49,58 @@ GRANT_TTL=6*3600
 OWNER_CODE_MIN=8
 OWNER_CODE_MAX=128
 
+def smart_search_patterns(terms):
+    """Bounded, index-friendly candidate anchors including adjacent transpositions."""
+    anchors=[]
+    for word in sorted((w for w in terms if len(w)>=3 and w.isalpha()),key=len,reverse=True)[:3]:
+        if len(word)>=4:
+            anchors.extend((word[:3],word[-3:]))
+        else:
+            anchors.append(word)
+        if 4<=len(word)<=10:
+            anchors.extend(word[:i]+word[i+1]+word[i]+word[i+2:] for i in range(len(word)-1))
+            anchors.extend(word[:i]+word[i+1:] for i in range(len(word)))
+        elif len(word)>10:
+            anchors.extend((word[len(word)//2-1:len(word)//2+2],))
+    return ["%"+x+"%" for x in dict.fromkeys(anchors) if len(x)>=3][:24]
+
+
+def smart_search_phrases(terms,names):
+    """Rank real filename phrases; never change a requested year/episode/quality number."""
+    from difflib import SequenceMatcher
+    query=" ".join(terms)
+    compact=query.replace(" ","")
+    numbers=re.findall(r"\d+",query)
+    scores={}
+    seen=set()
+    metadata={"hindi","english","tamil","telugu","dual","audio","mkv","mp4","web","dl","rip","bluray","hdrip","x264","x265","hevc"}
+    for name in names:
+        words=re.findall(r"[^\W_]+",str(name or "")[:350].casefold())[:24]
+        for start in range(min(12,len(words))):
+            for length in range(max(1,len(terms)-1),len(terms)+2):
+                seq=words[start:start+length]
+                if len(seq)!=length or all(w in metadata for w in seq):continue
+                phrase=" ".join(seq)
+                if not phrase or phrase in seen:continue
+                seen.add(phrase)
+                if numbers!=re.findall(r"\d+",phrase):continue
+                if abs(len(compact)-len(phrase.replace(" ","")))>max(2,len(compact)//3):continue
+                matcher=SequenceMatcher(None,compact,phrase.replace(" ",""),autojunk=False)
+                if matcher.quick_ratio()<0.72:continue
+                score=matcher.ratio()
+                if score>=0.72:scores[phrase]=score
+    ranked=sorted(scores,key=lambda phrase:(-scores[phrase],abs(len(phrase)-len(query)),phrase))
+    # Near-identical alternate tokenization should not hide a clear correction.
+    unique=[];compact_seen=set()
+    for phrase in ranked:
+        if phrase.replace(" ","") not in compact_seen:
+            compact_seen.add(phrase.replace(" ",""));unique.append(phrase)
+    best=unique[0] if unique else None
+    minimum=0.86 if len(compact)<=3 else 0.75 if len(compact)<=5 else 0.80
+    corrected=best if best and scores[best]>=minimum and (len(unique)==1 or scores[best]-scores[unique[1]]>=0.06) else None
+    return corrected,unique[:3]
+
+
 MUSIC_TYPES={".mp3":"audio/mpeg",".m4a":"audio/mp4",".ogg":"audio/ogg",".opus":"audio/ogg",".wav":"audio/wav",".flac":"audio/flac"}
 
 def music_tracks():
@@ -168,6 +220,8 @@ class Portal:
         self.qr_cache=None
         self.thumbnail_cache=OrderedDict()
         self.thumbnail_slots=asyncio.Semaphore(4)
+        self.smart_search_slots=asyncio.Semaphore(2)
+        self.smart_trgm_retry_at=0.0
         self.library_count_cache=None
         self.library_count_lock=asyncio.Lock()
         self.youtube_cache=OrderedDict()
@@ -562,7 +616,35 @@ class Portal:
                 self.library_count_cache=(time.monotonic(),int(rows[0][0]) if rows else 0)
             return json_response({"files":self.library_count_cache[1]})
 
-    async def catalogue(self,acct,data):
+    async def smart_search(self,acct,terms):
+        query=" ".join(terms)
+        if not 3<=len(query)<=60 or len(terms)>6 or not any(w.isalpha() for w in terms):
+            return None,[]
+        anchors=smart_search_patterns(terms)
+        if not anchors or self.smart_search_slots.locked() or not self.rate(("smart-search",acct["id"]),12):
+            return None,[]
+        eligible="c.file_id IS NOT NULL AND c.file_id<>'' AND c.kind IN ('video','document') AND c.file_size>0"
+        async with self.smart_search_slots:
+            rows=None
+            if time.monotonic()>=self.smart_trgm_retry_at:
+                try:
+                    rows=await self.db(
+                        "SELECT c.name,word_similarity(%s,c.name) AS score FROM catalogue c WHERE "+eligible+
+                        " AND (c.name %%> %s OR c.name ILIKE ANY(%s::text[])) "
+                        "ORDER BY score DESC,c.id DESC LIMIT 300",(query,query,anchors))
+                except Exception:
+                    # pg_trgm is optional on managed PostgreSQL. Use bounded literal anchors instead.
+                    self.smart_trgm_retry_at=time.monotonic()+300
+            if rows is None:
+                try:
+                    rows=await self.db("SELECT c.name FROM catalogue c WHERE "+eligible+
+                        " AND c.name ILIKE ANY(%s::text[]) ORDER BY c.id DESC LIMIT 300",(anchors,))
+                except Exception:
+                    logging.warning("Website smart-search candidates unavailable")
+                    return None,[]
+            return await asyncio.to_thread(smart_search_phrases,terms,[row[0] for row in rows])
+
+    async def catalogue(self,acct,data,allow_smart=True):
         q=data.get("q","");mode=data.get("mode","latest");offset=data.get("offset",0)
         if mode not in ("latest","trending","continue","history") or not isinstance(q,str) or len(q)>100 or type(offset) is not int or not 0<=offset<=480:
             return json_response({"error":"Invalid search."},400)
@@ -591,6 +673,16 @@ class Portal:
                 (*args[1:],25,offset,acct["id"]))
         else:
             rows=await self.db("SELECT c.id,c.name,c.kind,c.file_size,COALESCE(w.position_seconds,0),COALESCE(w.duration_seconds,0),"+history_column+",c.thumbnail_file_id IS NOT NULL FROM catalogue c"+join+" WHERE "+" AND ".join(where)+" ORDER BY "+order+" LIMIT %s OFFSET %s",(*args,25,offset))
+        if not rows and allow_smart and mode=="latest" and offset==0 and terms:
+            corrected,suggestions=await self.smart_search(acct,terms)
+            if corrected and corrected!=" ".join(terms):
+                result=await self.catalogue(acct,dict(data,q=corrected),allow_smart=False)
+                payload=json.loads(result.text)
+                if payload.get("items"):
+                    payload["corrected_query"]=corrected
+                    return json_response(payload)
+            if suggestions:
+                return json_response({"items":[],"more":False,"suggestions":suggestions})
         return json_response({"items":[{"id":str(mid),"name":str(name or "Untitled")[:220],"size":size,"position":pos,"duration":duration,"last_download":last,"thumbnail":f"/cinema/thumbnail/{mid}" if has_thumb else None} for mid,name,kind,size,pos,duration,last,has_thumb in rows[:24]],"more":len(rows)>24 and offset<480})
 
     async def thumbnail(self,request):

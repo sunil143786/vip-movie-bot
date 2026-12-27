@@ -561,6 +561,60 @@ class PortalTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("w.source_file_id=c.file_id",sql)
         self.assertIn("/cinema/thumbnail/42",result.text)
 
+    def test_smart_search_title_phrases_and_numbers(self):
+        names=["[Channel] King (2025) 720p Hindi.mkv","Pathaan 2023 Hindi 1080p.mkv",
+               "Chandu Champion 2024 720p.mkv","Harry Potter 2001.mkv"]
+        for query,title in (("kign","king"),("pathan","pathaan"),("chandu champin","chandu champion"),("harry pottr","harry potter")):
+            self.assertEqual(p.smart_search_phrases(query.split(),names)[0],title)
+        self.assertEqual(p.smart_search_phrases(["kign","2026"],names),(None,[]))
+        self.assertEqual(p.smart_search_phrases(["zzqz"],names),(None,[]))
+        self.assertIn("%king%",p.smart_search_patterns(["kign"]))
+        self.assertTrue(all(len(x.strip("%"))>=3 for x in p.smart_search_patterns(["pathan"])))
+
+    async def test_smart_search_exact_match_never_runs_fallback(self):
+        row=(42,"King.mp4","video",100,0,0,None,False)
+        db=AsyncMock(return_value=[row]);portal=p.Portal(NS(),db,BASE,None)
+        result=await portal.catalogue({"id":9},{"mode":"latest","q":"King"})
+        self.assertEqual(result.status,200)
+        self.assertNotIn("corrected_query",result.text);db.assert_awaited_once()
+
+    async def test_smart_search_correction_reuses_normal_catalogue(self):
+        import json
+        row=(42,"King (2025) 720p.mp4","video",100,0,0,None,False)
+        db=AsyncMock(side_effect=[[],[(row[1],0.5)],[row]])
+        portal=p.Portal(NS(),db,BASE,None)
+        result=json.loads((await portal.catalogue({"id":9},{"mode":"latest","q":"Kign"})).text)
+        self.assertEqual(result["corrected_query"],"king")
+        self.assertEqual(result["items"][0]["id"],"42")
+        queries=db.await_args_list
+        self.assertIn("word_similarity",queries[1].args[0])
+        self.assertIn("c.name %%> %s",queries[1].args[0])
+        self.assertEqual(queries[2].args[1],("%king%",25,0,9))
+        self.assertIn("c.file_size>0",queries[1].args[0])
+
+    async def test_smart_search_fallback_without_pg_trgm(self):
+        import json
+        row=(42,"Pathaan 2023.mp4","video",100,0,0,None,False)
+        db=AsyncMock(side_effect=[[],RuntimeError("extension unavailable"),[(row[1],)],[row]])
+        portal=p.Portal(NS(),db,BASE,None)
+        result=json.loads((await portal.catalogue({"id":9},{"mode":"latest","q":"Pathan"})).text)
+        self.assertEqual(result["corrected_query"],"pathaan")
+        self.assertIn("ILIKE ANY",db.await_args_list[2].args[0])
+        self.assertGreater(portal.smart_trgm_retry_at,0)
+
+    async def test_smart_search_ambiguous_names_suggest_not_auto_correct(self):
+        import json
+        db=AsyncMock(side_effect=[[],[("Kite 2024.mp4",0.8),("Kitey 2024.mp4",0.8)]])
+        portal=p.Portal(NS(),db,BASE,None)
+        # A close tie must present choices, not select an unrelated title.
+        portal.smart_search=AsyncMock(return_value=(None,["kite","kitey"]))
+        result=json.loads((await portal.catalogue({"id":9},{"mode":"latest","q":"kitx"})).text)
+        self.assertEqual(result["items"],[])
+        self.assertEqual(result["suggestions"],["kite","kitey"])
+        self.assertNotIn("corrected_query",result)
+        db.assert_awaited_once()
+        self.assertEqual(p.smart_search_phrases(["bast"],["Best 2024.mp4","Bust 2024.mp4"])[0],None)
+
     async def test_attached_thumbnail_authenticated_and_cached(self):
         from io import BytesIO
         from PIL import Image

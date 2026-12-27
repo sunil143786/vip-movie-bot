@@ -195,7 +195,14 @@ function card(item){
 }
 async function load(reset=true){
  if(!profile||(!reset&&loading))return;if(catalogueRequest)catalogueRequest.abort();catalogueRequest=new AbortController();const signal=catalogueRequest.signal;loading=true;const v=++version;if(reset){offset=0;$("results").replaceChildren()};$("more").hidden=true;$("status").textContent="Loading…";
- try{const r=await api({action:"catalogue",q:$("query").value.trim(),mode,offset},false,signal);if(v!==version)return;const frag=document.createDocumentFragment();r.items.forEach(i=>frag.append(card(i)));$("results").append(frag);offset+=r.items.length;$("more").hidden=!r.more;$("status").textContent=$("results").children.length?"":({continue:"No unfinished videos yet.",history:"No download requests yet."}[mode]||"No matching files found.")}
+ try{const r=await api({action:"catalogue",q:$("query").value.trim(),mode,offset},false,signal);if(v!==version)return;const frag=document.createDocumentFragment();r.items.forEach(i=>frag.append(card(i)));$("results").append(frag);offset+=r.items.length;$("more").hidden=!r.more;$("status").textContent=$("results").children.length?"":({continue:"No unfinished videos yet.",history:"No download requests yet."}[mode]||"No matching files found.");
+  if(typeof r.corrected_query==="string"&&r.corrected_query.length<=100&&r.items.length){
+   $("query").value=r.corrected_query;$("status").textContent="Showing results for "+r.corrected_query;
+  }else if(!r.items.length&&Array.isArray(r.suggestions)&&r.suggestions.length){
+   $("status").textContent="Did you mean? ";const choices=node("span",undefined,"smart-search-choices");
+   for(const word of r.suggestions.slice(0,3)){if(typeof word!=="string"||word.length>100)continue;choices.append(btn(word,()=>{$("query").value=word;load()},"secondary smart-search-choice"))}
+   $("status").append(choices);
+  }}
  catch(e){if(v===version&&e.name!=="AbortError")$("status").textContent=e.message}finally{if(v===version)loading=false}
 }
 async function verify(){
@@ -307,7 +314,7 @@ function account(){
 }
 document.querySelectorAll("[data-mode]").forEach(b=>b.addEventListener("click",()=>{mode=b.dataset.mode;$("query").value="";document.querySelectorAll("[data-mode]").forEach(x=>x.classList.toggle("active",x===b));$("heading").textContent=({latest:"Latest uploads",trending:"Trending this week",continue:"Continue watching",history:"Download history"}[mode]);load()}));
 $("browse-movies").addEventListener("click",()=>{const item=featuredItems[featuredIndex];if(item){showModal("Trending movie");content.append(card(item));return}document.querySelector('[data-mode="latest"]').click();$("heading").focus({preventScroll:true});$("heading").scrollIntoView({block:"start",behavior:"instant"})});
-$("search").addEventListener("submit",e=>{e.preventDefault();$("query").blur();load()});$("refresh").addEventListener("click",()=>{refreshProfile().catch(()=>{});refreshFeatured();load()});$("more").addEventListener("click",()=>load(false));$("vip").addEventListener("click",plans);$("verify").addEventListener("click",verify);$("account").addEventListener("click",account);
+$("search").addEventListener("submit",e=>{e.preventDefault();$("query").blur();if($("query").value.trim()){mode="latest";document.querySelectorAll("[data-mode]").forEach(b=>b.classList.toggle("active",b.dataset.mode==="latest"));$("heading").textContent="Search results"}else if(mode==="latest")$("heading").textContent="Latest uploads";load()});$("refresh").addEventListener("click",()=>{refreshProfile().catch(()=>{});refreshFeatured();load()});$("more").addEventListener("click",()=>load(false));$("vip").addEventListener("click",plans);$("verify").addEventListener("click",verify);$("account").addEventListener("click",account);
 async function initialize(){
  $("session-loading").hidden=false;$("session-status").textContent="Checking account…";$("session-retry").hidden=true;
  $("login").hidden=true;$("app").hidden=true;
