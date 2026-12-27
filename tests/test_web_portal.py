@@ -380,10 +380,34 @@ class PortalTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await portal.support(member,{"message":"Help please"},"support_send")).status,200)
         self.assertEqual(db.await_args.args[1][:3],(7,False,"Help please"))
         self.assertEqual((await portal.support(member,{},"support_read")).status,200)
-        self.assertEqual(db.await_args.args[1],(7,))
+        self.assertEqual(db.await_args.args[1][:4],(7,7,False,202))
+        self.assertIn("SET is_read=TRUE",db.await_args.args[0])
         db.side_effect=[[(1,)],[]]
         self.assertEqual((await portal.support(owner,{"account_id":"7","message":"Happy to help"},"support_send")).status,200)
         self.assertEqual(db.await_args.args[1][:3],(7,True,"Happy to help"))
+
+    async def test_live_support_unread_scope_and_presence(self):
+        import json
+        db=AsyncMock(return_value=[(3,)])
+        portal=p.Portal(NS(),db,BASE,None);portal.owner_id=202
+        owner={"id":8,"uid":202};member={"id":7,"uid":101}
+        value=json.loads((await portal.support(member,{},"support_status")).text)
+        self.assertEqual(value["unread"],3)
+        self.assertEqual(db.await_args.args[1],(7,))
+        self.assertIn("from_owner AND account_id",db.await_args.args[0])
+        await portal.support(owner,{},"support_status")
+        self.assertIn("NOT from_owner",db.await_args.args[0])
+        db.return_value=[(None,None,None,None,True)]
+        value=json.loads((await portal.support(member,{},"support_read")).text)
+        self.assertEqual(value,{"messages":[],"peer_online":True})
+        db.return_value=[(9,True,"Hi",123,True)]
+        value=json.loads((await portal.support(member,{},"support_read")).text)
+        self.assertEqual(value["messages"][0]["message"],"Hi")
+        self.assertEqual(db.await_args.args[1][:4],(7,7,False,202))
+        db.side_effect=[[(1,)],[(10,False,"Help",124,True)]]
+        value=json.loads((await portal.support(owner,{"account_id":"7"},"support_read")).text)
+        self.assertEqual(value["messages"][0]["id"],"10")
+        self.assertEqual(db.await_args.args[1][:4],(7,7,True,7))
 
     async def test_owner_payment_list_private_and_paginated(self):
         import json
@@ -560,6 +584,61 @@ class PortalTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(args,("%sample%",25,24,9))
         self.assertIn("w.source_file_id=c.file_id",sql)
         self.assertIn("/cinema/thumbnail/42",result.text)
+
+    def test_series_filename_tags(self):
+        for name,expected in (
+            ("[Channel] Example.S01E03.720p.mkv",(1,3)),
+            ("Example Season 2 Episode 4.mkv",(2,4)),
+            ("Example S01E04-E06.mkv",(1,None)),
+            ("Example Episode 20.mkv",(0,20)),
+            ("Example S01 Complete.mkv",(1,None)),
+            ("Example 2026 1080p.mkv",(None,None)),
+        ):
+            self.assertEqual(p.series_tags(name),expected,name)
+        self.assertEqual(p.series_identity("[Channel] Example.S01E03.mkv"),("example",))
+
+    async def test_series_title_groups_existing_files_and_all_seasons(self):
+        import json
+        rows=[(42,"Example.S01E01.720p.mkv","video",100,0,0,None,True),
+              (43,"Example.S01E01.1080p.mkv","video",200,0,0,None,False),
+              (44,"Example.S02E03.mkv","video",300,0,0,None,False)]
+        db=AsyncMock(side_effect=[rows,rows,[(1,1,2),(2,1,1),(None,0,1)]])
+        portal=p.Portal(NS(),db,BASE,None)
+        result=json.loads((await portal.catalogue({"id":9},{"mode":"latest","q":"Example"})).text)
+        self.assertEqual(result["series_season"],-1)
+        self.assertEqual(result["seasons"],[{"season":1,"episodes":1,"files":2},
+            {"season":2,"episodes":1,"files":1},{"season":-2,"episodes":0,"files":1}])
+        self.assertEqual([x["id"] for x in result["items"]],["42","43","44"])
+        self.assertEqual([x["episode"] for x in result["items"]],[1,1,3])
+        self.assertIn("ORDER BY season_no NULLS LAST,episode_no NULLS LAST",db.await_args_list[1].args[0])
+        self.assertEqual(db.await_args_list[1].args[1],("%example%",25,0,9))
+
+    async def test_series_season_filter_paginates_beyond_latest_limit(self):
+        import json
+        row=(42,"Example S02E03.mkv","video",100,0,0,None,False)
+        db=AsyncMock(return_value=[row]*25)
+        portal=p.Portal(NS(),db,BASE,None)
+        result=json.loads((await portal.catalogue({"id":9},{"mode":"latest","q":"Example","series_season":2,"offset":600})).text)
+        self.assertTrue(result["more"])
+        self.assertEqual(len(result["items"]),24)
+        self.assertIn("WHERE season_no=%s",db.await_args.args[0])
+        self.assertEqual(db.await_args.args[1],("%example%",2,25,600,9))
+
+    async def test_next_episode_requires_same_title_and_consecutive_number(self):
+        import json
+        row=lambda i,name:(i,name,"video",100,0,0,None,False)
+        db=AsyncMock(side_effect=[[("Example.S01E01.720p.mkv",)],
+            [row(5,"Example Extra.S01E02.mkv"),row(6,"Example.S02E02.mkv"),
+             row(7,"Example.S01E03.mkv"),row(8,"Example.S01E02.1080p.mkv"),
+             row(9,"Example.S01E02.720p.mkv")]])
+        portal=p.Portal(NS(),db,BASE,None)
+        result=json.loads((await portal.next_episode({"id":9},{"id":"42"})).text)
+        self.assertEqual(result["item"]["id"],"9")
+        self.assertEqual(result["item"]["episode"],2)
+        self.assertEqual(db.await_args.args[1],(9,"%example%",1,2))
+        db.side_effect=[[("Example.S01E01.mkv",)],[row(8,"Example.S01E03.mkv")]]
+        result=json.loads((await portal.next_episode({"id":9},{"id":"42"})).text)
+        self.assertIsNone(result["item"])
 
     def test_smart_search_title_phrases_and_numbers(self):
         names=["[Channel] King (2025) 720p Hindi.mkv","Pathaan 2023 Hindi 1080p.mkv",
@@ -1002,4 +1081,5 @@ class PortalTests(unittest.IsolatedAsyncioTestCase):
                 response=await c.post("/cinema/api",json={"action":action},headers={"Origin":BASE,"Cookie":p.COOKIE+"="+"x"*43})
                 self.assertEqual(response.status,403)
             self.assertTrue(all("UPDATE web_sessions" in call.args[0] for call in db.await_args_list))
+
 

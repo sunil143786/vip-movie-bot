@@ -49,6 +49,40 @@ GRANT_TTL=6*3600
 OWNER_CODE_MIN=8
 OWNER_CODE_MAX=128
 
+# Both Python and PostgreSQL use the same ASCII season/episode tag rules.
+SERIES_SEASON=r"(?i)(?:^|[^a-z0-9])(?:season[ ._-]*|s)0*([0-9]{1,3})(?=e[0-9]|[^a-z0-9]|$)"
+SERIES_EPISODE=r"(?i)(?:^|[^a-z0-9]|s[0-9]{1,3})(?:episode[ ._-]*|ep[ ._-]*|e)0*([0-9]{1,4})(?=[^a-z0-9]|$)"
+SERIES_RANGE=r"(?i)(?:e|ep|episode)[ ._-]*[0-9]+(?:[ ._-]*(?:to|[-+&])[ ._-]*(?:e|ep|episode)?[ ._-]*[0-9]+|e[0-9]+)"
+
+def series_tags(name):
+    name=str(name or "")
+    sm=re.search(SERIES_SEASON,name);em=re.search(SERIES_EPISODE,name)
+    season=int(sm.group(1)) if sm else (0 if em else None)
+    episode=int(em.group(1)) if em and not re.search(SERIES_RANGE,name) else None
+    return season,episode
+
+def series_identity(name):
+    """Only choose a next file with the same normalized title prefix."""
+    name=re.sub(r"^\s*(?:\[[^]]{1,120}\]\s*)+","",str(name or ""))
+    sm=re.search(SERIES_SEASON,name);em=re.search(SERIES_EPISODE,name)
+    starts=[m.start() for m in (sm,em) if m]
+    if not starts:return ()
+    return tuple(re.findall(r"[^\W_]+",name[:min(starts)].casefold()))
+
+def series_sql_columns():
+    # Static regexes only; never interpolate search values into SQL.
+    season="substring(c.name from '"+SERIES_SEASON+"')::int"
+    episode="substring(c.name from '"+SERIES_EPISODE+"')::int"
+    return ("COALESCE("+season+",CASE WHEN "+episode+" IS NOT NULL THEN 0 END)",
+            "CASE WHEN c.name ~ '"+SERIES_RANGE+"' THEN NULL ELSE "+episode+" END")
+
+def catalogue_item(row):
+    mid,name,kind,size,pos,duration,last,has_thumb=row[:8]
+    season,episode=series_tags(name)
+    return {"id":str(mid),"name":str(name or "Untitled")[:220],"size":size,"position":pos,"duration":duration,
+            "last_download":last,"thumbnail":f"/cinema/thumbnail/{mid}" if has_thumb else None,"season":season,"episode":episode}
+
+
 def smart_search_patterns(terms):
     """Bounded, index-friendly candidate anchors including adjacent transpositions."""
     anchors=[]
@@ -165,6 +199,9 @@ def setup(sql):
     sql("CREATE INDEX IF NOT EXISTS web_download_history_recent ON web_download_history(account_id,last_requested DESC)")
     sql("CREATE TABLE IF NOT EXISTS web_support_messages (id BIGSERIAL PRIMARY KEY, account_id BIGINT NOT NULL REFERENCES web_accounts(id) ON DELETE CASCADE, from_owner BOOLEAN NOT NULL DEFAULT FALSE, message TEXT NOT NULL, created BIGINT NOT NULL)")
     sql("CREATE INDEX IF NOT EXISTS web_support_thread ON web_support_messages(account_id,id DESC)")
+    # Existing conversation history is retained; new messages start unread.
+    sql("ALTER TABLE web_support_messages ADD COLUMN IF NOT EXISTS is_read BOOLEAN NOT NULL DEFAULT TRUE")
+    sql("CREATE INDEX IF NOT EXISTS web_support_unread ON web_support_messages(from_owner,account_id) WHERE NOT is_read")
     sql("CREATE TABLE IF NOT EXISTS web_manual_vip_grants (request_id TEXT PRIMARY KEY, account_id BIGINT NOT NULL REFERENCES web_accounts(id) ON DELETE CASCADE, owner_uid BIGINT NOT NULL, days INT NOT NULL CHECK(days BETWEEN 1 AND 3650), created BIGINT NOT NULL)")
     sql("CREATE INDEX IF NOT EXISTS web_manual_vip_account ON web_manual_vip_grants(account_id,created DESC)")
     sql("CREATE TABLE IF NOT EXISTS web_notices (account_id BIGINT NOT NULL REFERENCES web_accounts(id) ON DELETE CASCADE, kind TEXT NOT NULL, duration INT NOT NULL, created BIGINT NOT NULL, PRIMARY KEY(account_id,kind))")
@@ -386,7 +423,7 @@ class Portal:
             return await self.owner_payments(acct,data,action)
         if action in ("owner_members","owner_grant_vip","owner_remove_vip"):
             return await self.manage_members(acct,data,action)
-        if action in ("support_threads","support_read","support_send"):
+        if action in ("support_threads","support_read","support_send","support_status"):
             return await self.support(acct,data,action)
         if action=="plans":
             return await self.plans(acct)
@@ -400,6 +437,8 @@ class Portal:
         now=int(time.time());vip=acct["expiry"]>now
         if action=="catalogue":
             return await self.catalogue(acct,data)
+        if action=="next_episode":
+            return await self.next_episode(acct,data)
         if action=="library_count":
             return await self.library_count()
         if action=="verify":
@@ -471,14 +510,24 @@ class Portal:
     async def support(self,acct,data,action):
         owner=self.owner_id>0 and acct["uid"]==self.owner_id
         if acct.get("blocked",False):return json_response({"error":"Account restricted."},403)
+        if action=="support_status":
+            if owner:
+                rows=await self.db("SELECT COUNT(*) FROM web_support_messages WHERE NOT is_read AND NOT from_owner")
+            else:
+                rows=await self.db("SELECT COUNT(*) FROM web_support_messages WHERE NOT is_read AND from_owner AND account_id=%s",(acct["id"],))
+            return json_response({"unread":int(rows[0][0]) if rows else 0})
         if action=="support_threads":
             if not owner:return json_response({"error":"Owner only."},403)
             offset=data.get("offset",0)
             if type(offset) is not int or not 0<=offset<=10000:return json_response({"error":"Invalid page."},400)
-            rows=await self.db("SELECT a.id,a.username,last.message,last.from_owner,last.created FROM (SELECT DISTINCT ON (account_id) account_id,message,from_owner,created,id FROM web_support_messages ORDER BY account_id,id DESC) last JOIN web_accounts a ON a.id=last.account_id ORDER BY last.id DESC LIMIT 51 OFFSET %s",(offset,))
-            return json_response({"threads":[{"id":str(aid),"username":name,"preview":message[:100],"from_owner":sender,"created":created} for aid,name,message,sender,created in rows[:50]],"more":len(rows)>50})
+            rows=await self.db("SELECT a.id,a.username,last.message,last.from_owner,last.created,COALESCE(u.unread,0) "
+                "FROM (SELECT DISTINCT ON (account_id) account_id,message,from_owner,created,id FROM web_support_messages ORDER BY account_id,id DESC) last "
+                "JOIN web_accounts a ON a.id=last.account_id LEFT JOIN (SELECT account_id,COUNT(*) unread FROM web_support_messages WHERE NOT is_read AND NOT from_owner GROUP BY account_id) u ON u.account_id=a.id "
+                "ORDER BY last.id DESC LIMIT 51 OFFSET %s",(offset,))
+            return json_response({"threads":[{"id":str(aid),"username":name,"preview":message[:100],"from_owner":sender,"created":created,"unread":int(unread)} for aid,name,message,sender,created,unread in rows[:50]],"more":len(rows)>50})
         aid=acct["id"]
-        if owner and "account_id" in data:
+        directed=owner and "account_id" in data
+        if directed:
             raw=data["account_id"]
             if not isinstance(raw,str) or not re.fullmatch(r"[1-9][0-9]{0,18}",raw) or int(raw)>9223372036854775807:
                 return json_response({"error":"Invalid conversation."},400)
@@ -488,13 +537,25 @@ class Portal:
         elif "account_id" in data:
             return json_response({"error":"Owner only."},403)
         if action=="support_read":
-            rows=await self.db("SELECT id,from_owner,message,created FROM web_support_messages WHERE account_id=%s ORDER BY id DESC LIMIT 100",(aid,))
-            return json_response({"messages":[{"id":str(mid),"from_owner":sender,"message":message,"created":created} for mid,sender,message,created in reversed(rows)]})
+            # Only the authenticated recipient marks incoming messages read; never mark a later arrival.
+            now=int(time.time())
+            peer_column="a.id" if directed else "a.telegram_uid"
+            peer_id=aid if directed else self.owner_id
+            rows=await self.db("WITH recent AS MATERIALIZED (SELECT id,from_owner,message,created FROM web_support_messages WHERE account_id=%s ORDER BY id DESC LIMIT 100), "
+                "marked AS (UPDATE web_support_messages SET is_read=TRUE WHERE account_id=%s AND from_owner<>%s AND NOT is_read AND id<=(SELECT max(id) FROM recent)), "
+                "presence AS (SELECT EXISTS(SELECT 1 FROM web_sessions s JOIN web_accounts a ON a.id=s.account_id WHERE "+peer_column+"=%s "
+                "AND NOT a.disabled AND NOT EXISTS(SELECT 1 FROM banned_users b WHERE b.uid=a.telegram_uid) "
+                "AND s.expires>%s AND s.last_seen>%s AND (s.owner_passcode_hash IS NULL OR EXISTS(SELECT 1 FROM web_owner_passcodes p WHERE p.owner_uid=a.telegram_uid AND p.password_hash=s.owner_passcode_hash))) AS online) "
+                "SELECT r.id,r.from_owner,r.message,r.created,presence.online FROM presence LEFT JOIN recent r ON TRUE ORDER BY r.id ASC NULLS LAST",
+                (aid,aid,directed,peer_id,now,now-90))
+            return json_response({"messages":[{"id":str(mid),"from_owner":sender,"message":message,"created":created} for mid,sender,message,created,_ in rows if mid is not None],
+                "peer_online":bool(rows and rows[0][4])})
+        if action!="support_send":return json_response({"error":"Invalid support action."},400)
         message=data.get("message")
         if not isinstance(message,str) or not 1<=len(message.strip())<=1500:
             return json_response({"error":"Write a message of 1–1500 characters."},400)
         if not self.rate(("support",acct["id"]),10):return json_response({"error":"Too many messages. Try again shortly."},429)
-        await self.db("INSERT INTO web_support_messages(account_id,from_owner,message,created) VALUES (%s,%s,%s,%s)",(aid,owner and "account_id" in data,message.strip(),int(time.time())))
+        await self.db("INSERT INTO web_support_messages(account_id,from_owner,message,created,is_read) VALUES (%s,%s,%s,%s,FALSE)",(aid,directed,message.strip(),int(time.time())))
         return json_response({"ok":True})
 
     async def manage_members(self,acct,data,action):
@@ -644,12 +705,63 @@ class Portal:
                     return None,[]
             return await asyncio.to_thread(smart_search_phrases,terms,[row[0] for row in rows])
 
+    async def series_catalogue(self,acct,terms,offset,selected=-1):
+        """All matching catalogue files grouped by numbered season, no title-management commands."""
+        season,episode=series_sql_columns()
+        eligible="c.file_id IS NOT NULL AND c.file_id<>'' AND c.kind IN ('video','document') AND c.file_size>0"
+        where=eligible+"".join(" AND c.name ILIKE %s" for _ in terms)
+        params=tuple("%"+term+"%" for term in terms)
+        matching=("SELECT c.id,c.name,c.kind,c.file_size,c.file_id,c.thumbnail_file_id,"+
+                  season+" AS season_no,"+episode+" AS episode_no FROM catalogue c WHERE "+where)
+        restriction="";args=params
+        if selected==-2:restriction=" WHERE season_no IS NULL"
+        elif selected>=0:restriction=" WHERE season_no=%s";args+= (selected,)
+        rows=await self.db("WITH tagged AS MATERIALIZED ("+matching+"), page AS (SELECT * FROM tagged"+restriction+
+            " ORDER BY season_no NULLS LAST,episode_no NULLS LAST,id DESC LIMIT %s OFFSET %s) "
+            "SELECT c.id,c.name,c.kind,c.file_size,COALESCE(w.position_seconds,0),COALESCE(w.duration_seconds,0),NULL::bigint,c.thumbnail_file_id IS NOT NULL "
+            "FROM page c LEFT JOIN web_watch_progress w ON w.movie_id=c.id AND w.account_id=%s AND w.source_file_id=c.file_id "
+            "ORDER BY c.season_no NULLS LAST,c.episode_no NULLS LAST,c.id DESC",
+            (*args,25,offset,acct["id"]))
+        payload={"items":[catalogue_item(row) for row in rows[:24]],"more":len(rows)>24 and offset<1000000,"series_season":selected}
+        if offset==0:
+            groups=await self.db("WITH tagged AS MATERIALIZED ("+matching+") SELECT season_no,COUNT(DISTINCT episode_no),COUNT(*) FROM tagged "
+                "GROUP BY season_no ORDER BY season_no NULLS LAST",params)
+            payload["seasons"]=[{"season":-2 if number is None else int(number),"episodes":int(episodes),"files":int(files)} for number,episodes,files in groups]
+        return json_response(payload)
+
+    async def next_episode(self,acct,data):
+        raw=data.get("id")
+        if not isinstance(raw,str) or not re.fullmatch(r"[1-9][0-9]{0,18}",raw) or int(raw)>9223372036854775807:
+            return json_response({"error":"Invalid file."},400)
+        eligible="c.file_id IS NOT NULL AND c.file_id<>'' AND c.kind IN ('video','document') AND c.file_size>0"
+        rows=await self.db("SELECT c.name FROM catalogue c WHERE c.id=%s AND "+eligible,(int(raw),))
+        if not rows:return json_response({"item":None})
+        name=rows[0][0];season,episode=series_tags(name);identity=series_identity(name)
+        if episode is None or not identity or len(identity)>12 or episode>=9999:return json_response({"item":None})
+        season_sql,episode_sql=series_sql_columns()
+        terms=identity[:8]
+        where=eligible+"".join(" AND c.name ILIKE %s" for _ in terms)
+        args=tuple("%"+term+"%" for term in terms)
+        candidates=await self.db("SELECT c.id,c.name,c.kind,c.file_size,COALESCE(w.position_seconds,0),COALESCE(w.duration_seconds,0),NULL::bigint,c.thumbnail_file_id IS NOT NULL "
+            "FROM catalogue c LEFT JOIN web_watch_progress w ON w.movie_id=c.id AND w.account_id=%s AND w.source_file_id=c.file_id WHERE "+where+
+            " AND "+season_sql+"=%s AND "+episode_sql+"=%s ORDER BY c.id DESC LIMIT 100",
+            (acct["id"],*args,season,episode+1))
+        from difflib import SequenceMatcher
+        candidates=[r for r in candidates if series_identity(r[1])==identity and series_tags(r[1])==(season,episode+1)]
+        best=max(candidates,key=lambda r:SequenceMatcher(None,str(name).casefold(),str(r[1]).casefold(),autojunk=False).ratio(),default=None)
+        return json_response({"item":catalogue_item(best) if best else None})
+
     async def catalogue(self,acct,data,allow_smart=True):
-        q=data.get("q","");mode=data.get("mode","latest");offset=data.get("offset",0)
-        if mode not in ("latest","trending","continue","history") or not isinstance(q,str) or len(q)>100 or type(offset) is not int or not 0<=offset<=480:
+        q=data.get("q","");mode=data.get("mode","latest");offset=data.get("offset",0);selected=data.get("series_season")
+        limit=1000000 if mode=="latest" and isinstance(q,str) and q.strip() else 480
+        if mode not in ("latest","trending","continue","history") or not isinstance(q,str) or len(q)>100 or type(offset) is not int or not 0<=offset<=limit:
             return json_response({"error":"Invalid search."},400)
         terms=re.findall(r"[^\W_]+",q.casefold())[:8]
         if q.strip() and not terms:return json_response({"error":"Enter a title."},400)
+        if selected is not None:
+            if mode!="latest" or not terms or type(selected) is not int or not -2<=selected<=999:
+                return json_response({"error":"Invalid season."},400)
+            return await self.series_catalogue(acct,terms,offset,selected)
         where=["c.file_id IS NOT NULL","c.file_id<>''","c.kind IN ('video','document')","c.file_size>0"]
         args=[acct["id"]];join=" LEFT JOIN web_watch_progress w ON w.movie_id=c.id AND w.account_id=%s AND w.source_file_id=c.file_id";order="c.id DESC"
         history_column="NULL::bigint"
@@ -673,6 +785,8 @@ class Portal:
                 (*args[1:],25,offset,acct["id"]))
         else:
             rows=await self.db("SELECT c.id,c.name,c.kind,c.file_size,COALESCE(w.position_seconds,0),COALESCE(w.duration_seconds,0),"+history_column+",c.thumbnail_file_id IS NOT NULL FROM catalogue c"+join+" WHERE "+" AND ".join(where)+" ORDER BY "+order+" LIMIT %s OFFSET %s",(*args,25,offset))
+        if rows and mode=="latest" and offset==0 and terms and any(series_tags(row[1])[0] is not None for row in rows):
+            return await self.series_catalogue(acct,terms,offset)
         if not rows and allow_smart and mode=="latest" and offset==0 and terms:
             corrected,suggestions=await self.smart_search(acct,terms)
             if corrected and corrected!=" ".join(terms):
@@ -683,7 +797,7 @@ class Portal:
                     return json_response(payload)
             if suggestions:
                 return json_response({"items":[],"more":False,"suggestions":suggestions})
-        return json_response({"items":[{"id":str(mid),"name":str(name or "Untitled")[:220],"size":size,"position":pos,"duration":duration,"last_download":last,"thumbnail":f"/cinema/thumbnail/{mid}" if has_thumb else None} for mid,name,kind,size,pos,duration,last,has_thumb in rows[:24]],"more":len(rows)>24 and offset<480})
+        return json_response({"items":[catalogue_item(row) for row in rows[:24]],"more":len(rows)>24 and offset<limit})
 
     async def thumbnail(self,request):
         """Authenticated preview of an indexed, attached thumbnail only."""
@@ -1235,4 +1349,5 @@ async def set_owner_passcode(db,owner_uid,code):
         "ON CONFLICT(owner_uid) DO UPDATE SET password_hash=EXCLUDED.password_hash RETURNING owner_uid) "
         "DELETE FROM web_sessions s USING web_accounts a,saved x WHERE s.account_id=a.id AND a.telegram_uid=x.owner_uid",
         (owner_uid,encoded))
+
 

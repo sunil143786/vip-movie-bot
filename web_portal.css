@@ -245,3 +245,19 @@ dialog.vip-payment-modal{--ticket-dark:#0a0e16;background:radial-gradient(ellips
 .smart-search-choices{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}.smart-search-choice{min-height:38px;color:var(--gold);border-color:#8b7347;text-transform:none;overflow-wrap:anywhere;max-width:100%}
 
 .media-back{display:block;width:100%;min-height:46px;margin:0 0 10px;text-align:center;font-weight:800}
+
+
+.royal-nav #support-chat{position:relative}.royal-nav .support-unread{position:absolute;right:3px;top:2px;min-width:18px;height:18px;padding:1px 4px;border-radius:10px;background:#f4c969;color:#19140c;font-size:10px;font-weight:900;line-height:16px;letter-spacing:0;text-align:center}
+.support-presence{display:flex;align-items:center;gap:8px;color:#a3acbe;font-size:13px;font-weight:700;padding:7px 0}.support-presence.online{color:#77e5ad}
+.support-thread-head{display:flex;justify-content:space-between;align-items:center;gap:10px}.support-thread .support-thread-unread{color:#19140c;background:#f4c969;border-radius:999px;font-size:10px;padding:3px 8px;font-weight:850;white-space:nowrap}
+.support-messages{min-height:100px;align-content:start;max-height:43vh;overscroll-behavior:contain}.support-compose textarea{min-height:58px}
+
+.series-filters{margin:14px 0;padding:12px;border:1px solid #655337;background:#151c2b;border-radius:16px}
+.series-count{margin:0 0 10px;color:#e7d0a0;font-size:12px}
+.series-tabs{display:flex;flex-wrap:wrap;gap:7px}.series-tab{min-height:36px;font-size:11px;padding:8px 11px}
+.series-tab.active{color:#19140c;background:#f4c969;border-color:#f4c969}
+.series-card-tag{display:block;font-size:10px;letter-spacing:.35px;font-weight:800;color:#f4c969;margin:0 0 5px}
+.up-next{display:grid;gap:9px;padding:12px;border:1px solid #826d45;border-radius:14px;background:#111a2b;margin-bottom:10px}
+.up-next .series-card-tag{font-size:12px}.next-episode-preview{display:flex;align-items:center;gap:10px}
+.next-episode-preview img{width:94px;aspect-ratio:16/9;object-fit:cover;border-radius:6px}
+.next-episode-label{font-size:15px!important;font-weight:800;margin:0}.up-next button{width:100%}

@@ -1,7 +1,7 @@
 "use strict";
 const $=id=>document.getElementById(id);
 const modal=$("modal"),content=$("modal-content"),mstatus=$("modal-status");
-let profile=null,mode="latest",offset=0,loading=false,version=0;
+let profile=null,mode="latest",offset=0,loading=false,version=0,seriesSelection=null;
 let libraryBusy=false,catalogueRequest=null;
 let featuredItems=[],featuredIndex=0,featuredGeneration=0,featuredRequest=null;
 let ownerPrompt=new URLSearchParams(location.search).get("owner")==="1",ownerReady=!ownerPrompt;
@@ -26,11 +26,11 @@ function applyProfile(p){
  const stats=p.owner_stats;$("owner-stats").hidden=!stats;$("owner-badge").hidden=!stats;$("owner-dashboard").hidden=!stats;
  if(first){
   // Let the initial latest catalogue request start before optional background work.
-  const user=p.username;setTimeout(()=>{if(profile?.username!==user)return;refreshLibraryCount();refreshFeatured();syncPush().catch(()=>{});if(p.owner_stats_deferred)refreshProfile().catch(()=>{});else checkNotices()},400);
+  const user=p.username;setTimeout(()=>{if(profile?.username!==user)return;refreshLibraryCount();refreshFeatured();refreshSupportUnread();syncPush().catch(()=>{});if(p.owner_stats_deferred)refreshProfile().catch(()=>{});else checkNotices()},400);
  }
  $("member-count").textContent=stats?.registered!=null?Number(stats.registered).toLocaleString():"—";$("login-count").textContent=stats?.signed_in!=null?Number(stats.signed_in).toLocaleString():"—";$("online-count").textContent=stats?.online!=null?Number(stats.online).toLocaleString():"—";
 }
-function signout(){resetFeatured();pushGeneration++;pushEnabled=false;updatePushButton();if(catalogueRequest)catalogueRequest.abort();version++;loading=false;profile=null;$("library-total").textContent="—";$("library-live-status").textContent="SYNCING";$("library-live-status").classList.remove("live-ready");mode="latest";$("query").value="";$("heading").textContent="Latest uploads";document.querySelectorAll("[data-mode]").forEach(b=>b.classList.toggle("active",b.dataset.mode==="latest"));$("results").replaceChildren();toastQueue.length=0;$("toast").hidden=true;$('owner-stats').hidden=true;$('owner-badge').hidden=true;$('owner-dashboard').hidden=true;for(const id of ['member-count','login-count','online-count'])$(id).textContent='—';$("app").hidden=true;$("vip").hidden=true;$("account").hidden=true;$("session-loading").hidden=true;$("login").hidden=false;$("password").value="";setPasswordVisible(false);$("owner-code").value="";$("owner-status").textContent="";if(modal.open)modal.close()}
+function signout(){resetFeatured();seriesSelection=null;$("series-filters").hidden=true;$("support-unread").hidden=true;$("support-chat").setAttribute("aria-label","Live Chat");pushGeneration++;pushEnabled=false;updatePushButton();if(catalogueRequest)catalogueRequest.abort();version++;loading=false;profile=null;$("library-total").textContent="—";$("library-live-status").textContent="SYNCING";$("library-live-status").classList.remove("live-ready");mode="latest";$("query").value="";$("heading").textContent="Latest uploads";document.querySelectorAll("[data-mode]").forEach(b=>b.classList.toggle("active",b.dataset.mode==="latest"));$("results").replaceChildren();toastQueue.length=0;$("toast").hidden=true;$('owner-stats').hidden=true;$('owner-badge').hidden=true;$('owner-dashboard').hidden=true;for(const id of ['member-count','login-count','online-count'])$(id).textContent='—';$("app").hidden=true;$("vip").hidden=true;$("account").hidden=true;$("session-loading").hidden=true;$("login").hidden=false;$("password").value="";setPasswordVisible(false);$("owner-code").value="";$("owner-status").textContent="";if(modal.open)modal.close()}
 function showFeatured(){
  const item=featuredItems[featuredIndex];
  $("hero-controls").hidden=featuredItems.length<2;
@@ -164,6 +164,7 @@ function trackVideo(video,item,grant){
 }
 function card(item){
  const row=node("article",undefined,"card"),icon=node("div","▸","tile"),box=node("div",undefined,"item");icon.setAttribute("aria-hidden","true");box.append(node("h3",item.name),node("p",size(item.size)+" • Media file"));
+ if(Number.isInteger(item.season))box.prepend(node("span",(item.season>0?"Season "+item.season:"Episodes")+(Number.isInteger(item.episode)?" • Episode "+item.episode:""),"series-card-tag"));
  if(typeof item.thumbnail==="string"&&/^\/cinema\/thumbnail\/[1-9][0-9]{0,18}$/.test(item.thumbnail)){
   const img=node("img");img.alt="";img.loading="lazy";img.decoding="async";img.style.opacity="0";
   img.addEventListener("load",()=>{img.style.opacity="1"},{once:true});
@@ -186,17 +187,41 @@ function card(item){
     video.addEventListener("error",()=>{buffer.textContent="Browser codec unsupported. Try MX Player, VLC or PLAYit."});
     const players=node("div",undefined,"external-players");
     const back=btn("← BACK",()=>modal.close(),"secondary media-back");
-    content.append(video,buffer,players,download,back,node("p","External apps use their own playback controls. Continue Watching on the website only saves browser playback.","note"));
-    externalPlayers(players,grant,video);
+    const upNext=node("div",undefined,"up-next");upNext.hidden=true;
+    content.append(video,buffer,upNext,players,download,back,node("p","External apps use their own playback controls. Continue Watching on the website only saves browser playback.","note"));
+    externalPlayers(players,grant,video);if(Number.isInteger(item.episode))showNextEpisode(upNext,item,video);
    }else{const link=node("a");link.href=grant.url;link.download="";document.body.append(link);link.click();link.remove()}
   }catch(e){grant=null;$("status").textContent=e.message;if(e.code==="verify")verify();else if(e.code==="limit")plans()}
   finally{play.textContent=watchLabel();get.textContent="↓ DOWNLOAD";play.disabled=get.disabled=false}
  }
- const play=btn(watchLabel(),()=>open(true),"watch"),get=btn("↓ DOWNLOAD",()=>open(false),"get");controls.append(play,get);row.append(icon,box,controls);return row
+ const play=btn(watchLabel(),()=>open(true),"watch"),get=btn("↓ DOWNLOAD",()=>open(false),"get");controls.append(play,get);row.append(icon,box,controls);row._openWatch=()=>open(true);return row
 }
-async function load(reset=true){
- if(!profile||(!reset&&loading))return;if(catalogueRequest)catalogueRequest.abort();catalogueRequest=new AbortController();const signal=catalogueRequest.signal;loading=true;const v=++version;if(reset){offset=0;$("results").replaceChildren()};$("more").hidden=true;$("status").textContent="Loading…";
- try{const r=await api({action:"catalogue",q:$("query").value.trim(),mode,offset},false,signal);if(v!==version)return;const frag=document.createDocumentFragment();r.items.forEach(i=>frag.append(card(i)));$("results").append(frag);offset+=r.items.length;$("more").hidden=!r.more;$("status").textContent=$("results").children.length?"":({continue:"No unfinished videos yet.",history:"No download requests yet."}[mode]||"No matching files found.");
+async function showNextEpisode(panel,item,video){
+ const user=profile?.username;
+ try{
+  const r=await api({action:"next_episode",id:item.id});
+  if(!panel.isConnected||!modal.open||profile?.username!==user||!r.item)return;
+  const next=r.item,head=node("strong","UP NEXT","series-card-tag"),label=node("p","Episode "+next.episode+(next.season>0?" • Season "+next.season:""),"next-episode-label");
+  const preview=node("div",undefined,"next-episode-preview");
+  if(typeof next.thumbnail==="string"&&/^\/cinema\/thumbnail\/[1-9][0-9]{0,18}$/.test(next.thumbnail)){const img=node("img");img.src=next.thumbnail;img.alt="";img.loading="lazy";img.addEventListener("error",()=>img.remove(),{once:true});preview.append(img)}
+  preview.append(label);const button=btn("NEXT EPISODE →",async()=>{button.disabled=true;video._saveProgress?.();video.pause();try{await card(next)._openWatch()}finally{button.disabled=false}},"primary");
+  panel.append(head,preview,button);panel.hidden=false;
+ }catch{}
+}
+function renderSeriesFilters(groups,selected){
+ const box=$("series-filters");box.replaceChildren();
+ if(!Array.isArray(groups)||!groups.length){box.hidden=true;return}
+ const count=groups.reduce((sum,x)=>sum+Number(x.files||0),0);
+ box.append(node("p",count.toLocaleString("en-IN")+" matching files • choose a season","series-count"));
+ const tabs=node("div",undefined,"series-tabs");
+ for(const [id,label] of [[-1,"All seasons"],...groups.map(x=>[x.season,(x.season===-2?"Other files":x.season===0?"Episodes":"Season "+x.season)+" · "+(x.episodes>0?x.episodes+" ep":x.files+" files")])]){
+  const button=btn(label,()=>{seriesSelection=id;load(true,true)},"secondary series-tab"+(id===selected?" active":""));button.setAttribute("aria-pressed",String(id===selected));tabs.append(button)
+ }
+ box.append(tabs);box.hidden=false
+}
+async function load(reset=true,keepSeason=false){
+ if(!profile||(!reset&&loading))return;if(catalogueRequest)catalogueRequest.abort();catalogueRequest=new AbortController();const signal=catalogueRequest.signal;loading=true;const v=++version;if(reset){offset=0;$("results").replaceChildren();if(!keepSeason){seriesSelection=null;$("series-filters").hidden=true}};$("more").hidden=true;$("status").textContent="Loading…";
+ try{const r=await api({action:"catalogue",q:$("query").value.trim(),mode,offset,...(seriesSelection!==null?{series_season:seriesSelection}:{})},false,signal);if(v!==version)return;if(Number.isInteger(r.series_season)){seriesSelection=r.series_season;if(Array.isArray(r.seasons))renderSeriesFilters(r.seasons,seriesSelection)}else if(reset){seriesSelection=null;$("series-filters").hidden=true}const frag=document.createDocumentFragment();r.items.forEach(i=>frag.append(card(i)));$("results").append(frag);offset+=r.items.length;$("more").hidden=!r.more;$("status").textContent=$("results").children.length?"":({continue:"No unfinished videos yet.",history:"No download requests yet."}[mode]||"No matching files found.");
   if(typeof r.corrected_query==="string"&&r.corrected_query.length<=100&&r.items.length){
    $("query").value=r.corrected_query;$("status").textContent="Showing results for "+r.corrected_query;
   }else if(!r.items.length&&Array.isArray(r.suggestions)&&r.suggestions.length){
@@ -366,7 +391,7 @@ function liveVerificationPanel(owner){
 async function ownerDashboard(){
  if(!profile?.owner_stats)return;showModal("Private owner");
  const owner=profile.username;
- const ownerTools=node("div",undefined,"account-tools");ownerTools.append(btn("◆ MANAGE MEMBERS",()=>manageMembers(),"primary"),btn("₹ PAYMENT APPROVALS",()=>ownerPayments(),"primary"),btn("OPEN SUPPORT INBOX",()=>supportInbox(),"secondary"));content.append(ownerTools);liveVerificationPanel(owner);
+ const ownerTools=node("div",undefined,"account-tools");ownerTools.append(btn("◆ MANAGE MEMBERS",()=>manageMembers(),"primary"),btn("₹ PAYMENT APPROVALS",()=>ownerPayments(),"primary"),btn("LIVE CHAT INBOX",()=>supportInbox(),"secondary"));content.append(ownerTools);liveVerificationPanel(owner);
  try{
  const r=await api({action:"owner_dashboard"});if(profile?.username!==owner||!profile?.owner_stats||!modal.open||$("modal-title").textContent!=="Private owner")return;
  const s=profile.owner_stats,grid=node("div",undefined,"owner-grid");
@@ -431,34 +456,55 @@ window.addEventListener("pagehide",()=>{for(const v of content.querySelectorAll(
 document.addEventListener("visibilitychange",()=>{if(document.hidden)for(const v of content.querySelectorAll("video"))v._saveProgress?.()});
 
 
-let supportView=0,supportTimer=null;
+let supportView=0,supportTimer=null,supportUnreadBusy=false;
 function stopSupport(){supportView++;clearInterval(supportTimer);supportTimer=null}
-modal.addEventListener("close",stopSupport);
-async function supportInbox(offset=0){
- if(!profile?.owner_stats)return;
- stopSupport();showModal("Support inbox");const view=supportView;
- content.append(node("p","Member conversations • newest first","note"));
- try{
- const r=await api({action:"support_threads",offset});if(view!==supportView||$("modal-title").textContent!=="Support inbox"||!modal.open)return;
- const list=node("div",undefined,"support-list");for(const t of r.threads){const b=btn("",()=>supportChat(t.id,t.username),"support-thread");b.append(node("strong",t.username),node("span",(t.from_owner?"Replied: ":"Member: ")+t.preview));list.append(b)}
- if(!r.threads.length)list.append(node("p","No member messages yet.","note"));
- const nav=node("div",undefined,"quick-actions");if(offset)nav.append(btn("← Previous",()=>supportInbox(Math.max(0,offset-50))));if(r.more)nav.append(btn("Next →",()=>supportInbox(offset+50)));nav.append(btn("↻ Refresh",()=>supportInbox(offset)));content.append(list,nav)
- }catch(e){mstatus.textContent=e.message}
+modal.addEventListener("close",()=>{const wasSupport=!!supportTimer;stopSupport();if(wasSupport)refreshSupportUnread()});
+async function refreshSupportUnread(){
+ if(!profile||document.hidden||supportUnreadBusy||supportTimer)return;
+ supportUnreadBusy=true;const user=profile.username;
+ try{const r=await api({action:"support_status"});if(profile?.username!==user)return;const count=Number(r.unread)||0,b=$("support-unread");b.hidden=count<=0;b.textContent=count>99?"99+":String(count);$("support-chat").setAttribute("aria-label","Live Chat"+(count?" • "+count+" unread messages":""))}catch{}finally{supportUnreadBusy=false}
 }
-function supportChat(id=null,name=null){
- stopSupport();showModal(id?"Support • "+name:"Help & support");const view=supportView,username=profile?.username;
- const current=()=>modal.open&&view===supportView&&profile?.username===username&&$("modal-title").textContent===(id?"Support • "+name:"Help & support");
- if(id)content.append(btn("← Back to inbox",()=>supportInbox()));else content.append(node("p","Message the JK Cinema owner for account or playback help. Never share your password, OTP or payment PIN.","note"));
- const thread=node("div",undefined,"support-messages"),form=node("form",undefined,"support-compose"),input=node("textarea"),send=node("button","SEND →","primary");input.placeholder="Write your message…";input.maxLength=1500;input.required=true;input.rows=3;send.type="submit";form.append(input,send);content.append(thread,form);
+setInterval(refreshSupportUnread,20000);
+document.addEventListener("visibilitychange",()=>{if(!document.hidden)refreshSupportUnread()});
+
+function supportInbox(offset=0){
+ if(!profile?.owner_stats)return;
+ stopSupport();showModal("Live chat inbox");const view=supportView,user=profile.username,heading=node("p","Member conversations • auto-refresh","note"),list=node("div",undefined,"support-list"),nav=node("div",undefined,"quick-actions");
+ content.append(heading,list,nav);list.append(node("p","Loading messages…","note"));
+ const current=()=>view===supportView&&modal.open&&$("modal-title").textContent==="Live chat inbox"&&profile?.username===user&&!!profile.owner_stats;
  let busy=false,last="";
+ async function refresh(){if(!current()||busy||document.hidden)return;busy=true;try{
+ const r=await api({action:"support_threads",offset});if(!current())return;const key=JSON.stringify([r.threads,r.more]);if(key===last)return;last=key;list.replaceChildren();nav.replaceChildren();
+ for(const t of r.threads){const b=btn("",()=>supportChat(t.id,t.username),"support-thread"),top=node("div",undefined,"support-thread-head");top.append(node("strong",t.username));if(t.unread>0)top.append(node("span",String(t.unread)+" NEW","support-thread-unread"));b.append(top,node("span",(t.from_owner?"Replied: ":"Member: ")+t.preview));list.append(b)}
+ if(!r.threads.length)list.append(node("p","No member messages yet.","note"));
+ if(offset)nav.append(btn("← Previous",()=>supportInbox(Math.max(0,offset-50))));if(r.more)nav.append(btn("Next →",()=>supportInbox(offset+50)));nav.append(btn("↻ Refresh",refresh));
+ mstatus.textContent="";
+ }catch(e){if(current())mstatus.textContent=e.message}finally{busy=false}}
+ refresh();supportTimer=setInterval(()=>{if(current())refresh();else stopSupport()},5000)
+}
+
+function supportChat(id=null,name=null){
+ stopSupport();const title=id?"Live Chat • "+name:"Live support";showModal(title);const view=supportView,username=profile?.username;
+ const current=()=>modal.open&&view===supportView&&profile?.username===username&&$("modal-title").textContent===title;
+ if(id)content.append(btn("← Back to inbox",()=>supportInbox()));else content.append(node("p","Chat directly with the JK Cinema owner. If offline, your message stays in the inbox. Never share a password, OTP or payment PIN.","note"));
+ const presence=node("div","Checking availability…","support-presence");
+ presence.setAttribute("role","status");content.append(presence);
+ const thread=node("div",undefined,"support-messages"),form=node("form",undefined,"support-compose"),input=node("textarea"),send=node("button","SEND →","primary");
+ thread.setAttribute("role","log");thread.setAttribute("aria-live","polite");input.placeholder="Write your message…";input.maxLength=1500;input.required=true;input.rows=2;send.type="submit";form.append(input,send);content.append(thread,form);
+ let busy=false,sending=false,last="",forceBottom=true;
  const base=id?{account_id:id}:{};
  async function read(){if(!current()||busy||document.hidden)return;busy=true;try{
- const r=await api({action:"support_read",...base});if(!current())return;const key=r.messages.at(-1)?.id||"empty";if(key===last)return;last=key;thread.replaceChildren();
- if(!r.messages.length)thread.append(node("p","No messages yet.","note"));
- for(const m of r.messages){const bubble=node("div",undefined,"support-bubble"+(m.from_owner===!!id?" mine":""));bubble.append(node("small",(m.from_owner?"Owner":"Member")+" • "+new Date(m.created*1000).toLocaleString()),node("p",m.message));thread.append(bubble)}thread.scrollTop=thread.scrollHeight
+ const r=await api({action:"support_read",...base});if(!current())return;
+ presence.textContent=r.peer_online?(id?"● Member online":"● Owner online"):(id?"○ Member offline":"○ Owner not currently active");
+ presence.classList.toggle("online",!!r.peer_online);
+ const key=r.messages.at(-1)?.id||"empty";if(key===last)return;
+ const stay=thread.scrollTop,nearBottom=thread.scrollHeight-thread.clientHeight-stay<80;last=key;thread.replaceChildren();
+ if(!r.messages.length)thread.append(node("p","No messages yet. Start the conversation.","note"));
+ for(const m of r.messages){const bubble=node("div",undefined,"support-bubble"+(m.from_owner===!!id?" mine":""));bubble.append(node("small",(m.from_owner?"Owner":"Member")+" • "+new Date(m.created*1000).toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"})),node("p",m.message));thread.append(bubble)}
+ thread.scrollTop=forceBottom||nearBottom?thread.scrollHeight:stay;forceBottom=false;mstatus.textContent="";
  }catch(e){if(current())mstatus.textContent=e.message}finally{busy=false}}
- form.addEventListener("submit",async e=>{e.preventDefault();if(!current()||!input.value.trim())return;send.disabled=true;try{await api({action:"support_send",...base,message:input.value.trim()});if(current()){input.value="";mstatus.textContent="";await read()}}catch(e){if(current())mstatus.textContent=e.message}finally{send.disabled=false}});
- read();supportTimer=setInterval(()=>{if(current())read();else stopSupport()},8000)
+ form.addEventListener("submit",async e=>{e.preventDefault();if(!current()||sending||!input.value.trim())return;sending=true;send.disabled=true;const message=input.value.trim();try{await api({action:"support_send",...base,message});if(current()){if(input.value.trim()===message)input.value="";forceBottom=true;mstatus.textContent="";await read()}}catch(e){if(current())mstatus.textContent=e.message}finally{sending=false;send.disabled=false}});
+ read();supportTimer=setInterval(()=>{if(current())read();else stopSupport()},4000)
 }
 $("support-chat").addEventListener("click",()=>profile?.owner_stats?supportInbox():supportChat());
 
@@ -596,4 +642,5 @@ async function manageMembers(query="",offset=0,notice=""){
   const nav=node("div",undefined,"quick-actions");if(offset)nav.append(btn("← Previous",()=>manageMembers(query,Math.max(0,offset-30))));if(r.more)nav.append(btn("Next →",()=>manageMembers(query,offset+30)));view.append(nav,node("p","Grant 1–3650 days. Existing active membership is extended. Linked accounts receive website and Telegram VIP when granted. Remove Website VIP leaves Telegram VIP unchanged; a later renewal restores linked website VIP.","note"))
  }catch(e){if(current())mstatus.textContent=e.message}
 }
+
 
