@@ -2263,9 +2263,8 @@ async def buttons(u,c):
                 await q.message.reply_text("Clone Bot is no longer available. Open /admin for current controls.")
             return
         if action=="webfree":
-            free=await web_portal.set_free_mode(db_query)
-            free=await web_portal.set_free_mode(db_query,not free)
-            await q.message.reply_text("Website free mode: "+("ON — unlimited website access; bot VIP unchanged." if free else "OFF — normal website quota and VIP restored."))
+            await q.message.reply_text("Website Premium ON/OFF has moved to the owner’s My Account page on JK Cinema.")
+            return
         if action=="stream":
             rows=await db_query("UPDATE stream_settings SET enabled=NOT enabled,share_epoch=share_epoch+1 WHERE id=1 RETURNING enabled")
             if rows and not rows[0][0]:
@@ -4175,8 +4174,6 @@ async def admin_panel(m,edit=False):
     keys.append([InlineKeyboardButton("Verification details",callback_data="adm:verifystatus"),InlineKeyboardButton("Refresh Stats",callback_data="adm:refresh")])
     keys.append([InlineKeyboardButton("Streaming: "+("ON" if stream_enabled else "OFF"),callback_data="adm:stream"),
                  InlineKeyboardButton("🎬 Media Status",callback_data="adm:mediastatus")])
-    free=await web_portal.set_free_mode(db_query)
-    keys.append([InlineKeyboardButton("🌐 Website Free Mode: "+("ON" if free else "OFF"),callback_data="adm:webfree",style="success" if free else "primary")])
     keys.append([InlineKeyboardButton("📊 VIP Dashboard",callback_data="adm:dashboard")])
     keys.append([InlineKeyboardButton("🔗 Permanent Sharing: "+("ON" if share_links else "OFF"),callback_data="adm:sharelinks",style="success" if share_links else "primary")])
     keys.append([InlineKeyboardButton("🧾 Legacy QR Check",callback_data="adm:paymentqr")])
@@ -4799,15 +4796,6 @@ async def webresetpremium_command(u,c):
     await m.reply_text(f"✅ Website VIP reset complete.\nWebsite-only memberships reset: {local}\nLinked website memberships reset: {linked}\nWebsite media links revoked: {revoked}\nTelegram bot VIP, accounts and payment history preserved.")
 
 
-async def webfree_command(u,c):
-    if not vip_features.private(u) or not is_admin(u.effective_user.id):return
-    args=c.args or []
-    if args and (len(args)!=1 or args[0].lower() not in ("on","off")):
-        await u.effective_message.reply_text("Use /webfree on or /webfree off.");return
-    free=await web_portal.set_free_mode(db_query,args[0].lower()=="on" if args else None)
-    await u.effective_message.reply_text("Website Free Mode: "+("ON — unlimited access without verification." if free else "OFF — regular website quota and VIP.")+"\nBot VIP unchanged.")
-
-
 async def webprice_command(u,c):
     if not vip_features.private(u) or not is_admin(u.effective_user.id):
         return
@@ -5242,7 +5230,6 @@ def run_bot():
     app.add_handler(CommandHandler("website",website_command))
     app.add_handler(CommandHandler("webpayments",webpayments_command))
     app.add_handler(CommandHandler(["webprice","setwebprice","setwebplans"],webprice_command))
-    app.add_handler(CommandHandler("webfree",webfree_command))
     app.add_handler(CommandHandler("webresetpremium",webresetpremium_command))
     app.add_handler(CommandHandler(["setownercode","webownercode"],setownercode_command))
     app.add_handler(CommandHandler("limit",file_limit_command))
@@ -5276,4 +5263,5 @@ def run_bot():
 
 if __name__=="__main__":
     main()
+
 

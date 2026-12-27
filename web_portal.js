@@ -276,6 +276,25 @@ function shareWebsiteQR(){
 function account(){
  showModal("My account");content.append(node("div",profile.username,"status-pill"),node("p",profile.free_mode?"Website free mode is active":profile.vip?"VIP active until "+new Date(profile.expiry*1000).toLocaleString():"Free membership","note"));
  const tools=node("div",undefined,"account-tools");
+ if(profile.owner_stats){
+  const panel=node("section",undefined,"owner-premium-mode"),head=node("div",undefined,"owner-premium-head"),state=node("span",profile.free_mode?"OFF":"ON",profile.free_mode?"premium-state is-off":"premium-state");
+  head.append(node("strong","Website Premium"),state);
+  const desc=node("p",profile.free_mode?"Unlimited free access for all website members.":"Regular VIP, verification and daily file limit apply.","note");
+  const owner=profile.username,control=btn(profile.free_mode?"TURN PREMIUM ON":"TURN PREMIUM OFF",async()=>{
+   if(profile?.username!==owner||!profile.owner_stats)return;
+   const enable=profile.free_mode;
+   if(!window.confirm(enable?"Turn website premium ON? Normal access rules will apply again.":"Turn website premium OFF? All signed-in website members get unlimited free access. Telegram bot VIP is unchanged."))return;
+   control.disabled=true;
+   try{
+    const r=await api({action:"owner_premium_mode",premium_enabled:enable});
+    if(profile?.username!==owner)return;
+    if(!await refreshProfile())return;
+    if(modal.open&&$("modal-title").textContent==="My account"&&panel.isConnected){account();mstatus.textContent=r.premium_enabled?"Website Premium ON.":"Website Premium OFF — free access active.";}
+   }catch(e){if(panel.isConnected)mstatus.textContent=e.message}
+   finally{control.disabled=false}
+  },"primary");
+  panel.append(head,desc,control);tools.append(panel)
+ }
  if(profile.linked)tools.append(node("p","✓ Telegram account linked. VIP and file allowance are shared.","note"));
  else tools.append(btn("LINK MY TELEGRAM BOT",async()=>{try{const r=await api({action:"link"});const u=new URL(r.url);if(u.protocol!=="https:"||u.hostname!=="t.me")throw new Error("Invalid link.");const a=node("a","OPEN TELEGRAM TO LINK →","primary");a.href=u.href;a.target="_blank";a.rel="noopener";tools.append(a);mstatus.textContent="Tap the link, complete linking in the bot, then refresh."}catch(e){mstatus.textContent=e.message}}));
  tools.append(btn("▦ SHARE WEBSITE QR",shareWebsiteQR,"primary"));
@@ -566,3 +585,4 @@ async function manageMembers(query="",offset=0,notice=""){
   const nav=node("div",undefined,"quick-actions");if(offset)nav.append(btn("← Previous",()=>manageMembers(query,Math.max(0,offset-30))));if(r.more)nav.append(btn("Next →",()=>manageMembers(query,offset+30)));view.append(nav,node("p","Grant 1–3650 days. Existing active membership is extended. Linked accounts receive website and Telegram VIP when granted. Remove Website VIP leaves Telegram VIP unchanged; a later renewal restores linked website VIP.","note"))
  }catch(e){if(current())mstatus.textContent=e.message}
 }
+

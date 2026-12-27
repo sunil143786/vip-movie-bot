@@ -31,6 +31,20 @@ class PortalTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn('id="login" class="login-panel cinema-entry" hidden',page_text)
             self.assertIn('id="session-loading"',page_text)
             self.assertIn('id="session-retry"',page_text)
+            self.assertIn('class="session-loading royal-splash"',page_text)
+            self.assertIn('/cinema/royal-splash-192.png',page_text)
+            manifest=await client.get("/cinema/manifest.webmanifest")
+            manifest_data=await manifest.json()
+            for icon in manifest_data["icons"]:
+                asset=await client.get(icon["src"])
+                self.assertEqual(asset.status,200)
+                self.assertEqual(asset.content_type,"image/png")
+                from io import BytesIO
+                from PIL import Image
+                with Image.open(BytesIO(await asset.read())) as image:
+                    size=int(icon["sizes"].split("x")[0])
+                    self.assertEqual(image.size,(size,size))
+
             self.assertIn("DOWNLOAD ANDROID APP",page_text)
             self.assertIn("https://github.com/sunil143786/vip-movie-bot/releases/download/jk-cinema-android-v1.0/JK-Cinema.apk",page_text)
             self.assertNotIn("X-Robots-Tag",page.headers)
@@ -108,6 +122,26 @@ class PortalTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(stream.transfer.await_args.kwargs["authorize"],portal.authorize)
             page=await c.get("/cinema")
             self.assertIn("media-src 'self'",page.headers["Content-Security-Policy"])
+
+    async def test_owner_only_website_premium_mode(self):
+        import json
+        db=AsyncMock(return_value=[(True,)])
+        portal=p.Portal(NS(),db,BASE,None);portal.owner_id=123
+        owner={"uid":123,"id":1,"blocked":False}
+        member={"uid":55,"id":2,"blocked":False}
+        for acct in (member,dict(owner,blocked=True)):
+            response=await portal.owner_premium_mode(acct,{"premium_enabled":False})
+            self.assertEqual(response.status,403)
+        self.assertEqual((await portal.owner_premium_mode(owner,{"premium_enabled":"off"})).status,400)
+        db.assert_not_awaited()
+        response=await portal.owner_premium_mode(owner,{"premium_enabled":False})
+        self.assertEqual(json.loads(response.text),{"premium_enabled":False,"free_mode":True})
+        self.assertEqual(db.await_args.args[1],(True,True))
+        db.return_value=[(False,)]
+        response=await portal.owner_premium_mode(owner,{"premium_enabled":True})
+        self.assertEqual(json.loads(response.text),{"premium_enabled":True,"free_mode":False})
+        self.assertEqual(db.await_args.args[1],(False,False))
+        self.assertIn("DELETE FROM web_download_grants",db.await_args.args[0])
 
     async def test_free_mode_no_quota_or_verification(self):
         import json
@@ -893,7 +927,8 @@ class PortalTests(unittest.IsolatedAsyncioTestCase):
         portal.account=AsyncMock(return_value={"id":7,"uid":101,"blocked":False})
         app=web.Application();portal.attach(app)
         async with TestClient(TestServer(app)) as c:
-            for action in ("owner_members","owner_grant_vip","owner_remove_vip"):
+            for action in ("owner_members","owner_grant_vip","owner_remove_vip","owner_premium_mode"):
                 response=await c.post("/cinema/api",json={"action":action},headers={"Origin":BASE,"Cookie":p.COOKIE+"="+"x"*43})
                 self.assertEqual(response.status,403)
             self.assertTrue(all("UPDATE web_sessions" in call.args[0] for call in db.await_args_list))
+

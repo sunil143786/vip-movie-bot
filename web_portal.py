@@ -324,6 +324,8 @@ class Portal:
         if action=="owner_verification":
             if self.owner_id<=0 or acct["uid"]!=self.owner_id or acct.get("blocked",False):return json_response({"error":"Owner only."},403)
             return json_response(await verification_log.summary(self.db,now))
+        if action=="owner_premium_mode":
+            return await self.owner_premium_mode(acct,data)
         if action=="owner_dashboard":
             return await self.owner_dashboard(acct)
         if action in ("owner_payments","owner_review_payment"):
@@ -395,6 +397,15 @@ class Portal:
             registered,signed_in,online=stats[0] if stats else (0,0,0)
             payload["owner_stats"]={"registered":registered,"signed_in":signed_in,"online":online}
         return json_response(payload)
+
+    async def owner_premium_mode(self,acct,data):
+        if self.owner_id<=0 or acct["uid"]!=self.owner_id or acct.get("blocked",False):
+            return json_response({"error":"Owner only."},403)
+        enabled=data.get("premium_enabled")
+        if type(enabled) is not bool:
+            return json_response({"error":"Invalid premium mode."},400)
+        free=await set_free_mode(self.db,not enabled)
+        return json_response({"premium_enabled":not free,"free_mode":free})
 
     async def support(self,acct,data,action):
         owner=self.owner_id>0 and acct["uid"]==self.owner_id
@@ -962,7 +973,7 @@ class Portal:
     def attach(self,application):
         application.on_startup.append(self.push.start)
         application.on_cleanup.append(self.push.stop)
-        assets={"/cinema/music":("web_music.html","text/html"),"/cinema/music.js":("web_music.js","application/javascript"),"/cinema":("web_portal.html","text/html"),"/cinema/style.css":("web_portal.css","text/css"),"/cinema/app.js":("web_portal.js","application/javascript"),"/cinema/manifest.webmanifest":("web_manifest.json","application/manifest+json"),"/cinema/sw.js":("web_sw.js","application/javascript"),"/cinema/cover-music.webp":("cover_music.webp","image/webp"),"/cinema/cinema-entry.webp":("cinema_entry.webp","image/webp"),"/cinema/royal-hero.webp":("royal_hero.webp","image/webp"),"/cinema/icon-192.png":("jk_icon_192.png","image/png"),"/cinema/icon-512.png":("jk_icon_512.png","image/png")}
+        assets={"/cinema/music":("web_music.html","text/html"),"/cinema/music.js":("web_music.js","application/javascript"),"/cinema":("web_portal.html","text/html"),"/cinema/style.css":("web_portal.css","text/css"),"/cinema/app.js":("web_portal.js","application/javascript"),"/cinema/manifest.webmanifest":("web_manifest.json","application/manifest+json"),"/cinema/sw.js":("web_sw.js","application/javascript"),"/cinema/cover-music.webp":("cover_music.webp","image/webp"),"/cinema/cinema-entry.webp":("cinema_entry.webp","image/webp"),"/cinema/royal-hero.webp":("royal_hero.webp","image/webp"),"/cinema/royal-splash-192.png":("royal_splash_192.png","image/png"),"/cinema/royal-splash-512.png":("royal_splash_512.png","image/png"),"/cinema/icon-192.png":("jk_icon_192.png","image/png"),"/cinema/icon-512.png":("jk_icon_512.png","image/png")}
         async def asset(request):
             if request.path=="/cinema/music":
                 acct=await self.account(request)
@@ -1125,3 +1136,4 @@ async def set_owner_passcode(db,owner_uid,code):
         "ON CONFLICT(owner_uid) DO UPDATE SET password_hash=EXCLUDED.password_hash RETURNING owner_uid) "
         "DELETE FROM web_sessions s USING web_accounts a,saved x WHERE s.account_id=a.id AND a.telegram_uid=x.owner_uid",
         (owner_uid,encoded))
+
