@@ -14,7 +14,45 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 from index_wizard import classify_message
 
 MTPROTO_BATCH_SIZE = 100
-MTPROTO_BATCH_DELAY = 0.15
+MTPROTO_BATCH_DELAY = 2.0
+PROGRESS_INTERVAL = 20.0
+
+class ProgressTarget:
+    """One chat message, with independent backoff and deleted-message recovery."""
+    def __init__(self, bot, chat_id, message=None):
+        self.bot=bot
+        self.chat_id=chat_id
+        self.message=message
+        self.retry_at=0.0
+        self.last_warning=0.0
+
+    async def update(self,text,markup):
+        from telegram.error import BadRequest, Forbidden, RetryAfter
+        now=time.monotonic()
+        if now<self.retry_at:return
+        try:
+            if self.message:
+                try:
+                    await asyncio.wait_for(self.message.edit_text(text,reply_markup=markup),timeout=8)
+                    return
+                except BadRequest as exc:
+                    detail=str(exc).casefold()
+                    if "message is not modified" in detail:return
+                    if not any(word in detail for word in ("message to edit not found","message can't be edited","message can not be edited","message_id_invalid")):
+                        raise
+                    # A cleanup job or user may have removed the original confirmation.
+                    self.message=None
+            self.message=await asyncio.wait_for(self.bot.send_message(int(self.chat_id),text,reply_markup=markup),timeout=8)
+        except RetryAfter as exc:
+            value=exc.retry_after
+            seconds=value.total_seconds() if hasattr(value,"total_seconds") else float(value)
+            self.retry_at=time.monotonic()+max(1,seconds+1)
+        except Exception as exc:
+            self.retry_at=time.monotonic()+(300 if isinstance(exc,Forbidden) else 60)
+            if not self.last_warning or now-self.last_warning>=300:
+                logging.warning("Index progress unavailable (%s); indexing checkpoint unaffected",type(exc).__name__)
+                self.last_warning=now
+
 
 
 def thumbnail_file_id(media):
@@ -38,8 +76,8 @@ async def history_worker(c, first, last, sql, channel, log_channel, access, admi
     paused = False
     stopped = False
     cancelled_by_shutdown = False
-    progress = progress_message
-    log_progress = None
+    progress = ProgressTarget(c.bot,admin_id,progress_message)
+    log_progress = ProgressTarget(c.bot,log_channel) if log_channel and str(log_channel)!=str(admin_id) else None
     mt = None
     connected = False
     api_id=os.getenv("API_ID","").strip()
@@ -56,9 +94,9 @@ async def history_worker(c, first, last, sql, channel, log_channel, access, admi
             await asyncio.sleep(min(1, max(0, end-time.monotonic())))
 
     async def progress_update(final=False):
-        nonlocal progress, log_progress, last_update
+        nonlocal last_update
         now = time.monotonic()
-        if not final and now-last_update < 6:
+        if not final and now-last_update < PROGRESS_INTERVAL:
             return
         last_update = now
         elapsed = int(now-started)
@@ -102,24 +140,8 @@ async def history_worker(c, first, last, sql, channel, log_channel, access, admi
             keyboard = []
         markup = InlineKeyboardMarkup(keyboard) if keyboard else None
 
-        # Edit the YES confirmation message in the owner's private chat.
-        try:
-            if progress:
-                await progress.edit_text(message,reply_markup=markup)
-            else:
-                progress = await c.bot.send_message(admin_id,message,reply_markup=markup)
-        except Exception:
-            logging.warning("Private index progress update failed")
-
-        # A separate log-channel mirror is optional; private progress never depends on it.
-        if log_channel and str(log_channel)!=str(admin_id):
-            try:
-                if log_progress:
-                    await log_progress.edit_text(message,reply_markup=markup)
-                else:
-                    log_progress = await c.bot.send_message(int(log_channel),message,reply_markup=markup)
-            except Exception:
-                logging.warning("Log channel index progress update failed")
+        # Private and log messages are best-effort and must not block indexing.
+        await asyncio.gather(progress.update(message,markup),*( [log_progress.update(message,markup)] if log_progress else []))
 
     def catalogue_row(msg):
         status,media,kind=classify_message(msg)
@@ -284,10 +306,11 @@ async def history_worker(c, first, last, sql, channel, log_channel, access, admi
         from pyrogram import Client
         from pyrogram.errors import FloodWait
         mt=Client("jk-bot-history",api_id=int(api_id),api_hash=api_hash,
-                  bot_token=os.environ["BOT_TOKEN"],in_memory=True,no_updates=True)
+                  bot_token=os.environ["BOT_TOKEN"],in_memory=True,no_updates=True,sleep_threshold=0)
         await mt.start()
         connected=True
 
+        batch_delay=MTPROTO_BATCH_DELAY
         # Scan the exact inclusive message-ID range in batches, including deleted IDs.
         while cursor <= last:
             if should_stop():
@@ -304,10 +327,15 @@ async def history_worker(c, first, last, sql, channel, log_channel, access, admi
                     messages=await mt.get_messages(int(channel),requested)
                     break
                 except FloodWait as exc:
-                    counts["errors"]+=1
-                    failure="Telegram rate limit; waiting before retry"
+                    # Never circumvent Telegram FloodWait. Back off subsequent batches too,
+                    # otherwise every successful batch can trigger another immediate flood.
+                    seconds=max(1,int(exc.value)+1)
+                    batch_delay=max(batch_delay,min(60.0,seconds))
+                    failure=f"Telegram rate limit; waiting {seconds}s before retry"
+                    logging.info("History index waiting %ss; checkpoint remains at %s",seconds,cursor)
                     await progress_update()
-                    await wait_interruptibly(max(1,int(exc.value)+1))
+                    await wait_interruptibly(seconds)
+                    if attempt==3:counts["errors"]+=1
                 except Exception as exc:
                     counts["errors"]+=1
                     failure=type(exc).__name__
@@ -334,7 +362,8 @@ async def history_worker(c, first, last, sql, channel, log_channel, access, admi
             failure=""
             await progress_update()
             if cursor<=last:
-                await wait_interruptibly(MTPROTO_BATCH_DELAY)
+                await wait_interruptibly(batch_delay)
+                batch_delay=max(MTPROTO_BATCH_DELAY,batch_delay*0.9)
     except asyncio.CancelledError:
         cancelled_by_shutdown=True
         raise
@@ -364,3 +393,4 @@ async def history_worker(c, first, last, sql, channel, log_channel, access, admi
             c.bot_data.pop("index_job",None)
             c.bot_data["index_running"]=False
             c.bot_data.pop("resume_task",None)
+

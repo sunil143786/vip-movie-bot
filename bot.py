@@ -4854,6 +4854,8 @@ async def auto_resume_index(app):
     """Recover from deploy/restart without resetting a durable checkpoint."""
     from types import SimpleNamespace
     ctx=SimpleNamespace(bot=app.bot,bot_data=app.bot_data)
+    # Let HTTP health checks and Telegram webhook startup settle first.
+    await asyncio.sleep(20)
     while True:
         try:
             rows=await db_query("SELECT channel,transport,job_key FROM index_checkpoint WHERE id=1 AND resume_enabled AND NOT paused AND next_id<=last_id")

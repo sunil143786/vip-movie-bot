@@ -558,7 +558,7 @@ class StreamService:
             return response
 
 
-def create_web_app(ptb,service,secret,factory=None,catalogue=None,portal=None):
+def create_web_app(ptb,service,secret,factory=None,catalogue=None,portal=None,webhook_ready=None):
     async def health(request):
         return web.Response(text="OK")
 
@@ -566,6 +566,8 @@ def create_web_app(ptb,service,secret,factory=None,catalogue=None,portal=None):
         presented=request.headers.get("X-Telegram-Bot-Api-Secret-Token","")
         if not secret or not hmac.compare_digest(secret.encode(),presented.encode()):
             raise web.HTTPForbidden()
+        if webhook_ready is not None and not webhook_ready.is_set():
+            raise web.HTTPServiceUnavailable(text="Telegram worker is starting; retry shortly.")
         try:
             from telegram import Update
             payload=await request.json()
@@ -586,8 +588,8 @@ def create_web_app(ptb,service,secret,factory=None,catalogue=None,portal=None):
             exc.headers["Referrer-Policy"]="no-referrer"
             exc.headers["X-Robots-Tag"]="noindex, nofollow"
             raise
-        except Exception:
-            logging.warning("Browser or webhook request failed")
+        except Exception as exc:
+            logging.warning("Browser or webhook request failed (%s)",type(exc).__name__)
             raise web.HTTPServiceUnavailable(text="Service temporarily unavailable.",headers={
                 "Cache-Control":"private, no-store","Referrer-Policy":"no-referrer","X-Robots-Tag":"noindex, nofollow"}) from None
 
@@ -608,6 +610,31 @@ def create_web_app(ptb,service,secret,factory=None,catalogue=None,portal=None):
     return application
 
 
+async def register_webhook(bot,secret,stop):
+    """A transient Telegram outage must not shut down the HTTP listener."""
+    delay=2
+    while not stop.is_set():
+        try:
+            ok=await bot.set_webhook(
+                url=browser_base()+"/telegram",secret_token=secret,drop_pending_updates=False,
+                allowed_updates=["message","edited_message","callback_query","channel_post","chat_join_request","chat_member","my_chat_member","pre_checkout_query"])
+            if ok is False:raise RuntimeError("Webhook not registered")
+            logging.info("Telegram webhook registered")
+            return
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            retry_after=getattr(exc,"retry_after",0)
+            if hasattr(retry_after,"total_seconds"):retry_after=retry_after.total_seconds()
+            wait=max(delay,float(retry_after or 0)+1)
+            logging.warning("Telegram webhook registration failed (%s); retrying in %ss",type(exc).__name__,wait)
+            try:
+                await asyncio.wait_for(stop.wait(),timeout=wait)
+            except asyncio.TimeoutError:
+                pass
+            delay=min(delay*2,60)
+
+
 async def run_webhook_and_media(ptb,sql,admin_id,startup,shutdown):
     """Use the existing Koyeb HTTPS webhook and port with extra browser routes."""
     secret=os.environ["WEBHOOK_SECRET"]
@@ -623,14 +650,21 @@ async def run_webhook_and_media(ptb,sql,admin_id,startup,shutdown):
         ptb.bot_data["group_clone_factory"]=factory
     catalogue=mini_app.Catalogue(ptb.bot,sql,admin_id,os.environ["BOT_TOKEN"],browser_base(),service) if mini_app.configured(browser_base()) else None
     portal=web_portal.Portal(ptb.bot,sql,browser_base(),service) if web_portal.enabled(browser_base()) else None
-    web_app=create_web_app(ptb,service,secret,factory,catalogue,portal)
+    webhook_ready=asyncio.Event()
+    web_app=create_web_app(ptb,service,secret,factory,catalogue,portal,webhook_ready)
     runner=web.AppRunner(web_app,access_log=None,shutdown_timeout=5)
     stop=asyncio.Event()
     loop=asyncio.get_running_loop()
     for sig in (signal.SIGINT,signal.SIGTERM):
         loop.add_signal_handler(sig,stop.set)
     initialized=False
+    webhook_task=None
     try:
+        # Database setup is complete before this function. Start HTTP before
+        # Telegram's network initialization and optional startup operations.
+        await runner.setup()
+        await web.TCPSite(runner,"0.0.0.0",int(os.getenv("PORT","8000"))).start()
+        logging.info("HTTP listener ready")
         await ptb.initialize()
         initialized=True
         if service is not None:
@@ -638,21 +672,14 @@ async def run_webhook_and_media(ptb,sql,admin_id,startup,shutdown):
             ptb.bot_data["stream_server"]=True
         await startup(ptb)
         await ptb.start()
-        await runner.setup()
-        await web.TCPSite(runner,"0.0.0.0",int(os.getenv("PORT","8000"))).start()
-        for attempt in range(5):
-            try:
-                await ptb.bot.set_webhook(
-                    url=browser_base()+"/telegram",
-                    secret_token=secret,drop_pending_updates=False,
-                    allowed_updates=["message","edited_message","callback_query","channel_post","chat_join_request","chat_member","my_chat_member","pre_checkout_query"])
-                break
-            except Exception:
-                if attempt==4:
-                    raise
-                await asyncio.sleep(2**attempt)
+        webhook_ready.set()
+        webhook_task=asyncio.create_task(register_webhook(ptb.bot,secret,stop))
         await stop.wait()
     finally:
+        webhook_ready.clear()
+        if webhook_task is not None:
+            webhook_task.cancel()
+            await asyncio.gather(webhook_task,return_exceptions=True)
         await runner.cleanup()
         if ptb.running:
             await ptb.stop()
@@ -665,3 +692,4 @@ async def run_webhook_and_media(ptb,sql,admin_id,startup,shutdown):
             await ptb.shutdown()
         for sig in (signal.SIGINT,signal.SIGTERM):
             loop.remove_signal_handler(sig)
+
