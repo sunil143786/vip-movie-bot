@@ -136,8 +136,6 @@ ADMIN_SECTIONS = (
         ("fsubon", "", "Enable Force Subscribe"),
         ("fsuboff", "", "Disable Force Subscribe"),
         ("fsublist", "", "List required channels and setup status"),
-        ("groupfilteron", "", "Re-enable auto-filter in the current group (group administrator)"),
-        ("groupfilteroff", "", "Disable auto-filter in the current group (group administrator)"),
         ("groupguard", "[on/off | FEATURE on/off]", "Manage group spam, links, bad words, smart search and activity (group admins)"),
         ("groupbad", "[list/add/remove WORD]", "Manage exact blocked words in the current group"),
         ("grouptop", "", "Show weekly active members (group admin)"),
@@ -325,4 +323,5 @@ async def sync_menus(bot, admin_id, delegate_ids=()):
     if not all(result is True for result in results):
         logging.warning("One or more Telegram command menus could not be updated")
     return all(result is True for result in results)
+
 

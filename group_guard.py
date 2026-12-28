@@ -50,7 +50,7 @@ async def settings(c,db,chat,excluded):
 
 def smart_enabled(c,chat):
     cached=getattr(c,"bot_data",{}).get("guard_settings_cache",{}).get(chat)
-    return bool(cached and cached[0]>time.monotonic() and cached[1] and cached[1][0] and cached[1][4])
+    return bool(cached and cached[0]>time.monotonic() and cached[1] and cached[1][4])
 
 
 def has_link(message,text):
@@ -254,3 +254,4 @@ async def command(u,c,db,excluded):
         await m.reply_text("✅ "+action.title()+" completed." + (" (10 minutes)" if action=="mute" else ""))
     except Exception:
         await m.reply_text("Action failed. Give the bot the required group admin permissions.")
+

@@ -36,7 +36,7 @@ import member_plus
 import sponsored_ads
 import developer_studio
 import group_clone
-from search_filters import FILTERS, PAGE_SIZE, build_where, filter_label
+from search_filters import FILTERS, PAGE_SIZE, build_where, filter_label, lookup_spelling
 from font_styles import generate_styles, MAX_FONT_TEXT, FONT_TTL
 from voice_generator import synthesize_voice, detect_language, validate_voice, VoiceError, VoiceBusy, MAX_VOICE_TEXT, VOICE_TTL, VOICE_LANGUAGES
 from index_wizard import WIZARD_TTL, message_id, parse_reference, first_after_skip, classify_message
@@ -512,7 +512,7 @@ async def commands_page(u,c):
     for page in help_catalog.command_pages(help_catalog.MEMBER_SECTIONS,"📋 MEMBER COMMANDS"):
         await m.reply_text(page,reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("⚙️ Features",callback_data="features")]]))
     if is_admin(u.effective_user.id):
-        note="Button settings: /admin → Extra Features (Anti Spam, Custom Caption, Free Trial, Refer & Earn), Bot Management (welcome text/notices, database alerts, custom broadcast). Group filter commands must be used in the group."
+        note="Button settings: /admin → Extra Features (Anti Spam, Custom Caption, Free Trial, Refer & Earn), Bot Management (welcome text/notices, database alerts, custom broadcast). Group movie search is automatic; moderation commands must be used in the group."
         for page in help_catalog.command_pages(help_catalog.admin_sections(u.effective_user.id==ADMIN),"🛠 ADMIN COMMANDS",note):
             await m.reply_text(page,reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("⚙️ Admin Panel",callback_data="adm:refresh")]]))
 
@@ -739,9 +739,9 @@ async def start(u,c):
         if enabled:
             vip_reactions.for_update(u,c,"welcome",db_query)
         await u.effective_message.reply_text(
-            "✅ Group auto-filter ON. Type a title directly; receive matching files in private chat." if enabled else
-            "Group auto-filter is OFF. Ask a group administrator if you want to enable it.",
-            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Open Bot",url=f"https://t.me/{c.bot.username}")]]))
+            "✅ Type a movie or series title directly. No setup command needed." if enabled else
+            "This database, log or storage chat is excluded from auto-filter.",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🎬 MOVIE APP LINK",url=f"https://t.me/{c.bot.username}?start=movieapp")]]))
         return
     if getattr(c,"user_data",None) is not None:
         c.user_data.pop("font_until",None)
@@ -758,6 +758,9 @@ async def start(u,c):
     if new:
         await log_member_event(c,u.effective_user,"new",joined_at,referred=ref is not None)
         await operations.notify_registration(c,ADMIN,uid)
+    if u.message and c.args and c.args[0]=="movieapp":
+        await movie_app_page(u,c)
+        return
     if u.message and c.args and c.args[0]=="premium":
         await plans_command(u,c)
         return
@@ -871,31 +874,12 @@ def _uncached_search_result(mode,name,page,selections,strict=False,suggest=True)
     suggestions=[]
     # Do not suggest a different title simply because a selected filter has no matches.
     if suggest and not strict and not total and all(v=="all" for v in selections.values()) and terms and len("".join(terms))>=3:
-        from difflib import SequenceMatcher
-        candidates=sql("SELECT DISTINCT name FROM catalogue WHERE (%s='all' OR access=%s) AND name IS NOT NULL ORDER BY name LIMIT 5000",(mode,mode))
-        query=" ".join(terms)
-        scores={}
-        seen=set()
-        for (candidate,) in candidates:
-            words=re.findall(r"[^\W_]+",candidate.casefold())
-            for offset in range(min(5,len(words))):
-                for length in range(max(1,len(terms)-1),len(terms)+2):
-                    phrase=" ".join(words[offset:offset+length])
-                    if not phrase or phrase in seen:
-                        continue
-                    seen.add(phrase)
-                    matchers=(SequenceMatcher(None,query,phrase,autojunk=False),
-                              SequenceMatcher(None,query.replace(" ",""),phrase.replace(" ",""),autojunk=False))
-                    score=max((matcher.ratio() for matcher in matchers if matcher.quick_ratio()>=0.65),default=0)
-                    if score>=0.65:
-                        scores[phrase]=max(score,scores.get(phrase,0))
-        ranked=sorted(scores,key=lambda p:(-scores[p],p))
-        suggestions=ranked[:3]
-        if ranked and scores[ranked[0]]>=(0.86 if suggest=="group" else 0.75) and (len(ranked)==1 or scores[ranked[0]]-scores[ranked[1]]>=(0.10 if suggest=="group" else 0.06)):
-            fixed_where,fixed_args=build_where(mode,ranked[0],selections)
+        fixed,suggestions=lookup_spelling(sql,mode,terms,group=suggest=="group")
+        if fixed:
+            fixed_where,fixed_args=build_where(mode,fixed,selections)
             fixed_total=sql("SELECT COUNT(*) FROM catalogue WHERE "+fixed_where,fixed_args)[0][0]
             if fixed_total:
-                corrected=ranked[0]
+                corrected=fixed
                 where,args,total=fixed_where,fixed_args,fixed_total
     pages=max(1,(total+PAGE_SIZE-1)//PAGE_SIZE)
     page=max(0,min(page,pages-1))
@@ -1806,7 +1790,7 @@ async def listing(m,c,mode="all",name="",page=0,edit=False,quality="all",languag
             nav.append(InlineKeyboardButton("ɴᴇxᴛ ⪼",callback_data=f"pg:{key}:{page+1}"))
         keys.append(nav)
         if m.chat.type!="private":
-            keys.append([InlineKeyboardButton("Open Bot",url=f"https://t.me/{c.bot.username}")])
+            keys.append([InlineKeyboardButton("🎬 MOVIE APP LINK",url=f"https://t.me/{c.bot.username}?start=movieapp")])
         if corrected:
             text+="\n\n✨ Smart correction: "+escape(corrected[:150])
         elif not rows and suggestions:
@@ -2335,6 +2319,8 @@ async def buttons(u,c):
             await verification_help(u,c,batch_key=key)
     elif d.startswith("batchget:"):
         await deliver_batch(u,c,d.split(":",1)[1])
+    elif d=="movieapp:refresh":
+        await movie_app_page(u,c,edit=True)
     elif d=="home":
         await start(u,c)
     elif d=="features":
@@ -2733,10 +2719,8 @@ async def deliver_file(u,c,movie_id,batch_key=None):
 def group_filter_enabled(chat_id):
     if chat_id in CLEANUP_EXCLUDED:
         return False
-    # Unconfigured groups (including groups that already had the bot) are ON.
-    # An explicit OFF setting is persistent across updates and re-joins.
-    rows=sql("SELECT COALESCE((SELECT enabled FROM filter_groups WHERE id=%s),TRUE) "
-             "AND NOT EXISTS(SELECT 1 FROM index_channels WHERE id=%s)",(chat_id,chat_id))
+    # No enable command is needed; database, log and storage chats stay excluded.
+    rows=sql("SELECT NOT EXISTS(SELECT 1 FROM index_channels WHERE id=%s)",(chat_id,))
     return bool(rows and rows[0][0])
 
 
@@ -2777,10 +2761,10 @@ async def welcome_group_members(c,chat,members,date=None,checked=False):
               "✨ Jai Shree Krishna, "+", ".join(names[i:i+10])+"!\n"
               f"🎉 Welcome to <b>{group_title}</b>.\n\n"
               "🎬 Send a movie or series name to search.\n"
-              "💎 Open the bot for VIP and more features.")
+              "📱 Open Movie App Link for streaming, downloads and music.")
         try:
             await c.bot.send_message(chat.id,text,parse_mode="HTML",
-                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("💎 OPEN JK VIP BOT",url=f"https://t.me/{c.bot.username}?start=start",style="success")]]))
+                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🎬 MOVIE APP LINK",url=f"https://t.me/{c.bot.username}?start=movieapp",style="success")]]))
         except Exception:
             logging.warning("New member welcome could not be delivered")
 
@@ -2816,44 +2800,15 @@ async def bot_group_membership(u,c):
         return
     await db_query("INSERT INTO filter_groups(id,enabled,delete_members) VALUES (%s,TRUE,FALSE) ON CONFLICT(id) DO NOTHING",(chat_id,))
     try:
-        await c.bot.send_message(chat_id,"✅ Auto-filter ON • Type a title directly to search. "
-            "Open matching results to receive files privately. No enable command needed.\n"
-            "If plain text is not detected, a group admin can make the bot admin, or the bot owner can disable Group Privacy in BotFather. "
-            "Group admins can use /groupfilteroff to stop filtering.")
+        await c.bot.send_message(chat_id,
+            "👑 JK CINEMA CLUB • WELCOME\n\n"
+            "🎬 Movie & Series search is ready!\n"
+            "🔎 Type a movie name directly — no command needed.\n"
+            "📱 Open Movie App Link for streaming, downloads and music.\n\n"
+            "If ordinary messages are not detected, a group admin can make the bot admin or the bot owner can disable Group Privacy in BotFather.",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🎬 MOVIE APP LINK",url=f"https://t.me/{c.bot.username}?start=movieapp")]]))
     except Exception:
         logging.warning("Group auto-filter welcome could not be delivered")
-
-
-async def group_settings(u,c):
-    m=u.effective_message
-    chat=u.effective_chat
-    uid=getattr(u.effective_user,"id",None)
-    if chat.type not in ("group","supergroup"):
-        if is_admin(uid):
-            await m.reply_text("Use this command in your group. New groups are already enabled automatically.")
-        raise ApplicationHandlerStop
-    if not uid or getattr(m,"sender_chat",None):
-        raise ApplicationHandlerStop
-    # A group member can search but only that group's administrator can
-    # change its settings. This command never grants global bot admin rights.
-    try:
-        member=await c.bot.get_chat_member(chat.id,uid)
-    except Exception:
-        await m.reply_text("Could not verify group administrator permissions.")
-        raise ApplicationHandlerStop
-    if member.status not in ("administrator","creator"):
-        await m.reply_text("Only this group's administrators can change its filter setting.")
-        raise ApplicationHandlerStop
-    if chat.id in CLEANUP_EXCLUDED or await db_query("SELECT 1 FROM index_channels WHERE id=%s",(chat.id,)):
-        await m.reply_text("Filtering cannot be enabled in a database, log or storage chat.")
-        raise ApplicationHandlerStop
-    enabled=m.text.split()[0].split("@")[0].lower()=="/groupfilteron"
-    await db_query("INSERT INTO filter_groups(id,enabled,delete_members) VALUES (%s,%s,FALSE) "
-                   "ON CONFLICT(id) DO UPDATE SET enabled=EXCLUDED.enabled",(chat.id,enabled))
-    if not enabled:
-        await db_query("DELETE FROM pending_deletes WHERE chat=%s",(chat.id,))
-    await m.reply_text("✅ Group auto-filter ON. Send a title directly." if enabled else "Group auto-filter and scheduled group cleanup OFF.")
-    raise ApplicationHandlerStop
 
 
 async def group_guard_message(u,c):
@@ -2890,8 +2845,8 @@ async def group_search(u,c):
         if banned or maintenance:
             return
     # Ordinary conversation should not cause 'no results' spam or be deleted.
-    # Fuzzy lookup is opt-in per group; require a short title-like query and
-    # high-confidence unambiguous matches, then keep unmatched chatter silent.
+    # Smart search runs independently of moderation; honor explicit smart OFF.
+    # Require title-like queries and keep unmatched conversation silent.
     smart=group_guard.smart_enabled(c,u.effective_chat.id) and 4<=len(name)<=50 and len(name.split())<=4
     if smart and name.casefold() in {"hello","thanks","thank you","good morning","good night","kaise ho","kya hua","good evening"}:
         smart=False
@@ -4723,6 +4678,51 @@ async def maintenance_worker(app):
             logging.warning("Operations maintenance unavailable")
         await asyncio.sleep(300)
 
+async def movie_app_page(u,c,edit=False):
+    """Public cinema promo with actual indexed-file count and current access mode."""
+    if not vip_features.private(u):
+        return
+    link=web_portal.url(media_stream.browser_base())
+    if not link:
+        await u.effective_message.reply_text("JK Cinema website is temporarily unavailable.")
+        return
+    count_text="Temporarily unavailable"
+    free=None
+    try:
+        rows=await db_query("SELECT (SELECT COUNT(*) FROM catalogue WHERE file_id IS NOT NULL AND file_id<>'' AND kind IN ('video','document') AND file_size>0), (SELECT free_mode FROM web_access_settings WHERE id=1)")
+        if rows:
+            count_text=f"{int(rows[0][0]):,}"
+            free=rows[0][1]
+    except Exception:
+        logging.warning("Movie app live count unavailable")
+    access=("✅ Unlimited free movie & series access" if free is True else
+            f"✅ Free access: {daily_quota.LIMIT} files/day after required verification\n💎 VIP: unlimited file access" if free is False else
+            "✅ Free account • Current access limits shown on website")
+    text=("👑 <b>JK CINEMA CLUB</b> 👑\n━━━━━━━━━━━━━━━━━━\n"
+          "🎬 <b>Movies, Web Series &amp; Music</b>\n"
+          "🟢 <b>LIVE MOVIE &amp; SERIES FILES:</b> "+count_text+"\n\n"
+          "▶️ Watch online • 📥 Direct download\n"
+          "✨ HD qualities &amp; language selection\n"
+          "📺 Season &amp; episode search • Continue Watching\n"
+          "🎵 Hindi, Bhojpuri &amp; more music\n"
+          +access+"\n\n"
+          "📱 <b>Telegram channel/group joining is not required.</b>\n"
+          "Create a free account and enjoy the available library.\n━━━━━━━━━━━━━━━━━━")
+    keys=InlineKeyboardMarkup([
+        [InlineKeyboardButton("🌐 OPEN MOVIE WEBSITE",url=link,style="success")],
+        [InlineKeyboardButton("📲 DOWNLOAD ANDROID APP",url="https://github.com/sunil143786/vip-movie-bot/releases/download/jk-cinema-android-v1.0/JK-Cinema.apk")],
+        [InlineKeyboardButton("🎵 MUSIC ZONE",url=link+"/music")],
+        [InlineKeyboardButton("↻ REFRESH LIVE COUNT",callback_data="movieapp:refresh"),InlineKeyboardButton("🏠 BACK",callback_data="home")]
+    ])
+    if edit and u.callback_query:
+        from telegram.error import BadRequest
+        try:await u.callback_query.message.edit_text(text,parse_mode="HTML",reply_markup=keys,disable_web_page_preview=True)
+        except BadRequest as exc:
+            if "message is not modified" not in str(exc).casefold():raise
+    else:
+        await u.effective_message.reply_text(text,parse_mode="HTML",reply_markup=keys,disable_web_page_preview=True)
+
+
 async def website_command(u,c):
     if not vip_features.private(u):
         return
@@ -5201,7 +5201,6 @@ def run_bot():
     app.add_handler(MessageHandler(filters.ChatType.PRIVATE & filters.COMMAND,support_reset_on_command),group=-4)
     app.add_handler(MessageHandler(filters.ChatType.GROUPS & (filters.UpdateType.MESSAGE | filters.UpdateType.EDITED_MESSAGE) & ~filters.StatusUpdate.ALL,group_guard_message),group=-4)
     app.add_handler(MessageHandler(filters.ChatType.PRIVATE & filters.User(admin_ids()) & ~filters.COMMAND & ~filters.SUCCESSFUL_PAYMENT,index_wizard_input),group=-3)
-    app.add_handler(CommandHandler(["groupfilteron","groupfilteroff"],group_settings),group=-2)
     app.add_handler(CommandHandler(["groupguard","groupbad","grouptop","groupinactive","groupmod"],group_guard_command),group=-2)
     app.add_handler(PreCheckoutQueryHandler(stars_checkout),group=-2)
     app.add_handler(MessageHandler(filters.SUCCESSFUL_PAYMENT,stars_paid),group=-2)
