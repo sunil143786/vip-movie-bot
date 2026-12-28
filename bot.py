@@ -482,11 +482,74 @@ def advanced_menu(lang="en"):
     ])
 
 
+async def menu_reply(u,c,text,**kwargs):
+    """Edit a private navigation panel, never replace a delivered file or payment QR."""
+    from telegram.error import BadRequest
+    m=u.effective_message
+    q=getattr(u,"callback_query",None)
+    if q and getattr(u.effective_chat,"type",None)=="private":
+        message=q.message
+        photo_ids=c.user_data.setdefault("_menu_photo_ids",[])
+        message_id=getattr(message,"message_id",None)
+        photo=bool(getattr(message,"photo",None) and
+                   (message_id in photo_ids or "Jai Shree Krishna," in (getattr(message,"caption",None) or "")))
+        try:
+            if getattr(message,"text",None) is not None:
+                return await message.edit_text(text,**kwargs)
+            if photo and len(text.encode("utf-16-le"))//2<=1024:
+                caption_kwargs={k:v for k,v in kwargs.items() if k not in ("disable_web_page_preview","link_preview_options")}
+                result=await message.edit_caption(caption=text,**caption_kwargs)
+                if message_id not in photo_ids:
+                    photo_ids.append(message_id)
+                    del photo_ids[:-20]
+                return result
+        except BadRequest as exc:
+            error=str(exc).casefold()
+            if "message is not modified" in error:
+                return message
+            if not any(x in error for x in ("message can't be edited","message to edit not found","there is no text in the message","caption is too long","message is too long")):
+                raise
+    return await m.reply_text(text,**kwargs)
+
+
+class MenuMessageView:
+    """Adapter only for explicitly selected single-panel member routes."""
+    def __init__(self,u,c,back):
+        self._u,self._c,self._back=u,c,back
+
+    def __getattr__(self,name):
+        return getattr(self._u.effective_message,name)
+
+    async def reply_text(self,text,**kwargs):
+        markup=kwargs.get("reply_markup")
+        if markup is None or isinstance(markup,InlineKeyboardMarkup):
+            rows=[list(row) for row in markup.inline_keyboard] if markup else []
+            if not any(getattr(button,"callback_data",None) in ("home","advanced","plans","vf:cancel","mp:actors","features") and any(word in str(getattr(button,"text","")).casefold() for word in ("back","‹","main menu","home","वापस","cancel")) for row in rows for button in row):
+                rows.append([InlineKeyboardButton("🔙 Back",callback_data=self._back)])
+            kwargs["reply_markup"]=InlineKeyboardMarkup(rows)
+        return await menu_reply(self._u,self._c,text,**kwargs)
+
+
+class MenuUpdateView:
+    def __init__(self,u,c,back):
+        self._u=u
+        self.effective_message=MenuMessageView(u,c,back)
+
+    def __getattr__(self,name):
+        return getattr(self._u,name)
+
+
+def menu_view(u,c,back="advanced"):
+    if getattr(u,"callback_query",None) and getattr(u.effective_chat,"type",None)=="private":
+        return MenuUpdateView(u,c,back)
+    return u
+
+
 async def advanced_page(u,c):
     if not u.effective_user or not u.effective_chat or u.effective_chat.type!="private":
         return
     lang=await vip_features.lang_for(db_query,u.effective_user.id)
-    await u.effective_message.reply_text(
+    await menu_reply(u,c,
         vip_features.tr(lang,"⚡ Advanced Features","⚡ एडवांस सुविधाएँ"),
         reply_markup=advanced_menu(lang))
 
@@ -502,29 +565,38 @@ async def features_page(u,c):
     if getattr(u,"effective_user",None) and is_admin(u.effective_user.id):
         keys.append([InlineKeyboardButton("⚙️ Admin Panel",callback_data="adm:refresh")])
     keys.append([InlineKeyboardButton("🏠 Back",callback_data="home")])
-    await u.effective_message.reply_text(help_catalog.features_text(),reply_markup=InlineKeyboardMarkup(keys))
+    await menu_reply(u,c,help_catalog.features_text(),reply_markup=InlineKeyboardMarkup(keys))
 
 
-async def commands_page(u,c):
+async def commands_page(u,c,page=0):
     if not u.effective_user or not u.effective_chat:
         return
-    m=u.effective_message
     if u.effective_chat.type!="private":
-        await m.reply_text("Open the private bot to see the command list.",
+        await u.effective_message.reply_text("Open the private bot to see the command list.",
             reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Open Bot",url=f"https://t.me/{c.bot.username}")]]))
         return
-    for page in help_catalog.command_pages(help_catalog.MEMBER_SECTIONS,"📋 MEMBER COMMANDS"):
-        await m.reply_text(page,reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("⚙️ Features",callback_data="features")]]))
-    if is_admin(u.effective_user.id):
+    pages=help_catalog.command_pages(help_catalog.MEMBER_SECTIONS,"📋 MEMBER COMMANDS")
+    admin=is_admin(u.effective_user.id)
+    if admin:
         note="Button settings: /admin → Extra Features (Anti Spam, Custom Caption, Free Trial, Refer & Earn), Bot Management (welcome text/notices, database alerts, custom broadcast). Group movie search is automatic; moderation commands must be used in the group."
-        for page in help_catalog.command_pages(help_catalog.admin_sections(u.effective_user.id==ADMIN),"🛠 ADMIN COMMANDS",note):
-            await m.reply_text(page,reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("⚙️ Admin Panel",callback_data="adm:refresh")]]))
+        pages+=help_catalog.command_pages(help_catalog.admin_sections(u.effective_user.id==ADMIN),"🛠 ADMIN COMMANDS",note)
+    page=max(0,min(page,len(pages)-1))
+    nav=[]
+    if page>0:
+        nav.append(InlineKeyboardButton("‹ Previous",callback_data=f"cmdpage:{page-1}"))
+    if page+1<len(pages):
+        nav.append(InlineKeyboardButton("Next ›",callback_data=f"cmdpage:{page+1}"))
+    keys=[nav] if nav else []
+    if admin:
+        keys.append([InlineKeyboardButton("⚙️ Admin Panel",callback_data="adm:refresh")])
+    keys.append([InlineKeyboardButton("🔙 Back",callback_data="features")])
+    await menu_reply(u,c,pages[page]+f"\n\nPage {page+1}/{len(pages)}",reply_markup=InlineKeyboardMarkup(keys))
 
 
 async def about_page(u,c):
     if u.effective_chat.type!="private":
         return
-    await u.effective_message.reply_text(
+    await menu_reply(u,c,
         f"ℹ️ JK • ABOUT\n\nBot: @{c.bot.username}\n"
         "Auto-filter and authorized media catalogue.\n"
         "Secure verification, membership and channel indexing.",
@@ -882,6 +954,9 @@ async def start(u,c):
     # Only the private /start (and Home) menu is permanent. Deep-link
     # deliveries, group replies and all other responses retain normal cleanup.
     with chat_cleanup.keep_welcome():
+        if getattr(u,"callback_query",None):
+            await menu_reply(u,c,caption,parse_mode="HTML",reply_markup=home(c.bot.username,lang,cinema_site_url(uid)))
+            return
         photo=os.getenv("WELCOME_PHOTO_ID","").strip()
         if photo:
             try:
@@ -2259,11 +2334,15 @@ async def buttons(u,c):
         return
     if d.startswith("mp:"):
         reset_support(c)
-        await member_plus.route(u,c,db_query,admin_ids(),d)
+        page_action=d.split(":")[1]
+        view=menu_view(u,c) if page_action in ("requests","episodes","actors","reports","requestnew","follownew","actornew","actorfind","unfollow","actorremove") else u
+        await member_plus.route(view,c,db_query,admin_ids(),d)
         return
     if d.startswith("vf:"):
         reset_support(c)
-        await vip_features.route(u,c,db_query,d,STARS_PLANS,owner=is_admin(uid))
+        page_action=d.split(":")[1]
+        view=menu_view(u,c,"plans" if page_action in ("vip","coupon","redeem") else "advanced") if page_action in ("vip","coming","surprise","watchlist","history","redeem","details","coupon","cancel","search","language","lang","alerts","alerttoggle","historyclear","historytoggle","remove") else u
+        await vip_features.route(view,c,db_query,d,STARS_PLANS,owner=is_admin(uid))
         return
     if not (d in ("support","supportcancel") or d.startswith("supportreply:")):
         reset_support(c)
@@ -2429,6 +2508,10 @@ async def buttons(u,c):
         await q.message.reply_text("Video Screenshot has been removed.")
     elif d=="commands":
         await commands_page(u,c)
+    elif d.startswith("cmdpage:"):
+        page=d.split(":",1)[1]
+        if page.isascii() and page.isdecimal() and len(page)<=4:
+            await commands_page(u,c,int(page))
     elif d=="about":
         await about_page(u,c)
     elif d=="search":
@@ -2529,11 +2612,11 @@ async def buttons(u,c):
     elif d=="trending":
         rows=sql("SELECT c.id,c.name,COUNT(*) FROM movie_popularity p JOIN catalogue c ON c.id=p.movie_id WHERE p.day>=%s GROUP BY c.id,c.name ORDER BY COUNT(*) DESC,c.id DESC LIMIT 10",(int(time.time())//86400-6,))
         if not rows:
-            await q.message.reply_text("No trending files yet.",reply_markup=home(c.bot.username,site_url=cinema_site_url(uid)))
+            await menu_reply(u,c,"No trending files yet.",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Back",callback_data="advanced")]]))
         else:
-            await q.message.reply_text("Trending files • last 7 days",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(n[:65]+f" ({count})",callback_data=f"movie:{i}")] for i,n,count in rows]+[[InlineKeyboardButton("Home",callback_data="home")]]))
+            await menu_reply(u,c,"Trending files • last 7 days",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(n[:65]+f" ({count})",callback_data=f"movie:{i}")] for i,n,count in rows]+[[InlineKeyboardButton("🔙 Back",callback_data="advanced")]]))
     elif d=="requestmovie":
-        await member_plus.route(u,c,db_query,admin_ids(),"mp:requestnew")
+        await member_plus.route(menu_view(u,c),c,db_query,admin_ids(),"mp:requestnew")
     elif d.startswith("browser:"):
         parts=d.split(":")
         if len(parts)==3 and parts[1] in ("watch","download") and parts[2].isascii() and parts[2].isdecimal() and len(parts[2])<=18 and int(parts[2])>0:
@@ -2974,7 +3057,7 @@ async def plans_command(u,c):
     if qr_enabled and LOG_CHANNEL:
         keys.append([InlineKeyboardButton("🧾 Previous BharatPe receipt / UTR",callback_data="oldpayment")])
     keys.append([InlineKeyboardButton("💬 Payment Help",callback_data="payhelp"),InlineKeyboardButton("‹ Back",callback_data="home")])
-    await u.effective_message.reply_text(
+    await menu_reply(u,c,
         "👑 𝐕𝐈𝐏 • 𝐏𝐀𝐘𝐌𝐄𝐍𝐓 𝐂𝐋𝐔𝐁\n"
         "━━━━━━━━━━━━━━━━\n"
         "💎 Verification-free access\n"
@@ -2999,7 +3082,7 @@ async def star_plans_command(u,c):
     keys=[buttons[i:i+2] for i in range(0,len(buttons),2)]
     keys.append([InlineKeyboardButton("🏷️ Discount Coupon",callback_data="vf:coupon"),InlineKeyboardButton("💬 Payment Help",callback_data="payhelp")])
     keys.append([InlineKeyboardButton("‹ Back to Payment Methods",callback_data="plans")])
-    await u.effective_message.reply_text(
+    await menu_reply(u,c,
         "⭐ 𝐓𝐄𝐋𝐄𝐆𝐑𝐀𝐌 𝐒𝐓𝐀𝐑𝐒 • 𝐕𝐈𝐏\n"
         "━━━━━━━━━━━━━━━━\n"
         "Choose your VIP plan. D = days.\n"
@@ -3018,8 +3101,8 @@ async def payment_help(u,c):
         keys.append([InlineKeyboardButton("📲 BharatPe QR",callback_data="bharatpe",style="success")])
     if LOG_CHANNEL:
         keys.append([InlineKeyboardButton("🧾 Previous BharatPe receipt",callback_data="oldpayment")])
-    keys.append([InlineKeyboardButton("💬 Contact Support",callback_data="support")])
-    await u.effective_message.reply_text(
+    keys.append([InlineKeyboardButton("💬 Contact Support",callback_data="support"),InlineKeyboardButton("🔙 Back",callback_data="plans")])
+    await menu_reply(u,c,
         "💳 PAYMENT HELP\n\n"
         "1. Select Telegram Stars, then a VIP plan, and complete checkout.\n"
         "2. VIP activates after Telegram confirms the payment. Check My VIP.\n"
@@ -3055,7 +3138,7 @@ async def bharatpe_plans(u,c):
     keys=[buttons[i:i+2] for i in range(0,len(buttons),2)]
     keys.append([InlineKeyboardButton("⭐ Telegram Stars",callback_data="starplans"),InlineKeyboardButton("💬 Payment Help",callback_data="payhelp")])
     keys.append([InlineKeyboardButton("‹ Back to Payment Methods",callback_data="plans")])
-    await u.effective_message.reply_text(
+    await menu_reply(u,c,
         "👑 𝐁𝐇𝐀𝐑𝐀𝐓𝐏𝐄 • 𝐕𝐈𝐏\n━━━━━━━━━━━━━━━━\n"
         "Choose a duration to view its QR and exact rupee amount.\n"
         "🕒 VIP activates after manual admin approval, not on UTR submission.",
@@ -3128,7 +3211,7 @@ async def previous_payment_help(u,c):
             [InlineKeyboardButton("💬 Payment Support",callback_data="support")],
             [InlineKeyboardButton("‹ Back to VIP Plans",callback_data="plans")],
         ]
-        await u.effective_message.reply_text(
+        await menu_reply(u,c,
             "🧾 𝐉𝐊 • 𝐏𝐀𝐘𝐌𝐄𝐍𝐓 𝐑𝐄𝐕𝐈𝐄𝐖\n━━━━━━━━━━━━━━━━\n"
             "✅ Already paid?\n"
             "🔢 Send your actual 12-digit UTR if you already selected a plan.\n"
@@ -3138,7 +3221,7 @@ async def previous_payment_help(u,c):
         return
     keys=[[InlineKeyboardButton(f"{days} days • ₹{price}",callback_data=f"utrplan:{plan}")] for plan,price,days in sql("SELECT name,price,days FROM plans ORDER BY days")]
     keys.append([InlineKeyboardButton("⭐ Buy Premium with Stars",callback_data="plans")])
-    await u.effective_message.reply_text("🧾 𝐉𝐊 • 𝐏𝐑𝐄𝐕𝐈𝐎𝐔𝐒 𝐏𝐀𝐘𝐌𝐄𝐍𝐓\n━━━━━━━━━━━━━━━━\n💳 Already paid via BharatPe?\n1. Select your previously paid plan.\n2. Send the actual 12-digit UTR.\n3. Wait for admin approval.\n\nThis menu reviews existing payments, not a new purchase.",reply_markup=InlineKeyboardMarkup(keys))
+    await menu_reply(u,c,"🧾 𝐉𝐊 • 𝐏𝐑𝐄𝐕𝐈𝐎𝐔𝐒 𝐏𝐀𝐘𝐌𝐄𝐍𝐓\n━━━━━━━━━━━━━━━━\n💳 Already paid via BharatPe?\n1. Select your previously paid plan.\n2. Send the actual 12-digit UTR.\n3. Wait for admin approval.\n\nThis menu reviews existing payments, not a new purchase.",reply_markup=InlineKeyboardMarkup(keys))
 
 
 async def search(u,c):
@@ -3239,18 +3322,21 @@ async def support_begin(u,c):
         await u.effective_message.reply_text("Finish the index request or use /indexcancel first.")
         return
     support_mode(c)
-    await u.effective_message.reply_text(
+    await menu_reply(u,c,
         "💬 SUPPORT • NEW TICKET\n\nType your question below. It will be sent privately to the bot administrator. "
         "You will receive a ticket number after successful delivery. The admin can reply here.\n\n"
         "📝 Example: Hello Admin, mera verification link open nahi ho raha hai. Please help.\n"
         "Follow-up mein purana ticket number likhein.\n\nDo not send passwords, OTPs or card details.",
-        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("✖ Cancel",callback_data="supportcancel")]]))
+        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Back",callback_data="supportcancel")]]))
 
 
 async def support_cancel(u,c):
     if not support_private(u):
         return
     reset_support(c)
+    if getattr(u,"callback_query",None):
+        await start(u,c)
+        return
     await u.effective_message.reply_text("Support closed. Send a movie title to search or use /support again.")
 
 
@@ -3441,7 +3527,7 @@ async def reel_menu(u,c):
     vip_features.clear_state(c)
     for key in ("font_until","voice_until","voice_lang"):
         c.user_data.pop(key,None)
-    await u.effective_message.reply_text(REEL_HELP,disable_web_page_preview=True,
+    await menu_reply(u,c,REEL_HELP,disable_web_page_preview=True,
         reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("‹ Back",callback_data="home")]]))
 
 
@@ -3715,9 +3801,9 @@ async def premium_tool_access(u,c,tool):
     c.user_data.pop("voice_until",None)
     c.user_data.pop("voice_lang",None)
     c.user_data.pop("ai_photo",None)
-    await u.effective_message.reply_text(
+    await menu_reply(u,c,
         f"💎 {tool} is available only to active Premium members.",
-        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("💎 Buy Premium",callback_data="plans")]]))
+        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("💎 Buy Premium",callback_data="plans"),InlineKeyboardButton("🔙 Back",callback_data="advanced")]]))
     return False
 
 
@@ -3732,15 +3818,18 @@ async def font_begin(u,c):
     c.user_data.pop("voice_lang",None)
     c.user_data.pop("ai_photo",None)
     c.user_data["font_until"]=time.time()+FONT_TTL
-    await u.effective_message.reply_text(
+    await menu_reply(u,c,
         f"✍️ STYLISH FONT GENERATOR\n\nSend your name or text (up to {MAX_FONT_TEXT} characters).\nFor example: Jaynath VIP\nUse /fontcancel to go back.",
-        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Cancel",callback_data="fontcancel")]]))
+        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Back",callback_data="fontcancel")]]))
 
 
 async def font_cancel(u,c):
     if u.effective_chat.type!="private":
         return
     c.user_data.pop("font_until",None)
+    if getattr(u,"callback_query",None):
+        await advanced_page(u,c)
+        return
     await u.effective_message.reply_text("Font mode closed. Send a title to search or /font to style text.")
 
 
@@ -3791,11 +3880,11 @@ async def voice_begin(u,c):
     c.user_data.pop("voice_until",None)
     c.user_data.pop("voice_lang",None)
     c.user_data.pop("ai_photo",None)
-    await u.effective_message.reply_text(
+    await menu_reply(u,c,
         "🔊 TEXT TO VOICE\n\nChoose your voice language.",
         reply_markup=InlineKeyboardMarkup([
             [InlineKeyboardButton("🇮🇳 Hindi",callback_data="voicelang:hi"),InlineKeyboardButton("🇬🇧 English",callback_data="voicelang:en")],
-            [InlineKeyboardButton("Cancel",callback_data="voicecancel")]]))
+            [InlineKeyboardButton("🔙 Back",callback_data="voicecancel")]]))
 
 
 async def voice_choose(u,c,language):
@@ -3808,9 +3897,9 @@ async def voice_choose(u,c,language):
     c.user_data.pop("ai_photo",None)
     c.user_data["voice_until"]=time.time()+VOICE_TTL
     c.user_data["voice_lang"]=language
-    await u.effective_message.reply_text(
+    await menu_reply(u,c,
         f"🔊 {VOICE_LANGUAGES[language]} voice\n\nSend your text (up to {MAX_VOICE_TEXT} characters).\nExample: {'नमस्ते दोस्तों' if language=='hi' else 'Welcome to VIP Cinema'}.\nUse /voicecancel to close.",
-        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Cancel",callback_data="voicecancel")]]))
+        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Back",callback_data="voicecancel")]]))
 
 
 async def voice_cancel(u,c):
@@ -3818,6 +3907,9 @@ async def voice_cancel(u,c):
         return
     c.user_data.pop("voice_until",None)
     c.user_data.pop("voice_lang",None)
+    if getattr(u,"callback_query",None):
+        await advanced_page(u,c)
+        return
     await u.effective_message.reply_text("Voice mode closed.")
 
 
@@ -5103,7 +5195,7 @@ async def vip_user_command(u,c):
 async def ops_user_action(u,c,action):
     if not operations.private(u):
         return
-    m=u.effective_message
+    m=menu_view(u,c).effective_message if action in ("last","recommend","leaderboard","feedback","announcements","ann_toggle") else u.effective_message
     uid=u.effective_user.id
     if action=="last":
         await operations.last_file(m,db_query,uid)
@@ -5199,7 +5291,7 @@ async def ops_command(u,c):
 async def extra_user_action(u,c,action):
     if not vip_features.private(u):
         return
-    m=u.effective_message
+    m=menu_view(u,c).effective_message if action in ("trial","refer","status") else u.effective_message
     uid=u.effective_user.id
     if action=="trial":
         await extras.trial_page(m,db_query,uid)

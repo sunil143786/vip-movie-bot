@@ -1,0 +1,86 @@
+import ast
+import unittest
+from pathlib import Path
+from types import SimpleNamespace as NS
+from unittest.mock import AsyncMock
+import sys
+from unittest.mock import patch
+try:
+    from telegram.error import BadRequest
+except ImportError:
+    class BadRequest(Exception):
+        pass
+
+ROOT=Path(__file__).resolve().parents[1]
+
+class NavigationTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        if "telegram.error" not in sys.modules:
+            modules=patch.dict(sys.modules,{"telegram":NS(error=NS(BadRequest=BadRequest)),"telegram.error":NS(BadRequest=BadRequest)})
+            modules.start()
+            self.addCleanup(modules.stop)
+        self.env=dict(InlineKeyboardButton=lambda text,**kw:(text,kw),InlineKeyboardMarkup=lambda keys:keys)
+        tree=ast.parse((ROOT/"bot.py").read_text())
+        names={"menu_reply","about_page","commands_page","menu_view","MenuMessageView","MenuUpdateView"}
+        exec(compile(ast.Module(body=[n for n in tree.body if isinstance(n,(ast.AsyncFunctionDef,ast.FunctionDef,ast.ClassDef)) and n.name in names],type_ignores=[]),"bot.py","exec"),self.env)
+        self.m=NS(text="Welcome",photo=(),caption=None,message_id=1,edit_text=AsyncMock(),
+                  edit_caption=AsyncMock(),reply_text=AsyncMock())
+        self.u=NS(effective_chat=NS(type="private"),callback_query=NS(message=self.m),effective_message=self.m,effective_user=NS(id=123))
+        self.c=NS(user_data={},bot=NS(username="ExampleBot"))
+
+    async def test_about_and_back_edit_same_message(self):
+        await self.env["about_page"](self.u,self.c)
+        self.assertIn("ABOUT",self.m.edit_text.await_args.args[0])
+        keys=self.m.edit_text.await_args.kwargs["reply_markup"]
+        self.assertEqual(keys[0][1][1]["callback_data"],"home")
+        await self.env["menu_reply"](self.u,self.c,"Welcome")
+        self.assertEqual(self.m.edit_text.await_args.args[0],"Welcome")
+        self.m.reply_text.assert_not_awaited()
+
+    async def test_command_creates_one_new_message(self):
+        self.u.callback_query=None
+        await self.env["menu_reply"](self.u,self.c,"Menu")
+        self.m.reply_text.assert_awaited_once_with("Menu")
+        self.m.edit_text.assert_not_awaited()
+
+    async def test_welcome_photo_preserved_for_navigation(self):
+        self.m.text=None
+        self.m.photo=(object(),)
+        self.m.caption="Jai Shree Krishna, Member!"
+        await self.env["menu_reply"](self.u,self.c,"About",disable_web_page_preview=True)
+        self.m.edit_caption.assert_awaited_once_with(caption="About")
+        self.m.caption="About"
+        await self.env["menu_reply"](self.u,self.c,"Welcome")
+        self.assertEqual(self.m.edit_caption.await_count,2)
+        self.m.reply_text.assert_not_awaited()
+
+    async def test_payment_photo_and_actual_file_not_overwritten(self):
+        self.m.text=None
+        self.m.photo=(object(),)
+        self.m.caption="QR PAYMENT"
+        await self.env["menu_reply"](self.u,self.c,"Payment Methods")
+        self.m.edit_caption.assert_not_awaited()
+        self.m.reply_text.assert_awaited_once()
+
+    async def test_duplicate_click_no_new_message(self):
+        self.m.edit_text.side_effect=BadRequest("Message is not modified")
+        await self.env["menu_reply"](self.u,self.c,"Menu")
+        self.m.reply_text.assert_not_awaited()
+
+    async def test_commands_are_paginated_in_place(self):
+        self.env.update(help_catalog=NS(MEMBER_SECTIONS=(),command_pages=lambda *a:["One","Two"]),is_admin=lambda uid:False)
+        await self.env["commands_page"](self.u,self.c,1)
+        self.assertIn("Two",self.m.edit_text.await_args.args[0])
+        self.assertIn("Page 2/2",self.m.edit_text.await_args.args[0])
+        self.m.reply_text.assert_not_awaited()
+
+    async def test_advanced_module_page_keeps_buttons_and_adds_back(self):
+        class Markup:
+            def __init__(self,keys): self.inline_keyboard=keys
+        self.env.update(InlineKeyboardMarkup=Markup,InlineKeyboardButton=lambda text,**kw:NS(text=text,**kw))
+        view=self.env["menu_view"](self.u,self.c)
+        await view.effective_message.reply_text("Profile",reply_markup=Markup([[NS(text="Refresh",callback_data="vf:vip")]]))
+        rows=self.m.edit_text.await_args.kwargs["reply_markup"].inline_keyboard
+        self.assertEqual(rows[0][0].callback_data,"vf:vip")
+        self.assertEqual(rows[-1][0].callback_data,"advanced")
+        self.m.reply_text.assert_not_awaited()
