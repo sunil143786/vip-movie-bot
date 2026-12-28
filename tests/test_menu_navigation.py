@@ -21,7 +21,7 @@ class NavigationTests(unittest.IsolatedAsyncioTestCase):
             self.addCleanup(modules.stop)
         self.env=dict(InlineKeyboardButton=lambda text,**kw:(text,kw),InlineKeyboardMarkup=lambda keys:keys)
         tree=ast.parse((ROOT/"bot.py").read_text())
-        names={"menu_reply","about_page","commands_page","menu_view","MenuMessageView","MenuUpdateView"}
+        names={"menu_reply","about_page","about_disclaimer","about_stats","commands_page","menu_view","MenuMessageView","MenuUpdateView"}
         exec(compile(ast.Module(body=[n for n in tree.body if isinstance(n,(ast.AsyncFunctionDef,ast.FunctionDef,ast.ClassDef)) and n.name in names],type_ignores=[]),"bot.py","exec"),self.env)
         self.m=NS(text="Welcome",photo=(),caption=None,message_id=1,edit_text=AsyncMock(),
                   edit_caption=AsyncMock(),reply_text=AsyncMock())
@@ -32,7 +32,8 @@ class NavigationTests(unittest.IsolatedAsyncioTestCase):
         await self.env["about_page"](self.u,self.c)
         self.assertIn("ABOUT",self.m.edit_text.await_args.args[0])
         keys=self.m.edit_text.await_args.kwargs["reply_markup"]
-        self.assertEqual(keys[0][1][1]["callback_data"],"home")
+        self.assertEqual(keys[-1][0][1]["callback_data"],"home")
+        self.assertIn("𝐌𝐑 𝐉𝐊",self.m.edit_text.await_args.args[0])
         await self.env["menu_reply"](self.u,self.c,"Welcome")
         self.assertEqual(self.m.edit_text.await_args.args[0],"Welcome")
         self.m.reply_text.assert_not_awaited()
@@ -83,4 +84,30 @@ class NavigationTests(unittest.IsolatedAsyncioTestCase):
         rows=self.m.edit_text.await_args.kwargs["reply_markup"].inline_keyboard
         self.assertEqual(rows[0][0].callback_data,"vf:vip")
         self.assertEqual(rows[-1][0].callback_data,"advanced")
+        self.m.reply_text.assert_not_awaited()
+
+    async def test_about_disclaimer_back(self):
+        await self.env["about_disclaimer"](self.u,self.c)
+        self.assertEqual(self.m.edit_text.await_args.kwargs["reply_markup"][-1][0][1]["callback_data"],"about")
+
+    async def test_stats_member_counts_owner_only(self):
+        import time
+        db=AsyncMock(side_effect=[[(234,)],[(234,)],[(18,3)]])
+        self.env.update(db_query=db,ADMIN=999,time=time)
+        await self.env["about_stats"](self.u,self.c)
+        text=self.m.edit_text.await_args.args[0]
+        self.assertIn("234",text)
+        self.assertNotIn("Registered bot users",text)
+        self.assertEqual(db.await_count,1)
+        self.u.effective_user.id=999
+        await self.env["about_stats"](self.u,self.c)
+        self.assertIn("Registered bot users: 18",self.m.edit_text.await_args.args[0])
+        self.assertIn("Active VIP: 3",self.m.edit_text.await_args.args[0])
+
+    async def test_new_welcome_photo_is_editable(self):
+        self.m.text=None
+        self.m.photo=(object(),)
+        self.m.caption="ᴄʀᴇᴀᴛᴇᴅ ʙʏ ᴍʀ ᴊᴋ"
+        await self.env["about_page"](self.u,self.c)
+        self.m.edit_caption.assert_awaited_once()
         self.m.reply_text.assert_not_awaited()

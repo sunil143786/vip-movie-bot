@@ -492,7 +492,7 @@ async def menu_reply(u,c,text,**kwargs):
         photo_ids=c.user_data.setdefault("_menu_photo_ids",[])
         message_id=getattr(message,"message_id",None)
         photo=bool(getattr(message,"photo",None) and
-                   (message_id in photo_ids or "Jai Shree Krishna," in (getattr(message,"caption",None) or "")))
+                   (message_id in photo_ids or any(marker in (getattr(message,"caption",None) or "") for marker in ("Jai Shree Krishna,","CREATED BY 𝐌𝐑 𝐉𝐊","ᴄʀᴇᴀᴛᴇᴅ ʙʏ ᴍʀ ᴊᴋ"))))
         try:
             if getattr(message,"text",None) is not None:
                 return await message.edit_text(text,**kwargs)
@@ -596,11 +596,65 @@ async def commands_page(u,c,page=0):
 async def about_page(u,c):
     if u.effective_chat.type!="private":
         return
+    from html import escape
+    username=escape(c.bot.username)
+    text=(
+        "<b>👑 𝐉𝐊 𝐂𝐈𝐍𝐄𝐌𝐀 𝐂𝐋𝐔𝐁 • ABOUT</b>\n\n"
+        "<blockquote>🚩 <b>जय श्री राम</b> 🚩\n\n"
+        f"🤖 <b>BOT:</b> @{username}\n"
+        "👨‍💻 <b>OWNER:</b> 𝐌𝐑 𝐉𝐊 ⚡\n"
+        "🛠 <b>TEAM:</b> JK Support\n"
+        '🔗 <b>PROJECT:</b> <a href="https://github.com/sunil143786/vip-movie-bot">GitHub</a>\n'
+        "🐍 <b>LIBRARY:</b> Python • PTB • Pyrofork\n"
+        "🌐 <b>LANGUAGES:</b> Hindi / English &amp; more\n"
+        "🗃 <b>DATABASE:</b> PostgreSQL\n"
+        "☁️ <b>HOSTING:</b> Koyeb\n"
+        "🟢 <b>BOT STATUS:</b> ONLINE</blockquote>"
+    )
+    keys=InlineKeyboardMarkup([
+        [InlineKeyboardButton("📜 DISCLAIMER",callback_data="about:disclaimer")],
+        [InlineKeyboardButton("👨‍💻 OWNER SUPPORT",callback_data="support"),InlineKeyboardButton("📊 STATS",callback_data="about:stats")],
+        [InlineKeyboardButton("⚙️ FEATURES",callback_data="features")],
+        [InlineKeyboardButton("🔙 BACK TO HOME",callback_data="home")]
+    ])
+    await menu_reply(u,c,text,parse_mode="HTML",disable_web_page_preview=True,reply_markup=keys)
+
+
+async def about_disclaimer(u,c):
+    if u.effective_chat.type!="private":
+        return
     await menu_reply(u,c,
-        f"ℹ️ JK • ABOUT\n\nBot: @{c.bot.username}\n"
-        "Auto-filter and authorized media catalogue.\n"
-        "Secure verification, membership and channel indexing.",
-        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("⚙️ Features",callback_data="features"),InlineKeyboardButton("🏠 Back",callback_data="home")]]))
+        "📜 <b>JK CINEMA • DISCLAIMER</b>\n\n"
+        "Use the catalogue only for media you are authorized to access. Respect creators and applicable rights. "
+        "For a copyright concern, incorrect file or account issue, contact Support. "
+        "Never share passwords, OTPs or payment PINs.",
+        parse_mode="HTML",reply_markup=InlineKeyboardMarkup([
+            [InlineKeyboardButton("💬 SUPPORT",callback_data="support")],
+            [InlineKeyboardButton("🔙 BACK TO ABOUT",callback_data="about")]]))
+
+
+async def about_stats(u,c):
+    if u.effective_chat.type!="private":
+        return
+    try:
+        rows=await db_query("SELECT COUNT(*) FROM catalogue WHERE file_id IS NOT NULL AND file_id<>'' AND kind IN ('video','document') AND file_size>0")
+        count=f"{int(rows[0][0]):,}"
+    except Exception:
+        count="Temporarily unavailable"
+    text=("📊 <b>JK CINEMA • LIVE STATS</b>\n\n"
+          f"🎬 <b>Indexed media files:</b> {count}\n"
+          "🟢 <b>Bot:</b> Online")
+    # Only the configured owner can view account/member totals.
+    if u.effective_user.id==ADMIN:
+        try:
+            rows=await db_query("SELECT (SELECT COUNT(*) FROM users),(SELECT COUNT(*) FROM members WHERE expiry>%s)",(int(time.time()),))
+            total,vip=rows[0]
+            text+=f"\n\n👑 <b>OWNER STATS</b>\n👥 Registered bot users: {total:,}\n💎 Active VIP: {vip:,}"
+        except Exception:
+            text+="\n\nOwner stats temporarily unavailable."
+    await menu_reply(u,c,text,parse_mode="HTML",reply_markup=InlineKeyboardMarkup([
+        [InlineKeyboardButton("↻ REFRESH",callback_data="about:stats")],
+        [InlineKeyboardButton("🔙 BACK TO ABOUT",callback_data="about")]]))
 
 
 def verification_settings():
@@ -937,13 +991,12 @@ async def start(u,c):
     vip_reactions.for_update(u,c,"welcome",db_query,is_premium)
     welcome=(await db_query("SELECT welcome FROM bot_preferences WHERE id=1"))[0][0]
     caption=(
-        f'<b>👑 Jai Shree Krishna, <a href="tg://user?id={uid}">{name}</a>{" 💎" if is_premium else ""}!</b>\n'
-        f'✨ {greeting}\n\n'
-        '<b>🎬 𝐕𝐈𝐏 𝐂𝐈𝐍𝐄𝐌𝐀 𝐂𝐋𝐔𝐁</b>\n\n'
-        +vip_features.tr(lang,"🔎 Send a Movie or Series name.","🔎 फ़िल्म या सीरीज़ का नाम भेजें।")+"\n"
-        +vip_features.tr(lang,"⚡ Stream • Download eligible files.","⚡ उपलब्ध फ़ाइलें देखें और डाउनलोड करें।")+"\n"
-        +vip_features.tr(lang,"💎 VIP • Skip verification.","💎 VIP • बिना वेरिफिकेशन।")+"\n"
-        +vip_features.tr(lang,"👥 Add the bot to your group.","👥 बॉट को अपने ग्रुप में जोड़ें।")
+        "<blockquote>🚩 <b>जय श्री राम</b> 🚩</blockquote>\n\n"
+        f'<b><a href="tg://user?id={uid}">{name}</a>{" 💎" if is_premium else ""}, <i>{greeting}</i></b>\n\n'
+        f'<b>💥 ᴍʏ ɴᴀᴍᴇ ɪs #{escape(c.bot.username)}</b>\n'
+        '<b>📚 ɪ ᴘʀᴏᴠɪᴅᴇ ᴍᴏᴠɪᴇs + sᴇʀɪᴇs</b>\n'
+        '<b>🌿 sᴇɴᴅ ᴍᴏᴠɪᴇ ɴᴀᴍᴇ &amp; sᴇᴇ ᴍᴀɢɪᴄ</b>\n'
+        '<b>🇮🇳 ᴄʀᴇᴀᴛᴇᴅ ʙʏ ᴍʀ ᴊᴋ ❤️🤍</b>'
     )
     import re
     welcome=re.sub(r"\bVJ\b","JK",welcome,flags=re.IGNORECASE)
@@ -2514,6 +2567,10 @@ async def buttons(u,c):
             await commands_page(u,c,int(page))
     elif d=="about":
         await about_page(u,c)
+    elif d=="about:disclaimer":
+        await about_disclaimer(u,c)
+    elif d=="about:stats":
+        await about_stats(u,c)
     elif d=="search":
         c.user_data.pop("font_until",None)
         c.user_data.pop("voice_until",None)
