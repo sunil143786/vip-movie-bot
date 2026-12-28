@@ -4981,7 +4981,6 @@ async def movie_app_page(u,c,edit=False):
     keys=InlineKeyboardMarkup([
         [InlineKeyboardButton("🌐 OPEN MOVIE WEBSITE",url=link,style="success")],
         [InlineKeyboardButton("📲 DOWNLOAD ANDROID APP",url="https://github.com/sunil143786/vip-movie-bot/releases/download/jk-cinema-android-v1.0/JK-Cinema.apk")],
-        [InlineKeyboardButton("🎬 MOVIE APP LINK",url="https://github.com/sunil143786/vip-movie-bot/releases/download/jk-cinema-android-v1.0/JK-Cinema.apk")],
         [InlineKeyboardButton("↻ REFRESH LIVE COUNT",callback_data="movieapp:refresh"),InlineKeyboardButton("🏠 BACK",callback_data="home")]
     ])
     if edit and u.callback_query:
