@@ -21,7 +21,7 @@ class NavigationTests(unittest.IsolatedAsyncioTestCase):
             self.addCleanup(modules.stop)
         self.env=dict(InlineKeyboardButton=lambda text,**kw:(text,kw),InlineKeyboardMarkup=lambda keys:keys)
         tree=ast.parse((ROOT/"bot.py").read_text())
-        names={"menu_reply","about_page","about_disclaimer","about_stats","commands_page","menu_view","MenuMessageView","MenuUpdateView"}
+        names={"menu_reply","features_page","about_page","about_disclaimer","about_stats","commands_page","menu_view","MenuMessageView","MenuUpdateView"}
         exec(compile(ast.Module(body=[n for n in tree.body if isinstance(n,(ast.AsyncFunctionDef,ast.FunctionDef,ast.ClassDef)) and n.name in names],type_ignores=[]),"bot.py","exec"),self.env)
         self.m=NS(text="Welcome",photo=(),caption=None,message_id=1,edit_text=AsyncMock(),
                   edit_caption=AsyncMock(),reply_text=AsyncMock())
@@ -111,3 +111,25 @@ class NavigationTests(unittest.IsolatedAsyncioTestCase):
         await self.env["about_page"](self.u,self.c)
         self.m.edit_caption.assert_awaited_once()
         self.m.reply_text.assert_not_awaited()
+
+    async def test_features_only_command_categories_and_home(self):
+        await self.env["features_page"](self.u,self.c)
+        keys=self.m.edit_text.await_args.kwargs["reply_markup"]
+        self.assertEqual([row[0][1]["callback_data"] for row in keys],
+                         ["cmdcat:admin:0","cmdcat:member:0","cmdcat:group:0","home"])
+
+    async def test_admin_catalogue_kept_private(self):
+        self.env["is_admin"]=lambda uid:False
+        await self.env["commands_page"](self.u,self.c,category="admin")
+        self.assertIn("only to authorized bot admins",self.m.edit_text.await_args.args[0])
+
+    async def test_group_category_uses_only_actual_group_commands(self):
+        rows=(("mixed",(("groupguard","","Guard"),("backup","","Private backup"),("groupmod","","Moderate"))),)
+        def render(sections,heading,*args):
+            return [heading+" "+",".join(row[0] for _,group in sections for row in group)]
+        self.env.update(is_admin=lambda uid:False,help_catalog=NS(admin_sections=lambda *a:rows,command_pages=render))
+        await self.env["commands_page"](self.u,self.c,category="group")
+        body=self.m.edit_text.await_args.args[0]
+        self.assertIn("groupguard",body)
+        self.assertIn("groupmod",body)
+        self.assertNotIn("backup",body)

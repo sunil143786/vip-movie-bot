@@ -559,37 +559,53 @@ async def features_page(u,c):
     if u.effective_chat.type!="private":
         return
     keys=[
-        [InlineKeyboardButton("📋 All Commands",callback_data="commands")],
-        [InlineKeyboardButton("⚡ Advanced Features",callback_data="advanced")],
-        [InlineKeyboardButton("💎 Premium",callback_data="plans"),InlineKeyboardButton("♻️ Verify",callback_data="verify")],
+        [InlineKeyboardButton("🛠 BOT ADMIN COMMANDS",callback_data="cmdcat:admin:0")],
+        [InlineKeyboardButton("👤 MEMBER COMMANDS",callback_data="cmdcat:member:0")],
+        [InlineKeyboardButton("👥 GROUP COMMANDS",callback_data="cmdcat:group:0")],
+        [InlineKeyboardButton("🔙 BACK TO HOME",callback_data="home")],
     ]
-    if getattr(u,"effective_user",None) and is_admin(u.effective_user.id):
-        keys.append([InlineKeyboardButton("⚙️ Admin Panel",callback_data="adm:refresh")])
-    keys.append([InlineKeyboardButton("🏠 Back",callback_data="home")])
-    await menu_reply(u,c,help_catalog.features_text(),reply_markup=InlineKeyboardMarkup(keys))
+    await menu_reply(u,c,"<b>⚙️ 𝐉𝐊 • 𝐂𝐎𝐌𝐌𝐀𝐍𝐃 𝐂𝐄𝐍𝐓𝐄𝐑</b>\n\nChoose a command category.",parse_mode="HTML",reply_markup=InlineKeyboardMarkup(keys))
 
 
-async def commands_page(u,c,page=0):
+async def commands_page(u,c,page=0,category="all"):
     if not u.effective_user or not u.effective_chat:
         return
     if u.effective_chat.type!="private":
         await u.effective_message.reply_text("Open the private bot to see the command list.",
             reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Open Bot",url=f"https://t.me/{c.bot.username}")]]))
         return
-    pages=help_catalog.command_pages(help_catalog.MEMBER_SECTIONS,"📋 MEMBER COMMANDS")
+    if category not in ("all","admin","member","group"):
+        return
     admin=is_admin(u.effective_user.id)
-    if admin:
-        note="Button settings: /admin → Extra Features (Anti Spam, Custom Caption, Free Trial, Refer & Earn), Bot Management (welcome text/notices, database alerts, custom broadcast). Group movie search is automatic; moderation commands must be used in the group."
-        pages+=help_catalog.command_pages(help_catalog.admin_sections(u.effective_user.id==ADMIN),"🛠 ADMIN COMMANDS",note)
+    if category=="admin" and not admin:
+        await menu_reply(u,c,"🔒 Bot Admin Commands are available only to authorized bot admins.",
+             reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Back",callback_data="features")]]))
+        return
+    group_names={"groupguard","groupbad","grouptop","groupinactive","groupmod"}
+    if category=="group":
+        group_rows=tuple(row for _,rows in help_catalog.admin_sections() for row in rows if row[0] in group_names)
+        sections=(("🔎 Group search",(
+            ("start","","Check the group's automatic search availability"),
+            ("search","TITLE","Search for a movie or series; ordinary title messages also work"),
+        )),("🛡 Group admin commands",group_rows))
+        pages=help_catalog.command_pages(sections,"👥 GROUP COMMANDS",
+            "Use moderation commands in your group. They require the appropriate Telegram admin permissions.")
+    elif category=="admin":
+        sections=tuple((heading,tuple(row for row in rows if row[0] not in group_names))
+                       for heading,rows in help_catalog.admin_sections(u.effective_user.id==ADMIN))
+        pages=help_catalog.command_pages(sections,"🛠 BOT ADMIN COMMANDS")
+    else:
+        pages=help_catalog.command_pages(help_catalog.MEMBER_SECTIONS,"👤 MEMBER COMMANDS")
+        if category=="all" and admin:
+            pages+=help_catalog.command_pages(help_catalog.admin_sections(u.effective_user.id==ADMIN),"🛠 BOT ADMIN COMMANDS")
     page=max(0,min(page,len(pages)-1))
     nav=[]
+    prefix="cmdpage:" if category=="all" else f"cmdcat:{category}:"
     if page>0:
-        nav.append(InlineKeyboardButton("‹ Previous",callback_data=f"cmdpage:{page-1}"))
+        nav.append(InlineKeyboardButton("‹ Previous",callback_data=f"{prefix}{page-1}"))
     if page+1<len(pages):
-        nav.append(InlineKeyboardButton("Next ›",callback_data=f"cmdpage:{page+1}"))
+        nav.append(InlineKeyboardButton("Next ›",callback_data=f"{prefix}{page+1}"))
     keys=[nav] if nav else []
-    if admin:
-        keys.append([InlineKeyboardButton("⚙️ Admin Panel",callback_data="adm:refresh")])
     keys.append([InlineKeyboardButton("🔙 Back",callback_data="features")])
     await menu_reply(u,c,pages[page]+f"\n\nPage {page+1}/{len(pages)}",reply_markup=InlineKeyboardMarkup(keys))
 
@@ -2566,6 +2582,10 @@ async def buttons(u,c):
         page=d.split(":",1)[1]
         if page.isascii() and page.isdecimal() and len(page)<=4:
             await commands_page(u,c,int(page))
+    elif d.startswith("cmdcat:"):
+        parts=d.split(":")
+        if len(parts)==3 and parts[1] in ("admin","member","group") and parts[2].isascii() and parts[2].isdecimal() and len(parts[2])<=4:
+            await commands_page(u,c,int(parts[2]),category=parts[1])
     elif d=="about":
         await about_page(u,c)
     elif d=="about:disclaimer":
