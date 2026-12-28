@@ -2018,8 +2018,7 @@ async def listing(m,c,mode="all",name="",page=0,edit=False,quality="all",languag
         if page+1<pages:
             nav.append(InlineKeyboardButton("ɴᴇxᴛ ⪼",callback_data=f"pg:{key}:{page+1}"))
         keys.append(nav)
-        if m.chat.type!="private":
-            keys.append([InlineKeyboardButton("🎬 MOVIE APP LINK",url=f"https://t.me/{c.bot.username}?start=movieapp")])
+        keys.append([InlineKeyboardButton("🎬 MOVIE APP LINK",url=f"https://t.me/{c.bot.username}?start=movieapp")])
         if corrected:
             text+="\n\n✨ Smart correction: "+escape(corrected[:150])
         elif not rows and suggestions:
