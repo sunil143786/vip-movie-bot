@@ -1816,7 +1816,7 @@ async def listing(m,c,mode="all",name="",page=0,edit=False,quality="all",languag
         loading.start()
     try:
         total,pages,page,rows,corrected,suggestions,links_mode=await asyncio.to_thread(search_result_data,mode,name,page,selections,strict,"group" if quiet and smart else not quiet)
-        if quiet and not rows:
+        if quiet and not rows and not (smart and suggestions):
             return False
         if quiet:
             loading.start(matched_group=True)
@@ -1878,7 +1878,7 @@ async def listing(m,c,mode="all",name="",page=0,edit=False,quality="all",languag
         if corrected:
             text+="\n\n✨ Smart correction: "+escape(corrected[:150])
         elif not rows and suggestions:
-            text+="\n\nDid you mean?"
+            text+="\n\n✨ Spelling suggestions — tap the correct title:"
             for suggestion in suggestions:
                 sid=secrets.token_hex(6)
                 await save_search_page(c,sid,dict(state,name=suggestion,page=0,ids=[]),group)
@@ -2943,7 +2943,13 @@ async def group_search(u,c):
     # Ordinary conversation should not cause 'no results' spam or be deleted.
     # Smart search runs independently of moderation; honor explicit smart OFF.
     # Require title-like queries and keep unmatched conversation silent.
-    smart=group_guard.smart_enabled(c,u.effective_chat.id) and 4<=len(name)<=50 and len(name.split())<=4
+    smart=False
+    if 4<=len(name)<=75 and len(name.split())<=6:
+        try:
+            config=await group_guard.settings(c,db_query,u.effective_chat.id,CLEANUP_EXCLUDED)
+            smart=bool(config and config[4])
+        except Exception:
+            logging.warning("Group smart search settings unavailable")
     if smart and name.casefold() in {"hello","thanks","thank you","good morning","good night","kaise ho","kya hua","good evening"}:
         smart=False
     opts={"smart":True} if smart else {}

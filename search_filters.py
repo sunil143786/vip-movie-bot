@@ -43,8 +43,13 @@ def build_where(mode, name, selections):
     where = ["(%s='all' OR access=%s)"]
     args = [mode, mode]
     for term in re.findall(r"[^\W_]+", name.casefold())[:12]:
-        where.append("(name ILIKE %s OR COALESCE(description,'') ILIKE %s)")
-        args.extend(["%" + term + "%"] * 2)
+        if len(term)>=3 and len(set(term))==1 and term.isalpha():
+            # A repeated-letter title such as RRR is a whole word, not Grrr.
+            where.append("name ~* %s")
+            args.append(r"(^|[^[:alnum:]])"+re.escape(term)+r"([^[:alnum:]]|$)")
+        else:
+            where.append("(name ILIKE %s OR COALESCE(description,'') ILIKE %s)")
+            args.extend(["%" + term + "%"] * 2)
     for kind, (field, _, _) in FILTERS.items():
         value = selections.get(field, "all")
         if value != "all":
@@ -67,32 +72,71 @@ def _one_typo(a,b):
     return any(b[:i]+b[i+1:]==a for i in range(len(b)))
 
 
+def _collapse_repeats(word):
+    return re.sub(r"([^\W\d_])\1+",r"\1",word)
+
+
+def _repeated_title(terms):
+    if len(terms)==1 and len(terms[0])>=3 and terms[0].isalpha() and len(set(terms[0]))==1:
+        return terms[0][0]*3
+    return None
+
+
 def lookup_spelling(sql,mode,terms,group=False):
-    """Search actual matching filenames across the catalogue, not its first 5000 names."""
+    """Find actual catalogue names, tolerate repeated letters, and keep ambiguous matches selectable."""
     from difflib import SequenceMatcher
     from web_portal import smart_search_patterns, smart_search_phrases
     query=" ".join(terms)
     if not 3<=len(query)<=75 or len(terms)>6 or not any(w.isalpha() for w in terms):
         return None,[]
-    anchors=smart_search_patterns(terms)
+    repeat=_repeated_title(terms)
+    normalized=[_collapse_repeats(w) if w.isalpha() else w for w in terms]
+    lookup_terms=[repeat] if repeat else terms
+    # Preserve original anchors first; add variants for accidental double letters.
+    anchors=smart_search_patterns(lookup_terms)
+    if not repeat:
+        anchors=list(dict.fromkeys(anchors+smart_search_patterns(normalized)))[:48]
     if not anchors:return None,[]
     eligible="(%s='all' OR c.access=%s) AND c.file_id IS NOT NULL AND c.file_id<>'' AND c.kind IN ('video','document') AND c.file_size>0"
+    search_query=repeat or query
     try:
         rows=sql("SELECT c.name,word_similarity(%s,c.name) AS score FROM catalogue c WHERE "+eligible+
                  " AND (c.name %%> %s OR c.name ILIKE ANY(%s::text[])) ORDER BY score DESC,c.id DESC LIMIT 600",
-                 (query,mode,mode,query,anchors))
+                 (search_query,mode,mode,search_query,anchors))
     except Exception:
-        # Optional pg_trgm may not be installed on a hosting database.
         try:
             rows=sql("SELECT c.name FROM catalogue c WHERE "+eligible+
                      " AND c.name ILIKE ANY(%s::text[]) ORDER BY c.id DESC LIMIT 600",(mode,mode,anchors))
         except Exception:
             return None,[]
-    corrected,suggestions=smart_search_phrases(terms,[r[0] for r in rows])
-    if corrected and group:
-        a=query.replace(" ","");b=corrected.replace(" ","")
-        # Short transpositions (e.g. Kign -> King) are safe if the shared
-        # scorer found a unique winner; longer guesses require a strong score.
-        if not _one_typo(a,b) and (len(a)<6 or SequenceMatcher(None,a,b,autojunk=False).ratio()<0.86):
-            corrected=None
-    return corrected,suggestions
+    names=[r[0] for r in rows]
+    if repeat:
+        # Do not mistake another word containing RRR for the actual RRR title.
+        found=any(repeat in re.findall(r"[^\W_]+",str(n).casefold()) for n in names)
+        return (repeat,[]) if found else (None,[])
+    corrected,suggestions=smart_search_phrases(terms,names)
+    if normalized!=terms:
+        _,extra=smart_search_phrases(normalized,names)
+        suggestions=list(dict.fromkeys(suggestions+extra))
+    if not suggestions:
+        return None,[]
+    a=query.replace(" ","")
+    collapsed=_collapse_repeats(a)
+    def score(candidate):
+        b=candidate.replace(" ","")
+        raw=SequenceMatcher(None,a,b,autojunk=False).ratio()
+        reduced=SequenceMatcher(None,collapsed,_collapse_repeats(b),autojunk=False).ratio()
+        # Minor penalty for relying on repeat normalization.
+        return max(raw,reduced-0.02)
+    ranked=sorted(suggestions,key=lambda phrase:(-score(phrase),abs(len(phrase)-len(query)),phrase))
+    best=ranked[0]
+    confidence=score(best)
+    unique=len(ranked)==1 or confidence-score(ranked[1])>=0.06
+    single=_one_typo(a,best.replace(" ",""))
+    # Short titles need a single edit. Longer titles can tolerate repeated
+    # characters and more than one edit, but only with a clear winner.
+    threshold=0.75 if single else 0.81 if len(a)>=6 else 0.86
+    if unique and confidence>=threshold and (single or len(a)>=6 or not group):
+        return best,ranked[:3]
+    # Strong but ambiguous near matches should be shown as choices, not ignored.
+    return None,[phrase for phrase in ranked if score(phrase)>=0.75][:3]
