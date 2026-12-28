@@ -388,6 +388,8 @@ def setup():
     sql("ALTER TABLE verification_tokens ADD COLUMN IF NOT EXISTS stage INTEGER NOT NULL DEFAULT 1")
     sql("ALTER TABLE verification_tokens ADD COLUMN IF NOT EXISTS movie_id BIGINT")
     sql("ALTER TABLE verification_tokens ADD COLUMN IF NOT EXISTS batch_key TEXT")
+    sql("CREATE INDEX IF NOT EXISTS verification_tokens_uid_idx ON verification_tokens(uid)")
+    sql("CREATE INDEX IF NOT EXISTS verification_tokens_expiry_idx ON verification_tokens(expiry)")
     sql("CREATE TABLE IF NOT EXISTS filter_groups (id BIGINT PRIMARY KEY, enabled BOOLEAN NOT NULL DEFAULT TRUE)")
     sql("CREATE TABLE IF NOT EXISTS group_welcome_claims (chat BIGINT NOT NULL,uid BIGINT NOT NULL,joined BIGINT NOT NULL,PRIMARY KEY(chat,uid))")
     sql("CREATE INDEX IF NOT EXISTS group_welcome_claims_joined ON group_welcome_claims(joined)")
@@ -549,6 +551,17 @@ def verified(uid):
     return next_verification(uid)==0
 
 
+async def verification_access(uid):
+    """Read current VIP, verification settings and expiry in a single DB trip."""
+    now=int(time.time())
+    rows=await db_query("SELECT v.enabled,v.hours,EXISTS(SELECT 1 FROM members WHERE id=%s AND expiry>%s),"
+        "EXISTS(SELECT 1 FROM verified_users WHERE uid=%s AND expiry>%s) FROM verification_settings v WHERE v.id=1",
+        (uid,now,uid,now))
+    if not rows:raise RuntimeError("Verification settings unavailable")
+    enabled,hours,premium,valid=rows[0]
+    return bool(enabled),int(hours),bool(premium),bool(valid)
+
+
 def verification_buttons(movie_id=None,batch_key=None):
     suffix=f":{movie_id}" if movie_id else ""
     verify_data=f"verifybatch:{batch_key}" if batch_key else "verify"+suffix
@@ -606,16 +619,14 @@ def current_verification_message(uid,enabled,is_premium):
     return "Verification status changed. Tap Verify again to check your access."
 
 
-async def verification_link(u,c,movie_id=None,batch_key=None):
+async def verification_link(u,c,movie_id=None,batch_key=None,access_state=None):
     uid=u.effective_user.id
     m=u.effective_message
     if u.effective_chat.type!="private":
         await m.reply_text("Please open the bot in private chat.")
         return
-    policy=(await asyncio.to_thread(verification_policy))
-    is_premium=(await asyncio.to_thread(active, uid))
-    stage=(await asyncio.to_thread(next_verification, uid,policy)) if not is_premium else 0
-    if not stage:
+    enabled,hours,is_premium,valid=access_state if access_state is not None else await verification_access(uid)
+    if not enabled or is_premium or valid:
         if batch_key:
             state=get_batch_state(c,batch_key)
             if state and state.get("batch_busy"):
@@ -625,49 +636,85 @@ async def verification_link(u,c,movie_id=None,batch_key=None):
         elif movie_id:
             await deliver_file(u,c,movie_id)
         else:
-            await m.reply_text((await asyncio.to_thread(current_verification_message, uid,policy[0],is_premium)))
+            await m.reply_text((await asyncio.to_thread(current_verification_message, uid,enabled,is_premium)))
         return
     api=os.getenv("SOFTURL_API","").strip()
     if not api:
         c.bot_data["verify_last_result"]="SOFTURL_API missing"
         await m.reply_text("Verification temporarily unavailable. Contact admin or choose Premium.",reply_markup=InlineKeyboardMarkup(verification_buttons(movie_id,batch_key)))
         return
-    token=secrets.token_urlsafe(24)
-    digest=hashlib.sha256(token.encode()).hexdigest()
-    now=int(time.time())
-    destination=f"https://t.me/{c.bot.username}?start=verify_{token}"
-    try:
-        async with httpx.AsyncClient(timeout=15) as client:
-            response=await client.get("https://softurl.in/api",params={"api":api,"url":destination})
-            response.raise_for_status()
-            data=response.json()
-        link=data.get("shortenedUrl","")
-        parsed=urlparse(link)
-        if str(data.get("status","")).casefold()!="success" or parsed.scheme!="https" or parsed.netloc.lower() not in ("softurl.in","www.softurl.in") or not parsed.path.strip("/"):
-            raise ValueError("Unexpected shortlink response")
-        c.bot_data["verify_last_result"]="Link created successfully"
-    except httpx.HTTPStatusError as exc:
-        c.bot_data["verify_last_result"]=f"SoftURL HTTP {exc.response.status_code}"
-        await m.reply_text("Verification link unavailable. Try again or use Premium.",reply_markup=InlineKeyboardMarkup(verification_buttons(movie_id,batch_key)))
-        return
-    except Exception as exc:
-        # Never include the API key, response body or URL in diagnostics.
-        c.bot_data["verify_last_result"]="Shortlink error: "+type(exc).__name__
-        await m.reply_text("Verification link unavailable. Try again or use Premium.",reply_markup=InlineKeyboardMarkup(verification_buttons(movie_id,batch_key)))
-        return
-    # Retain a single outstanding token per user, limited to 30 minutes.
-    (await db_query("DELETE FROM verification_tokens WHERE expiry<=%s OR uid=%s",(now,uid)))
-    (await db_query("INSERT INTO verification_tokens(digest,uid,expiry,stage,movie_id,batch_key) VALUES (%s,%s,%s,%s,%s,%s)",(digest,uid,now+1800,stage,movie_id,batch_key)))
     keys=verification_buttons(movie_id,batch_key)
-    keys[0]=[InlineKeyboardButton("♻️ Verify Now",url=link)]
-    await m.reply_text(
+    text=(
         "🔐 Verification • One step\n\n"
-        f"Free access: complete verification to unlock eligible files for up to {policy[1]} hours.\n"
+        f"Free access: complete verification to unlock eligible files for up to {hours} hours.\n"
         "फाइल पाने के लिए Verify करें, Premium लें या Free Trial आज़माएँ।\n\n"
         f"🎁 Eligible members can try {extras.TRIAL_MINUTES} minutes of VIP once.\n"
         "💎 Premium members skip verification.\n"
-        "Never enter passwords or install unknown apps on the external site.",
-        reply_markup=InlineKeyboardMarkup(keys))
+        "Never enter passwords or install unknown apps on the external site.")
+    # Show the verification page before contacting the external shortlink service.
+    # A repeat callback on this same page updates it rather than sending a duplicate.
+    prompt=None
+    preparing=text+"\n\n⏳ Preparing your verification link…"
+    if getattr(u,"callback_query",None) and (getattr(m,"text","") or "").startswith("🔐 Verification • One step"):
+        try:
+            await m.edit_text(preparing,reply_markup=InlineKeyboardMarkup(keys))
+            prompt=m
+        except Exception:
+            pass
+    if prompt is None:
+        prompt=await m.reply_text(preparing,reply_markup=InlineKeyboardMarkup(keys))
+    async def finish(message,buttons):
+        try:
+            await prompt.edit_text(message,reply_markup=InlineKeyboardMarkup(buttons))
+        except Exception as exc:
+            if "message is not modified" in str(exc).casefold():return
+            await m.reply_text(message,reply_markup=InlineKeyboardMarkup(buttons))
+    try:
+        # Same-user updates are serialized. Reuse only a still-valid token for
+        # this exact file/batch, with the database as the authority.
+        state=getattr(c,"user_data",None)
+        cached=state.get("_verification_link") if state is not None else None
+        now=int(time.time())
+        link=None
+        if cached and cached["target"]==(movie_id,batch_key) and cached["expiry"]>now+30:
+            rows=await db_query("SELECT 1 FROM verification_tokens WHERE digest=%s AND uid=%s AND expiry>%s",
+                               (cached["digest"],uid,now))
+            if rows:link=cached["url"]
+        if link is None:
+            token=secrets.token_urlsafe(24)
+            digest=hashlib.sha256(token.encode()).hexdigest()
+            destination=f"https://t.me/{c.bot.username}?start=verify_{token}"
+            # Reuse HTTPS connections to avoid repeating DNS/TLS handshakes.
+            client=c.bot_data.get("verification_http")
+            if client is None or client.is_closed:
+                client=httpx.AsyncClient(timeout=httpx.Timeout(15,connect=5),limits=httpx.Limits(max_connections=8,max_keepalive_connections=4,keepalive_expiry=45))
+                c.bot_data["verification_http"]=client
+            response=await asyncio.wait_for(client.get("https://softurl.in/api",params={"api":api,"url":destination}),timeout=15)
+            response.raise_for_status()
+            data=response.json()
+            link=data.get("shortenedUrl","")
+            parsed=urlparse(link)
+            if str(data.get("status","")).casefold()!="success" or parsed.scheme!="https" or parsed.netloc.lower() not in ("softurl.in","www.softurl.in") or not parsed.path.strip("/"):
+                raise ValueError("Unexpected shortlink response")
+            expiry=int(time.time())+1800
+            # Replace old token and persist new one in one transaction before showing its URL.
+            await db_query("WITH removed AS (DELETE FROM verification_tokens WHERE uid=%s) "
+                           "INSERT INTO verification_tokens(digest,uid,expiry,stage,movie_id,batch_key) VALUES (%s,%s,%s,1,%s,%s)",
+                           (uid,digest,uid,expiry,movie_id,batch_key))
+            if state is not None:
+                state["_verification_link"]={"target":(movie_id,batch_key),"digest":digest,"expiry":expiry,"url":link}
+        c.bot_data["verify_last_result"]="Link created successfully"
+    except httpx.HTTPStatusError as exc:
+        c.bot_data["verify_last_result"]=f"SoftURL HTTP {exc.response.status_code}"
+        await finish(text+"\n\n⚠️ Verification link unavailable. Tap Verify Now to retry.",keys)
+        return
+    except Exception as exc:
+        # Do not log the key, the response body or the private verification URL.
+        c.bot_data["verify_last_result"]="Shortlink error: "+type(exc).__name__
+        await finish(text+"\n\n⚠️ Verification link unavailable. Tap Verify Now to retry.",keys)
+        return
+    keys[0]=[InlineKeyboardButton("♻️ Verify Now",url=link)]
+    await finish(text,keys)
 
 
 async def complete_verification(u,c,token):
@@ -708,10 +755,10 @@ async def complete_verification(u,c,token):
     if not saved:
         await m.reply_text("Link already used. Open the original file again.",reply_markup=InlineKeyboardMarkup(keys))
         return
-    await log_member_event(c,u.effective_user,"verify",now,expiry=expiry)
     message="✅ Verification successful! "
     message+="Tap Get All Files to continue." if batch_key else "Tap Get File to continue." if movie_id else "Search for your file."
     await m.reply_text(message,reply_markup=InlineKeyboardMarkup(keys))
+    await log_member_event(c,u.effective_user,"verify",now,expiry=expiry)
 
 
 async def show_verification_status(u,c):
@@ -2560,8 +2607,10 @@ async def browser_request(u,c,movie_id,action):
     m=u.effective_message
     if not await subscription_ok(u,c,movie_id):
         return
-    if not await asyncio.to_thread(active,uid) and (await asyncio.to_thread(verification_settings))[0] and not await asyncio.to_thread(verified,uid):
-        await verification_link(u,c,movie_id)
+    access_state=await verification_access(uid)
+    enabled,_,is_premium,valid=access_state
+    if enabled and not is_premium and not valid:
+        await verification_link(u,c,movie_id,access_state=access_state)
         return
     rows=await db_query("SELECT name,file_id,kind,file_size,unique_file_id FROM catalogue WHERE id=%s",(movie_id,))
     if not rows or not rows[0][1] or not media_stream.video_candidate(rows[0][0],rows[0][2]):
@@ -2639,12 +2688,10 @@ async def deliver_file(u,c,movie_id,batch_key=None):
         return
     n,desc,fid,kind,access=rows[0][:5]
     file_size=rows[0][5] if len(rows[0])>5 else None
-    is_premium=await asyncio.to_thread(active,uid)
-    if not is_premium and (await asyncio.to_thread(verification_settings))[0] and not (await asyncio.to_thread(verified, uid)):
-        if batch_key:
-            await verification_link(u,c,movie_id,batch_key=batch_key)
-        else:
-            await verification_link(u,c,movie_id)
+    access_state=await verification_access(uid)
+    verify_enabled,_,is_premium,valid=access_state
+    if verify_enabled and not is_premium and not valid:
+        await verification_link(u,c,movie_id,batch_key=batch_key,access_state=access_state)
         return
     if fid:
         send={"video":u.effective_message.reply_video,"document":u.effective_message.reply_document,"photo":u.effective_message.reply_photo}.get(kind)
@@ -4645,6 +4692,7 @@ async def maintenance_worker(app):
             await db_query("DELETE FROM daily_file_quota WHERE day<%s",(daily_quota.day(now)-7,))
             for table in ("web_sessions","web_link_tokens","web_verify_tokens","web_download_grants","web_quotes"):
                 await db_query("DELETE FROM "+table+" WHERE expires<=%s",(now,))
+            await db_query("DELETE FROM verification_tokens WHERE expiry<=%s",(now,))
             await db_query("DELETE FROM group_welcome_claims WHERE joined<%s",(now-86400,))
             await db_query("DELETE FROM group_guard_activity WHERE day<%s",(now//86400-90,))
             await db_query("DELETE FROM group_guard_warnings WHERE updated<%s",(now-90*86400,))
@@ -4840,6 +4888,9 @@ async def backup_command(u,c):
         await u.effective_message.reply_text("Backup failed. Check deployment logs.")
 
 async def shutdown_delete(app):
+    client=app.bot_data.pop("verification_http",None)
+    if client is not None:
+        await client.aclose()
     for key in ("maintenance_task","auto_resume_task","resume_task","schedule_task","fsub_task"):
         task=app.bot_data.get(key)
         if task:
