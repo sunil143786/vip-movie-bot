@@ -460,7 +460,7 @@ def home(username,lang="en",site_url=None):
         [InlineKeyboardButton(t("⚙️ FEATURES","⚙️ सुविधाएँ"),callback_data="features",style="primary"),
          InlineKeyboardButton(t("⚡ ADVANCED","⚡ एडवांस"),callback_data="advanced",style="primary")],
         *([media_buttons] if media_buttons else []),
-        [InlineKeyboardButton(t("ℹ️ ABOUT","ℹ️ जानकारी"),callback_data="about"),
+        [InlineKeyboardButton(t("ℹ️ ABOUT","ℹ️ जानकारी"),callback_data="about",style="primary"),
          InlineKeyboardButton(t("💬 SUPPORT","💬 सहायता"),callback_data="support",style="success")],
     ])
 
@@ -630,9 +630,9 @@ async def about_page(u,c):
         "🟢 <b>BOT STATUS:</b> ONLINE</blockquote>"
     )
     keys=InlineKeyboardMarkup([
-        [InlineKeyboardButton("📜 DISCLAIMER",callback_data="about:disclaimer")],
-        [InlineKeyboardButton("👨‍💻 OWNER SUPPORT",callback_data="support"),InlineKeyboardButton("📊 STATS",callback_data="about:stats")],
-        [InlineKeyboardButton("🔙 BACK TO HOME",callback_data="home")]
+        [InlineKeyboardButton("📜 DISCLAIMER",callback_data="about:disclaimer",style="primary")],
+        [InlineKeyboardButton("👨‍💻 OWNER SUPPORT",callback_data="support",style="success"),InlineKeyboardButton("📊 STATS",callback_data="about:stats",style="primary")],
+        [InlineKeyboardButton("🔙 BACK TO HOME",callback_data="home",style="success")]
     ])
     await menu_reply(u,c,text,parse_mode="HTML",disable_web_page_preview=True,reply_markup=keys)
 
@@ -646,8 +646,8 @@ async def about_disclaimer(u,c):
         "For a copyright concern, incorrect file or account issue, contact Support. "
         "Never share passwords, OTPs or payment PINs.",
         parse_mode="HTML",reply_markup=InlineKeyboardMarkup([
-            [InlineKeyboardButton("💬 SUPPORT",callback_data="support")],
-            [InlineKeyboardButton("🔙 BACK TO ABOUT",callback_data="about")]]))
+            [InlineKeyboardButton("💬 SUPPORT",callback_data="support",style="success")],
+            [InlineKeyboardButton("🔙 BACK TO ABOUT",callback_data="about",style="success")]]))
 
 
 async def about_stats(u,c):
@@ -670,8 +670,8 @@ async def about_stats(u,c):
         except Exception:
             text+="\n\nOwner stats temporarily unavailable."
     await menu_reply(u,c,text,parse_mode="HTML",reply_markup=InlineKeyboardMarkup([
-        [InlineKeyboardButton("↻ REFRESH",callback_data="about:stats")],
-        [InlineKeyboardButton("🔙 BACK TO ABOUT",callback_data="about")]]))
+        [InlineKeyboardButton("↻ REFRESH",callback_data="about:stats",style="primary")],
+        [InlineKeyboardButton("🔙 BACK TO ABOUT",callback_data="about",style="success")]]))
 
 
 def verification_settings():
@@ -1998,7 +1998,7 @@ async def listing(m,c,mode="all",name="",page=0,edit=False,quality="all",languag
             chosen=selections[field]
             if chosen!="all":
                 label+=" • "+(f"S{int(chosen):02d}" if kind=="sn" else f"E{int(chosen):02d}" if kind=="ep" else filter_label(kind,chosen))
-            return InlineKeyboardButton(label,callback_data=f"fm:{key}:{kind}:0",style="primary" if chosen!="all" else None)
+            return InlineKeyboardButton(label,callback_data=f"fm:{key}:{kind}:0",style="success" if chosen!="all" else "primary")
 
         keys=[
             [filter_button("lg","🎭 ᴄʜᴏᴏsᴇ ʟᴀɴɢᴜᴀɢᴇ")],
@@ -2026,17 +2026,17 @@ async def listing(m,c,mode="all",name="",page=0,edit=False,quality="all",languag
                 if links_mode:
                     links.append(f'♻️ <b><a href="{url}">{escape(label)} ({number})</a></b>')
                 else:
-                    keys.append([InlineKeyboardButton("📁 "+label[:90],url=url)])
+                    keys.append([InlineKeyboardButton("📁 "+label[:90],url=url,style="primary")])
             if links:
                 text+="\n\n"+"\n\n".join(links)
         else:
             text+="\n\nNo matching files. Change a filter or search again."
         nav=[]
         if page>0:
-            nav.append(InlineKeyboardButton("⪻ ʙᴀᴄᴋ",callback_data=f"pg:{key}:{page-1}"))
+            nav.append(InlineKeyboardButton("⪻ ʙᴀᴄᴋ",callback_data=f"pg:{key}:{page-1}",style="primary"))
         nav.append(InlineKeyboardButton(f"JUMP PAGE {page+1}/{pages}",callback_data=f"jump:{key}:0" if pages>1 else "noop",style="success"))
         if page+1<pages:
-            nav.append(InlineKeyboardButton("ɴᴇxᴛ ⪼",callback_data=f"pg:{key}:{page+1}"))
+            nav.append(InlineKeyboardButton("ɴᴇxᴛ ⪼",callback_data=f"pg:{key}:{page+1}",style="primary"))
         keys.append(nav)
         keys.append([InlineKeyboardButton("🎬 MOVIE APP LINK",url=f"https://t.me/{c.bot.username}?start=movieapp",style="success")])
         if corrected:
@@ -2046,9 +2046,9 @@ async def listing(m,c,mode="all",name="",page=0,edit=False,quality="all",languag
             for suggestion in suggestions:
                 sid=secrets.token_hex(6)
                 await save_search_page(c,sid,dict(state,name=suggestion,page=0,ids=[]),group)
-                keys.append([InlineKeyboardButton(suggestion[:80],callback_data=f"pg:{sid}:0")])
+                keys.append([InlineKeyboardButton(suggestion[:80],callback_data=f"pg:{sid}:0",style="success")])
         if any(v!="all" for v in selections.values()):
-            keys.append([InlineKeyboardButton("Reset Filters",callback_data=f"reset:{key}")])
+            keys.append([InlineKeyboardButton("Reset Filters",callback_data=f"reset:{key}",style="danger")])
         if edit:
             await m.edit_text(text,parse_mode="HTML",disable_web_page_preview=True,reply_markup=InlineKeyboardMarkup(keys))
         else:
@@ -2079,9 +2079,9 @@ async def page_jump_menu(m,key,state,raw,requester):
     def go(page,label=None):
         # User-facing page numbers are 1-based; query offsets are 0-based.
         return InlineKeyboardButton(label or (f"✓ {page}" if page==current else str(page)),
-                                    callback_data=f"pg:{key}:{page-1}",style="success" if page==current or label and label.startswith("✅") else None)
+                                    callback_data=f"pg:{key}:{page-1}",style="success" if page==current or label and label.startswith("✅") else "primary")
     def enter(value,label):
-        return InlineKeyboardButton(label,callback_data=f"jump:{key}:{value}" if 0<=value<=pages and value!=number else "noop")
+        return InlineKeyboardButton(label,callback_data=f"jump:{key}:{value}" if 0<=value<=pages and value!=number else "noop",style="danger" if label=="Clear" else "primary")
     text=(f"📄 <b>Choose Page</b>\n\n"
           f"Search: {escape(state['name'] or state['mode'].title())}\n"
           f"Current page: {current}/{pages}")
@@ -2098,7 +2098,7 @@ async def page_jump_menu(m,key,state,raw,requester):
         for start in (1,4,7):
             keys.append([enter(number*10+i,str(i)) for i in range(start,start+3)])
         keys.append([enter(number//10,"⌫"),enter(number*10,"0"),enter(0,"Clear")])
-        keys.append([go(number,f"✅ Go to page {number}") if number else InlineKeyboardButton("Enter a page number",callback_data="noop")])
+        keys.append([go(number,f"✅ Go to page {number}") if number else InlineKeyboardButton("Enter a page number",callback_data="noop",style="primary")])
     keys.append([go(current,"⪻ Back to Results")])
     await m.edit_text(text,parse_mode="HTML",reply_markup=InlineKeyboardMarkup(keys))
 
@@ -2135,16 +2135,16 @@ async def search_callback(u,c,d):
         choices=values[page*12:(page+1)*12]
         selected=state["selections"][field]
         width=2 if kind=="lg" else 3
-        keys=[[InlineKeyboardButton(("✓ " if selected==v else "")+filter_label(kind,v),callback_data=f"apply:{key}:{kind}:{v}",style="success" if selected==v else None) for v in choices[i:i+width]] for i in range(0,len(choices),width)]
+        keys=[[InlineKeyboardButton(("✓ " if selected==v else "")+filter_label(kind,v),callback_data=f"apply:{key}:{kind}:{v}",style="success" if selected==v else "primary") for v in choices[i:i+width]] for i in range(0,len(choices),width)]
         if len(values)>12:
             nav=[]
             if page:
-                nav.append(InlineKeyboardButton("⪻",callback_data=f"fm:{key}:{kind}:{page-1}"))
+                nav.append(InlineKeyboardButton("⪻",callback_data=f"fm:{key}:{kind}:{page-1}",style="primary"))
             nav.append(InlineKeyboardButton(f"{page+1}/{(len(values)+11)//12}",callback_data="noop",style="success"))
             if (page+1)*12<len(values):
-                nav.append(InlineKeyboardButton("⪼",callback_data=f"fm:{key}:{kind}:{page+1}"))
+                nav.append(InlineKeyboardButton("⪼",callback_data=f"fm:{key}:{kind}:{page+1}",style="primary"))
             keys.append(nav)
-        keys.append([InlineKeyboardButton("⪻ ʙᴀᴄᴋ ᴛᴏ ᴍᴀɪɴ ᴘᴀɢᴇ",callback_data=f"pg:{key}:{state['page']}")])
+        keys.append([InlineKeyboardButton("⪻ ʙᴀᴄᴋ ᴛᴏ ᴍᴀɪɴ ᴘᴀɢᴇ",callback_data=f"pg:{key}:{state['page']}",style="success")])
         from html import escape
         filter_text=f"<b>Choose {escape(field.title())} ↓</b>\n\nSearch: {escape(state['name'] or state['mode'].title())}"
         mention=requester_line(requester)
@@ -2155,7 +2155,7 @@ async def search_callback(u,c,d):
     # Older result keyboards still work until their cached search expires.
     if action in ("batch","batchyes"):
         if q.message.chat.type!="private":
-            await q.message.reply_text("Receive all files from this page in private chat.",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("♻️ Send All",url=f"https://t.me/{c.bot.username}?start=batch_{key}")]]))
+            await q.message.reply_text("Receive all files from this page in private chat.",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("♻️ Send All",url=f"https://t.me/{c.bot.username}?start=batch_{key}",style="primary")]]))
         else:
             await deliver_batch(u,c,key)
         return
