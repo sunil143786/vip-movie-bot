@@ -23,17 +23,15 @@ QUEUE_SQL = (
     "AND NOT EXISTS (SELECT 1 FROM index_channels WHERE id=%s))) "
     "ON CONFLICT DO NOTHING"
 )
-# Group search cleanup is explicit, fixed at ten minutes and independent
-# of the private/general delay. The pair is saved atomically after a result.
+# Search-specific cleanup is fixed, including a restart-safe sticker fallback.
 GROUP_SEARCH_SECONDS = 600
 GROUP_SEARCH_SQL = (
     "INSERT INTO pending_deletes(chat,message,due,group_search) "
-    "SELECT %s,m.id,%s,TRUE FROM unnest(%s::bigint[]) AS m(id) "
-    "WHERE EXISTS (SELECT 1 FROM delete_settings WHERE id=1 AND group_search_enabled) "
-    "AND COALESCE((SELECT enabled FROM filter_groups WHERE id=%s),TRUE) "
-    "AND NOT EXISTS (SELECT 1 FROM index_channels WHERE id=%s) "
+    "SELECT %s,m.id,m.due,TRUE FROM unnest(%s::bigint[],%s::bigint[]) AS m(id,due) "
+    "WHERE NOT EXISTS (SELECT 1 FROM index_channels WHERE id=%s) "
     "ON CONFLICT(chat,message) DO UPDATE SET due=CASE WHEN pending_deletes.group_search "
-    "THEN LEAST(pending_deletes.due,EXCLUDED.due) ELSE EXCLUDED.due END,group_search=TRUE"
+    "THEN LEAST(pending_deletes.due,EXCLUDED.due) ELSE EXCLUDED.due END,group_search=TRUE "
+    "RETURNING message"
 )
 # Private input and legacy explicitly opted-in groups keep their prior cleanup
 # policy; automatically enabled groups schedule only actual matches and bot replies.
@@ -95,10 +93,43 @@ async def queue_group_search(db, query, result, excluded=frozenset()):
             and not getattr(query, "is_automatic_forward", False)
             and isinstance(query_id, int) and query_id > 0 and query_id != result_id):
         ids.append(query_id)
+    now = int(time.time())
     try:
-        await db(GROUP_SEARCH_SQL, (chat_id, int(time.time()) + GROUP_SEARCH_SECONDS, ids, chat_id, chat_id))
+        queued = await db(GROUP_SEARCH_SQL, (chat_id, ids, [now + GROUP_SEARCH_SECONDS] + [now] * (len(ids)-1), chat_id))
     except Exception:
         logging.exception("Group search auto-delete scheduling failed")
+        queued = []
+    # Delete the actual request immediately after delivering the result.
+    # The durable due-now row is a retry if this Telegram call fails.
+    if len(ids) > 1 and any(row[0] == query_id for row in (queued or [])):
+        try:
+            await query.delete(connect_timeout=2, read_timeout=3, write_timeout=3, pool_timeout=0.2)
+        except Exception:
+            logging.warning("Immediate search request delete failed; queued for retry")
+        else:
+            await forget_search_cleanup(db, chat_id, query_id)
+
+
+async def forget_search_cleanup(db, chat_id, message_id):
+    try:
+        await db("DELETE FROM pending_deletes WHERE chat=%s AND message=%s AND group_search", (chat_id, message_id))
+    except Exception:
+        logging.debug("Search cleanup record retirement failed")
+
+
+async def queue_search_sticker(db, message, excluded=frozenset(), seconds=20):
+    """Keep the sticker cleanup independent of ordinary auto-delete settings."""
+    chat = getattr(message, "chat", None)
+    chat_id = getattr(chat, "id", None)
+    message_id = getattr(message, "message_id", None)
+    if getattr(chat, "type", None) not in ("private", "group", "supergroup"):
+        return
+    if not isinstance(chat_id, int) or chat_id in excluded or not isinstance(message_id, int) or message_id <= 0:
+        return
+    try:
+        await db(GROUP_SEARCH_SQL, (chat_id, [message_id], [int(time.time()) + seconds], chat_id))
+    except Exception:
+        logging.warning("Search sticker fallback scheduling failed")
 
 
 async def queue_group_welcome(db, message, excluded=frozenset()):
@@ -171,8 +202,8 @@ def make_bot(token, db, excluded=frozenset(), admin_id=None, base_class=None):
 async def drain_due(db, bot, excluded, permanent_errors):
     """Consume a bounded batch, grouping Telegram deletions by chat."""
     rows = await db(
-        "SELECT p.chat,p.message,(p.welcome OR (EXISTS(SELECT 1 FROM delete_settings WHERE id=1 "
-        "AND CASE WHEN p.group_search THEN group_search_enabled ELSE enabled END) "
+        "SELECT p.chat,p.message,(p.welcome OR p.group_search OR (EXISTS(SELECT 1 FROM delete_settings WHERE id=1 "
+        "AND enabled) "
         "AND (p.chat>0 OR COALESCE((SELECT enabled FROM filter_groups WHERE id=p.chat),TRUE)))) "
         "AND (p.chat>0 OR NOT EXISTS(SELECT 1 FROM index_channels WHERE id=p.chat)) "
         "FROM pending_deletes p WHERE p.due<=%s ORDER BY p.due LIMIT 100",

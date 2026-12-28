@@ -1189,6 +1189,7 @@ class SearchSticker:
                 sticker=BytesIO(base64.b64decode(SEARCH_STICKER_WEBM))
                 sticker.name="mini_search.webm"
             sent=await self.m.reply_sticker(sticker=sticker,disable_notification=True,**SEARCH_STICKER_IO)
+            await chat_cleanup.queue_search_sticker(db_query,sent,CLEANUP_EXCLUDED,SEARCH_STICKER_LIFETIME)
             file_id=getattr(getattr(sent,"sticker",None),"file_id",None)
             if file_id:
                 state["file_id"]=file_id
@@ -1211,6 +1212,7 @@ class SearchSticker:
                     # The existing durable chat-cleanup queue also covers
                     # this message if immediate deletion fails.
                     await sent.delete(**SEARCH_STICKER_IO)
+                    await chat_cleanup.forget_search_cleanup(db_query,chat_id,sent.message_id)
             except Exception:
                 logging.debug("Immediate search sticker deletion unavailable")
             finally:
@@ -2055,7 +2057,7 @@ async def listing(m,c,mode="all",name="",page=0,edit=False,quality="all",languag
             if group:
                 await chat_cleanup.queue_group_search(db_query,m,sent,CLEANUP_EXCLUDED)
             user=getattr(m,"from_user",None)
-            if user and not getattr(user,"is_bot",False) and not getattr(m,"sender_chat",None):
+            if not group and user and not getattr(user,"is_bot",False) and not getattr(m,"sender_chat",None):
                 event=("found" if rows else "missing") if name else "search"
                 vip_reactions.schedule(c,m,event,getattr(user,"id",None),db_query)
         return True
@@ -2544,7 +2546,7 @@ async def buttons(u,c):
                 await q.message.reply_text("Configure SOFTURL_API first.")
                 return
             if action=="delete":
-                sql("WITH switched AS (UPDATE delete_settings SET enabled=NOT (enabled OR group_search_enabled),group_search_enabled=NOT (enabled OR group_search_enabled) WHERE id=1 RETURNING enabled) DELETE FROM pending_deletes WHERE NOT welcome AND EXISTS (SELECT 1 FROM switched WHERE NOT enabled)")
+                sql("WITH switched AS (UPDATE delete_settings SET enabled=NOT enabled,group_search_enabled=TRUE WHERE id=1 RETURNING enabled) DELETE FROM pending_deletes WHERE NOT welcome AND NOT group_search AND EXISTS (SELECT 1 FROM switched WHERE NOT enabled)")
             else:
                 sql("UPDATE "+table+" SET enabled=NOT enabled WHERE id=1")
         await admin_panel(q.message,edit=False)
@@ -4416,7 +4418,7 @@ async def admin_panel(m,edit=False):
     keys=[]
     for label,action,enabled in (("Force Subscribe","fsub",fsub),("Verification","verify",verify)):
         keys.append([InlineKeyboardButton(label+": "+("ON" if enabled else "OFF"),callback_data="adm:"+action)])
-    keys.append([InlineKeyboardButton("Auto Delete: "+("ON" if delete else "OFF")+" | Group Search: "+("10m" if group_delete else "OFF"),callback_data="adm:delete")])
+    keys.append([InlineKeyboardButton("Auto Delete: "+("ON" if delete else "OFF")+" | Group Search: "+"Instant / 10m",callback_data="adm:delete")])
     keys.append([InlineKeyboardButton("Private search: "+("ON" if private_enabled else "OFF"),callback_data="adm:pm"),InlineKeyboardButton("Protect files: "+("ON" if protect else "OFF"),callback_data="adm:protect")])
     keys.append([InlineKeyboardButton("Result mode: "+("LINKS" if result_links else "BUTTONS"),callback_data="adm:resultmode")])
     keys.append([InlineKeyboardButton("Verification details",callback_data="adm:verifystatus"),InlineKeyboardButton("Refresh Stats",callback_data="adm:refresh")])
@@ -4630,10 +4632,10 @@ async def admin(u,c):
                 if not 1<=minutes<=1440:
                     raise ValueError()
                 sql("UPDATE delete_settings SET minutes=%s WHERE id=1",(minutes,))
-                await m.reply_text(f"New private chat messages and other scheduled replies expire after {minutes} minutes when Auto Delete is ON. Group search and result pairs expire after 10 minutes.")
+                await m.reply_text(f"New private chat messages and other scheduled replies expire after {minutes} minutes when Auto Delete is ON. Group search requests delete immediately; results expire after 10 minutes.")
             else:
-                sql("WITH switched AS (UPDATE delete_settings SET enabled=%s,group_search_enabled=%s WHERE id=1 RETURNING enabled) DELETE FROM pending_deletes WHERE NOT welcome AND EXISTS (SELECT 1 FROM switched WHERE NOT enabled)",(cmd=="/deleteon",cmd=="/deleteon"))
-                await m.reply_text("Auto-delete ON. Group search and result pairs expire after 10 minutes." if cmd=="/deleteon" else "Auto-delete OFF. Pending chat deletions cancelled.")
+                sql("WITH switched AS (UPDATE delete_settings SET enabled=%s,group_search_enabled=TRUE WHERE id=1 RETURNING enabled) DELETE FROM pending_deletes WHERE NOT welcome AND NOT group_search AND EXISTS (SELECT 1 FROM switched WHERE NOT enabled)",(cmd=="/deleteon",))
+                await m.reply_text("Auto-delete ON. Group search requests delete immediately; results expire after 10 minutes." if cmd=="/deleteon" else "General auto-delete OFF. Group search cleanup stays active.")
             return
         if cmd=="/fsubadd":
             if m.chat.type!="private":
