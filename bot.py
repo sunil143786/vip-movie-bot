@@ -2801,9 +2801,7 @@ async def file_action_keys(c,uid,movie_id,name,fid,kind,size,protected,enabled,m
     keys.append(vip_features.delivery_keys(movie_id))
     keys.append(member_plus.file_buttons(movie_id,name))
     if media_stream.video_candidate(name,kind):
-        trailer=extras.trailer_url(name)
-        if trailer:
-            keys.append([InlineKeyboardButton("🎞️ Find official trailer",url=trailer)])
+        keys.append([InlineKeyboardButton("🎬 MOVIE APP LINK",url=f"https://t.me/{c.bot.username}?start=movieapp")])
     keys.append([InlineKeyboardButton("💎 Premium",callback_data="plans"),
                  InlineKeyboardButton("💬 Support",callback_data="support")])
     return keys
@@ -4983,7 +4981,7 @@ async def movie_app_page(u,c,edit=False):
     keys=InlineKeyboardMarkup([
         [InlineKeyboardButton("🌐 OPEN MOVIE WEBSITE",url=link,style="success")],
         [InlineKeyboardButton("📲 DOWNLOAD ANDROID APP",url="https://github.com/sunil143786/vip-movie-bot/releases/download/jk-cinema-android-v1.0/JK-Cinema.apk")],
-        [InlineKeyboardButton("🎵 MUSIC ZONE",url=link+"/music")],
+        [InlineKeyboardButton("🎬 MOVIE APP LINK",url="https://github.com/sunil143786/vip-movie-bot/releases/download/jk-cinema-android-v1.0/JK-Cinema.apk")],
         [InlineKeyboardButton("↻ REFRESH LIVE COUNT",callback_data="movieapp:refresh"),InlineKeyboardButton("🏠 BACK",callback_data="home")]
     ])
     if edit and u.callback_query:
