@@ -564,6 +564,8 @@ async def features_page(u,c):
         [InlineKeyboardButton("👥 GROUP COMMANDS",callback_data="cmdcat:group:0")],
         [InlineKeyboardButton("🔙 BACK TO HOME",callback_data="home")],
     ]
+    if u.effective_user and is_admin(u.effective_user.id):
+        keys.insert(0,[InlineKeyboardButton("🛡️ ADMIN PANEL",callback_data="adm:refresh",style="success")])
     await menu_reply(u,c,"<b>⚙️ 𝐉𝐊 • 𝐂𝐎𝐌𝐌𝐀𝐍𝐃 𝐂𝐄𝐍𝐓𝐄𝐑</b>\n\nChoose a command category.",parse_mode="HTML",reply_markup=InlineKeyboardMarkup(keys))
 
 

@@ -113,10 +113,22 @@ class NavigationTests(unittest.IsolatedAsyncioTestCase):
         self.m.reply_text.assert_not_awaited()
 
     async def test_features_only_command_categories_and_home(self):
+        self.env["is_admin"]=lambda uid:False
         await self.env["features_page"](self.u,self.c)
         keys=self.m.edit_text.await_args.kwargs["reply_markup"]
         self.assertEqual([row[0][1]["callback_data"] for row in keys],
                          ["cmdcat:admin:0","cmdcat:member:0","cmdcat:group:0","home"])
+
+    async def test_admin_panel_button_only_for_authorized_admin(self):
+        self.env["is_admin"]=lambda uid:uid==123
+        await self.env["features_page"](self.u,self.c)
+        keys=self.m.edit_text.await_args.kwargs["reply_markup"]
+        self.assertEqual(keys[0][0][1]["callback_data"],"adm:refresh")
+        self.assertEqual(keys[0][0][1]["style"],"success")
+        self.u.effective_user.id=999
+        await self.env["features_page"](self.u,self.c)
+        keys=self.m.edit_text.await_args.kwargs["reply_markup"]
+        self.assertNotIn("adm:refresh",[b[1].get("callback_data") for row in keys for b in row])
 
     async def test_admin_catalogue_kept_private(self):
         self.env["is_admin"]=lambda uid:False
