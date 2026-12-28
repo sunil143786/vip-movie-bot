@@ -393,6 +393,8 @@ def setup():
     sql("CREATE TABLE IF NOT EXISTS filter_groups (id BIGINT PRIMARY KEY, enabled BOOLEAN NOT NULL DEFAULT TRUE)")
     sql("CREATE TABLE IF NOT EXISTS group_welcome_claims (chat BIGINT NOT NULL,uid BIGINT NOT NULL,joined BIGINT NOT NULL,PRIMARY KEY(chat,uid))")
     sql("CREATE INDEX IF NOT EXISTS group_welcome_claims_joined ON group_welcome_claims(joined)")
+    sql("CREATE TABLE IF NOT EXISTS group_search_pages (key TEXT PRIMARY KEY,chat BIGINT NOT NULL,state JSONB NOT NULL,expires BIGINT NOT NULL)")
+    sql("CREATE INDEX IF NOT EXISTS group_search_pages_expires ON group_search_pages(expires)")
     # Preserve old explicitly enabled groups' cleanup policy. New groups only
     # expire bot replies and actual searches, never arbitrary group chatter.
     sql("ALTER TABLE filter_groups ADD COLUMN IF NOT EXISTS delete_members BOOLEAN NOT NULL DEFAULT TRUE")
@@ -628,7 +630,7 @@ async def verification_link(u,c,movie_id=None,batch_key=None,access_state=None):
     enabled,hours,is_premium,valid=access_state if access_state is not None else await verification_access(uid)
     if not enabled or is_premium or valid:
         if batch_key:
-            state=get_batch_state(c,batch_key)
+            state=await get_batch_state(c,batch_key)
             if state and state.get("batch_busy"):
                 await m.reply_text("Verification is not required. Tap Get All Files to continue.",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("♻️ Get All Files",callback_data=f"batchget:{batch_key}")]]))
             else:
@@ -1767,6 +1769,44 @@ SEARCH_STICKER_WEBM=(
 )
 
 
+def remember_search_page(c,key,state):
+    states=c.user_data.setdefault("search_pages",{})
+    states[key]=state
+    while len(states)>30:
+        states.pop(next(iter(states)))
+
+
+async def save_search_page(c,key,state,group):
+    if group:
+        await db_query("INSERT INTO group_search_pages(key,chat,state,expires) VALUES (%s,%s,%s::jsonb,%s)",
+                       (key,state["chat"],json.dumps(state),state["created"]+3600))
+    else:
+        remember_search_page(c,key,state)
+
+
+async def load_group_search_page(key,chat=None):
+    import re
+    if not re.fullmatch(r"[a-f0-9]{12}",key or ""):
+        return None
+    query="SELECT chat,state FROM group_search_pages WHERE key=%s AND expires>%s AND chat<0"
+    args=(key,int(time.time()))
+    if chat is not None:
+        query+=" AND chat=%s"
+        args+=(chat,)
+    rows=await db_query(query,args)
+    if not rows:
+        return None
+    origin,state=rows[0]
+    if isinstance(state,str):
+        state=json.loads(state)
+    if not isinstance(state,dict) or origin>=0 or state.get("chat")!=origin or (chat is not None and chat!=origin):
+        return None
+    if int(time.time())-state["created"]>=3600:
+        return None
+    # Never share mutable per-recipient batch state.
+    return json.loads(json.dumps(state))
+
+
 async def listing(m,c,mode="all",name="",page=0,edit=False,quality="all",language="all",season="all",episode="all",year="all",strict=False,quiet=False,requester=None,smart=False):
     from html import escape
     selections=dict(quality=quality,language=language,season=season,episode=episode,year=year)
@@ -1786,11 +1826,8 @@ async def listing(m,c,mode="all",name="",page=0,edit=False,quality="all",languag
         group=m.chat.type in ("group","supergroup")
         requester=requester if group else None
         key=secrets.token_hex(6)
-        states=c.user_data.setdefault("search_pages",{})
         state=dict(mode=mode,name=corrected or name,selections=selections,page=page,pages=pages,chat=m.chat_id,ids=[r[0] for r in rows],created=int(time.time()),strict=strict,requester=requester)
-        states[key]=state
-        while len(states)>30:
-            states.pop(next(iter(states)))
+        await save_search_page(c,key,state,group)
         def filter_button(kind,label):
             field,_,_=FILTERS[kind]
             chosen=selections[field]
@@ -1844,7 +1881,7 @@ async def listing(m,c,mode="all",name="",page=0,edit=False,quality="all",languag
             text+="\n\nDid you mean?"
             for suggestion in suggestions:
                 sid=secrets.token_hex(6)
-                states[sid]=dict(state,name=suggestion,page=0,ids=[])
+                await save_search_page(c,sid,dict(state,name=suggestion,page=0,ids=[]),group)
                 keys.append([InlineKeyboardButton(suggestion[:80],callback_data=f"pg:{sid}:0")])
         if any(v!="all" for v in selections.values()):
             keys.append([InlineKeyboardButton("Reset Filters",callback_data=f"reset:{key}")])
@@ -1906,9 +1943,12 @@ async def search_callback(u,c,d):
     q=u.callback_query
     parts=d.split(":")
     action,key=parts[:2]
-    state=c.user_data.get("search_pages",{}).get(key)
-    if not state or state["chat"]!=q.message.chat_id or int(time.time())-state["created"]>3600:
-        await q.message.reply_text("Search expired or belongs to another user. Please search again.")
+    if q.message.chat.type in ("group","supergroup"):
+        state=await load_group_search_page(key,q.message.chat_id)
+    else:
+        state=c.user_data.get("search_pages",{}).get(key)
+    if not state or state["chat"]!=q.message.chat_id or int(time.time())-state["created"]>=3600:
+        await q.message.reply_text("This search has expired. Please search the title again.")
         return
     if q.message.chat.type!="private" and not (await asyncio.to_thread(group_filter_enabled, q.message.chat_id)):
         await q.message.reply_text("Group filtering is disabled.")
@@ -1975,25 +2015,33 @@ async def search_callback(u,c,d):
     await listing(q.message,c,state["mode"],state["name"],page=page,edit=True,strict=state.get("strict",False),requester=requester,**selections)
 
 
-def get_batch_state(c,key):
+async def get_batch_state(c,key):
     import re
     if not re.fullmatch(r"[a-f0-9]{12}",key or ""):
         return None
     state=c.user_data.get("search_pages",{}).get(key)
-    if not state or int(time.time())-state["created"]>3600 or not state.get("ids"):
+    if state and int(time.time())-state["created"]<3600:
+        return state if state.get("ids") else None
+    shared=await load_group_search_page(key)
+    if not shared or not shared.get("ids"):
         return None
-    return state
+    # Concurrent requests by the same recipient reuse its existing cursor.
+    current=c.user_data.get("search_pages",{}).get(key)
+    if current and int(time.time())-current["created"]<3600:
+        return current if current.get("ids") else None
+    remember_search_page(c,key,shared)
+    return shared
 
 
 async def deliver_batch(u,c,key):
     if u.effective_chat.type!="private":
         return
     m=u.effective_message
-    state=get_batch_state(c,key)
+    state=await get_batch_state(c,key)
     if not state:
-        await m.reply_text("This search expired or belongs to another user. Search again.")
+        await m.reply_text("This search has expired. Please search again.")
         return
-    # A group result belongs to its original searcher; do not revive disabled group searches.
+    # Group pages are shared; each recipient still passes all normal delivery checks.
     if state["chat"]<0 and not await asyncio.to_thread(group_filter_enabled,state["chat"]):
         await m.reply_text("Group filtering is disabled.")
         return
@@ -2065,8 +2113,9 @@ async def resume_fsub(c,uid,token=None):
     update=SimpleNamespace(effective_user=SimpleNamespace(id=uid,is_bot=False),effective_chat=chat,
                            effective_message=msg,message=None,callback_query=None)
     if batch_key:
-        if not get_batch_state(ctx,batch_key) and state:
-            data.setdefault("search_pages",{})[batch_key]=state
+        local=data.get("search_pages",{}).get(batch_key)
+        if state and (not local or int(time.time())-local["created"]>=3600):
+            remember_search_page(ctx,batch_key,state)
         await deliver_batch(update,ctx,batch_key)
     else:
         await deliver_file(update,ctx,movie_id)
@@ -2111,7 +2160,7 @@ async def subscription_ok(u,c,movie_id,batch_key=None):
     retry=f"batchget:{batch_key}" if batch_key else f"movie:{movie_id}"
     automatic=False
     try:
-        state=get_batch_state(c,batch_key) if batch_key and getattr(c,"user_data",None) is not None else None
+        state=await get_batch_state(c,batch_key) if batch_key and getattr(c,"user_data",None) is not None else None
         if not batch_key or state:
             token=secrets.token_hex(12)
             now=int(time.time())
@@ -2356,13 +2405,13 @@ async def buttons(u,c):
         await verification_link(u,c,int(d.split(":")[1]) if ":" in d else None)
     elif d.startswith("verifybatch:"):
         key=d.split(":",1)[1]
-        if get_batch_state(c,key):
+        if await get_batch_state(c,key):
             await verification_link(u,c,batch_key=key)
         else:
             await q.message.reply_text("Search expired. Please search again.")
     elif d.startswith("verifybatchhelp:"):
         key=d.split(":",1)[1]
-        if q.message.chat.type=="private" and get_batch_state(c,key):
+        if q.message.chat.type=="private" and await get_batch_state(c,key):
             await verification_help(u,c,batch_key=key)
     elif d.startswith("batchget:"):
         await deliver_batch(u,c,d.split(":",1)[1])
@@ -4694,6 +4743,7 @@ async def maintenance_worker(app):
                 await db_query("DELETE FROM "+table+" WHERE expires<=%s",(now,))
             await db_query("DELETE FROM verification_tokens WHERE expiry<=%s",(now,))
             await db_query("DELETE FROM group_welcome_claims WHERE joined<%s",(now-86400,))
+            await db_query("DELETE FROM group_search_pages WHERE expires<=%s",(now,))
             await db_query("DELETE FROM group_guard_activity WHERE day<%s",(now//86400-90,))
             await db_query("DELETE FROM group_guard_warnings WHERE updated<%s",(now-90*86400,))
         except Exception:
