@@ -1994,7 +1994,7 @@ async def listing(m,c,mode="all",name="",page=0,edit=False,quality="all",languag
             chosen=selections[field]
             if chosen!="all":
                 label+=" • "+(f"S{int(chosen):02d}" if kind=="sn" else f"E{int(chosen):02d}" if kind=="ep" else filter_label(kind,chosen))
-            return InlineKeyboardButton(label,callback_data=f"fm:{key}:{kind}:0")
+            return InlineKeyboardButton(label,callback_data=f"fm:{key}:{kind}:0",style="primary" if chosen!="all" else None)
 
         keys=[
             [filter_button("lg","🎭 ᴄʜᴏᴏsᴇ ʟᴀɴɢᴜᴀɢᴇ")],
@@ -2002,7 +2002,7 @@ async def listing(m,c,mode="all",name="",page=0,edit=False,quality="all",languag
             [filter_button("sn","🍿 sᴇᴀsᴏɴ"),filter_button("ep","🎬 ᴇᴘɪsᴏᴅᴇ")],
         ]
         if rows:
-            keys.append([InlineKeyboardButton("♻️ sᴇɴᴅ ᴀʟʟ",url=f"https://t.me/{c.bot.username}?start=batch_{key}")])
+            keys.append([InlineKeyboardButton("♻️ sᴇɴᴅ ᴀʟʟ",url=f"https://t.me/{c.bot.username}?start=batch_{key}",style="primary")])
         if group:
             # Display the searched (or corrected) title; do not invent external metadata.
             title=escape((corrected or name or (mode.title()+" files")).upper()[:150])
@@ -2030,11 +2030,11 @@ async def listing(m,c,mode="all",name="",page=0,edit=False,quality="all",languag
         nav=[]
         if page>0:
             nav.append(InlineKeyboardButton("⪻ ʙᴀᴄᴋ",callback_data=f"pg:{key}:{page-1}"))
-        nav.append(InlineKeyboardButton(f"JUMP PAGE {page+1}/{pages}",callback_data=f"jump:{key}:0" if pages>1 else "noop"))
+        nav.append(InlineKeyboardButton(f"JUMP PAGE {page+1}/{pages}",callback_data=f"jump:{key}:0" if pages>1 else "noop",style="success"))
         if page+1<pages:
             nav.append(InlineKeyboardButton("ɴᴇxᴛ ⪼",callback_data=f"pg:{key}:{page+1}"))
         keys.append(nav)
-        keys.append([InlineKeyboardButton("🎬 MOVIE APP LINK",url=f"https://t.me/{c.bot.username}?start=movieapp")])
+        keys.append([InlineKeyboardButton("🎬 MOVIE APP LINK",url=f"https://t.me/{c.bot.username}?start=movieapp",style="success")])
         if corrected:
             text+="\n\n✨ Smart correction: "+escape(corrected[:150])
         elif not rows and suggestions:
@@ -2075,7 +2075,7 @@ async def page_jump_menu(m,key,state,raw,requester):
     def go(page,label=None):
         # User-facing page numbers are 1-based; query offsets are 0-based.
         return InlineKeyboardButton(label or (f"✓ {page}" if page==current else str(page)),
-                                    callback_data=f"pg:{key}:{page-1}")
+                                    callback_data=f"pg:{key}:{page-1}",style="success" if page==current or label and label.startswith("✅") else None)
     def enter(value,label):
         return InlineKeyboardButton(label,callback_data=f"jump:{key}:{value}" if 0<=value<=pages and value!=number else "noop")
     text=(f"📄 <b>Choose Page</b>\n\n"
@@ -2131,12 +2131,12 @@ async def search_callback(u,c,d):
         choices=values[page*12:(page+1)*12]
         selected=state["selections"][field]
         width=2 if kind=="lg" else 3
-        keys=[[InlineKeyboardButton(("✓ " if selected==v else "")+filter_label(kind,v),callback_data=f"apply:{key}:{kind}:{v}") for v in choices[i:i+width]] for i in range(0,len(choices),width)]
+        keys=[[InlineKeyboardButton(("✓ " if selected==v else "")+filter_label(kind,v),callback_data=f"apply:{key}:{kind}:{v}",style="success" if selected==v else None) for v in choices[i:i+width]] for i in range(0,len(choices),width)]
         if len(values)>12:
             nav=[]
             if page:
                 nav.append(InlineKeyboardButton("⪻",callback_data=f"fm:{key}:{kind}:{page-1}"))
-            nav.append(InlineKeyboardButton(f"{page+1}/{(len(values)+11)//12}",callback_data="noop"))
+            nav.append(InlineKeyboardButton(f"{page+1}/{(len(values)+11)//12}",callback_data="noop",style="success"))
             if (page+1)*12<len(values):
                 nav.append(InlineKeyboardButton("⪼",callback_data=f"fm:{key}:{kind}:{page+1}"))
             keys.append(nav)
