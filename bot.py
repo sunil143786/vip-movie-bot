@@ -349,6 +349,7 @@ def setup():
     sql("CREATE INDEX IF NOT EXISTS pending_deletes_due ON pending_deletes(due)")
     sql("ALTER TABLE delete_settings ADD COLUMN IF NOT EXISTS group_search_enabled BOOLEAN NOT NULL DEFAULT TRUE")
     sql("ALTER TABLE pending_deletes ADD COLUMN IF NOT EXISTS group_search BOOLEAN NOT NULL DEFAULT FALSE")
+    sql("ALTER TABLE pending_deletes ADD COLUMN IF NOT EXISTS welcome BOOLEAN NOT NULL DEFAULT FALSE")
     sql("CREATE TABLE IF NOT EXISTS fsub_requests (channel BIGINT, uid BIGINT, PRIMARY KEY(channel,uid))")
     sql("CREATE TABLE IF NOT EXISTS fsub_pending (uid BIGINT PRIMARY KEY, token TEXT NOT NULL, movie_id BIGINT NOT NULL, batch_key TEXT, batch_state JSONB, expires BIGINT NOT NULL, checked BIGINT NOT NULL DEFAULT 0)")
     sql("CREATE INDEX IF NOT EXISTS fsub_pending_checked ON fsub_pending(checked)")
@@ -2510,7 +2511,7 @@ async def buttons(u,c):
                 await q.message.reply_text("Configure SOFTURL_API first.")
                 return
             if action=="delete":
-                sql("WITH switched AS (UPDATE delete_settings SET enabled=NOT (enabled OR group_search_enabled),group_search_enabled=NOT (enabled OR group_search_enabled) WHERE id=1 RETURNING enabled) DELETE FROM pending_deletes WHERE EXISTS (SELECT 1 FROM switched WHERE NOT enabled)")
+                sql("WITH switched AS (UPDATE delete_settings SET enabled=NOT (enabled OR group_search_enabled),group_search_enabled=NOT (enabled OR group_search_enabled) WHERE id=1 RETURNING enabled) DELETE FROM pending_deletes WHERE NOT welcome AND EXISTS (SELECT 1 FROM switched WHERE NOT enabled)")
             else:
                 sql("UPDATE "+table+" SET enabled=NOT enabled WHERE id=1")
         await admin_panel(q.message,edit=False)
@@ -2993,14 +2994,14 @@ async def welcome_group_members(c,chat,members,date=None,checked=False):
         names.append(f'<a href="tg://user?id={uid}">{escape(name)}</a>')
     group_title=escape((getattr(chat,"title",None) or "the group")[:80])
     for i in range(0,len(names),10):
-        text=("👑 <b>𝐉𝐊 • 𝐕𝐈𝐏 𝐖𝐄𝐋𝐂𝐎𝐌𝐄</b>\n\n"
-              "✨ Jai Shree Krishna, "+", ".join(names[i:i+10])+"!\n"
-              f"🎉 Welcome to <b>{group_title}</b>.\n\n"
-              "🎬 Send a movie or series name to search.\n"
-              "📱 Open Movie App Link for streaming, downloads and music.")
+        text=("👑 <b>𝐉𝐊 • 𝐖𝐄𝐋𝐂𝐎𝐌𝐄</b>\n\n"
+              "👋 "+", ".join(names[i:i+10])+"!\n"
+              f"🎉 Welcome to <b>{group_title}</b>.\n"
+              "🔎 Send a movie or series name.")
         try:
-            await c.bot.send_message(chat.id,text,parse_mode="HTML",
+            sent=await c.bot.send_message(chat.id,text,parse_mode="HTML",
                 reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🎬 MOVIE APP LINK",url=f"https://t.me/{c.bot.username}?start=movieapp",style="success")]]))
+            await chat_cleanup.queue_group_welcome(db_query,sent,CLEANUP_EXCLUDED)
         except Exception:
             logging.warning("New member welcome could not be delivered")
 
@@ -4589,7 +4590,7 @@ async def admin(u,c):
                 sql("UPDATE delete_settings SET minutes=%s WHERE id=1",(minutes,))
                 await m.reply_text(f"New private chat messages and other scheduled replies expire after {minutes} minutes when Auto Delete is ON. Group search and result pairs expire after 10 minutes.")
             else:
-                sql("WITH switched AS (UPDATE delete_settings SET enabled=%s,group_search_enabled=%s WHERE id=1 RETURNING enabled) DELETE FROM pending_deletes WHERE EXISTS (SELECT 1 FROM switched WHERE NOT enabled)",(cmd=="/deleteon",cmd=="/deleteon"))
+                sql("WITH switched AS (UPDATE delete_settings SET enabled=%s,group_search_enabled=%s WHERE id=1 RETURNING enabled) DELETE FROM pending_deletes WHERE NOT welcome AND EXISTS (SELECT 1 FROM switched WHERE NOT enabled)",(cmd=="/deleteon",cmd=="/deleteon"))
                 await m.reply_text("Auto-delete ON. Group search and result pairs expire after 10 minutes." if cmd=="/deleteon" else "Auto-delete OFF. Pending chat deletions cancelled.")
             return
         if cmd=="/fsubadd":

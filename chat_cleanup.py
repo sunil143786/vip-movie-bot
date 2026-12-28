@@ -101,6 +101,25 @@ async def queue_group_search(db, query, result, excluded=frozenset()):
         logging.exception("Group search auto-delete scheduling failed")
 
 
+async def queue_group_welcome(db, message, excluded=frozenset()):
+    """Set a fixed 120-second expiry for a new member's welcome only."""
+    chat=getattr(message,"chat",None)
+    chat_id=getattr(chat,"id",None)
+    message_id=getattr(message,"message_id",None)
+    if getattr(chat,"type",None) not in ("group","supergroup"):
+        return
+    if not isinstance(chat_id,int) or chat_id in excluded or not isinstance(message_id,int) or message_id<=0:
+        return
+    try:
+        await db(
+            "INSERT INTO pending_deletes(chat,message,due,welcome) "
+            "SELECT %s,%s,%s,TRUE WHERE NOT EXISTS(SELECT 1 FROM index_channels WHERE id=%s) "
+            "ON CONFLICT(chat,message) DO UPDATE SET due=EXCLUDED.due,welcome=TRUE,group_search=FALSE",
+            (chat_id,message_id,int(time.time())+120,chat_id))
+    except Exception:
+        logging.warning("Group welcome auto-delete scheduling failed")
+
+
 def incoming_handler(db, excluded=frozenset()):
     async def incoming(u, c):
         m = getattr(u, "message", None)
@@ -152,10 +171,10 @@ def make_bot(token, db, excluded=frozenset(), admin_id=None, base_class=None):
 async def drain_due(db, bot, excluded, permanent_errors):
     """Consume a bounded batch, grouping Telegram deletions by chat."""
     rows = await db(
-        "SELECT p.chat,p.message,EXISTS(SELECT 1 FROM delete_settings WHERE id=1 "
+        "SELECT p.chat,p.message,(p.welcome OR (EXISTS(SELECT 1 FROM delete_settings WHERE id=1 "
         "AND CASE WHEN p.group_search THEN group_search_enabled ELSE enabled END) "
-        "AND (p.chat>0 OR (COALESCE((SELECT enabled FROM filter_groups WHERE id=p.chat),TRUE) "
-        "AND NOT EXISTS(SELECT 1 FROM index_channels WHERE id=p.chat))) "
+        "AND (p.chat>0 OR COALESCE((SELECT enabled FROM filter_groups WHERE id=p.chat),TRUE)))) "
+        "AND (p.chat>0 OR NOT EXISTS(SELECT 1 FROM index_channels WHERE id=p.chat)) "
         "FROM pending_deletes p WHERE p.due<=%s ORDER BY p.due LIMIT 100",
         (int(time.time()),),
     )
@@ -189,3 +208,4 @@ async def drain_due(db, bot, excluded, permanent_errors):
             "WHERE p.chat=d.chat AND p.message=d.message",
             (list(chats), list(ids)),
         )
+
