@@ -140,13 +140,27 @@ INDEX_ACCESS = "free"
 LOG_CHANNEL = os.getenv("LOG_CHANNEL_ID","").strip()
 CLEANUP_EXCLUDED = chat_cleanup.excluded_chats(INDEX_CHANNEL, LOG_CHANNEL, os.getenv("INDEX_STORAGE_ID"))
 
+_last_log_warning = None
+
 async def send_log(c, message):
+    """Best-effort delivery; never let a failed log hold up user requests."""
+    global _last_log_warning
     if not LOG_CHANNEL:
-        return
+        return "NotConfigured"
     try:
-        await c.bot.send_message(chat_id=int(LOG_CHANNEL),text=message[:4000])
-    except Exception:
-        logging.warning("Log channel delivery failed")
+        await asyncio.wait_for(
+            c.bot.send_message(chat_id=int(LOG_CHANNEL),text=message[:4000]),
+            timeout=5,
+        )
+        return "OK"
+    except Exception as exc:
+        kind=type(exc).__name__
+        now=time.monotonic()
+        if _last_log_warning is None or now-_last_log_warning >= 60:
+            _last_log_warning=now
+            logging.warning("Log channel delivery failed (%s); check channel ID and bot access",kind,
+                            extra={"safe_error_kind":kind})
+        return kind
 
 def member_log_text(user, bot_username, event, now, expiry=None, referred=False, method=None, amount=None, days=None, plan=None):
     from datetime import datetime
@@ -3062,8 +3076,10 @@ async def group_join_message(u,c):
     # Delete only the actual service message; never delete a member's ordinary text.
     try:
         await c.bot.delete_message(chat_id=chat.id,message_id=m.message_id)
-    except Exception:
-        logging.warning("Group join notice could not be deleted")
+    except Exception as exc:
+        kind=type(exc).__name__
+        logging.warning("Group join notice could not be deleted (%s)",kind,
+                        extra={"safe_error_kind":kind})
     await welcome_group_members(c,chat,members,getattr(m,"date",None),checked=True)
 
 
@@ -4720,8 +4736,13 @@ async def admin(u,c):
                 await m.reply_text("Index will pause after the current batch.")
             return
         if cmd=="/logtest":
-            await send_log(c,"Log channel test")
-            await m.reply_text("Test attempted. Check your log channel.")
+            result=await send_log(c,"Log channel test")
+            if result=="OK":
+                await m.reply_text("✅ Log channel test delivered.")
+            elif result=="NotConfigured":
+                await m.reply_text("⚠️ LOG_CHANNEL_ID is not configured.")
+            else:
+                await m.reply_text(f"❌ Log channel test failed: {result}. Check LOG_CHANNEL_ID and the bot's channel posting permission.")
             return
         if cmd=="/indexstatus":
             count=sql("SELECT COUNT(*) FROM catalogue WHERE unique_file_id IS NOT NULL")[0][0]
