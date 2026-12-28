@@ -141,21 +141,29 @@ LOG_CHANNEL = os.getenv("LOG_CHANNEL_ID","").strip()
 CLEANUP_EXCLUDED = chat_cleanup.excluded_chats(INDEX_CHANNEL, LOG_CHANNEL, os.getenv("INDEX_STORAGE_ID"))
 
 _last_log_warning = None
+_routine_log_retry_at = 0.0
+_routine_log_skipped = 0
 
-async def send_log(c, message):
-    """Best-effort delivery; never let a failed log hold up user requests."""
-    global _last_log_warning
+async def send_log(c, message, *, routine=False):
+    """Keep important logs independent of failed per-file index notices."""
+    global _last_log_warning, _routine_log_retry_at, _routine_log_skipped
     if not LOG_CHANNEL:
         return "NotConfigured"
+    if routine and time.monotonic() < _routine_log_retry_at:
+        _routine_log_skipped += 1
+        return "CoolingDown"
     try:
         await asyncio.wait_for(
             c.bot.send_message(chat_id=int(LOG_CHANNEL),text=message[:4000]),
             timeout=5,
         )
+        _routine_log_retry_at=0.0
         return "OK"
     except Exception as exc:
         kind=type(exc).__name__
         now=time.monotonic()
+        if routine:
+            _routine_log_retry_at=now+60
         if _last_log_warning is None or now-_last_log_warning >= 60:
             _last_log_warning=now
             logging.warning("Log channel delivery failed (%s); check channel ID and bot access",kind,
@@ -1089,12 +1097,39 @@ def search_result_data(mode,name,page,selections,strict=False,suggest=True):
     return (*cached,links_mode)
 
 
+SEARCH_QUERY_SLOTS=3
+
+async def bounded_search(c,*args):
+    """Limit expensive Telegram catalogue queries without reducing other update slots."""
+    data=c.bot_data
+    state=data.get("_search_load")
+    if state is None:
+        state={"slots":asyncio.Semaphore(SEARCH_QUERY_SLOTS),"active":0,"waiting":0}
+        data["_search_load"]=state
+    state["waiting"]+=1
+    try:
+        await state["slots"].acquire()
+    finally:
+        state["waiting"]-=1
+    state["active"]+=1
+    try:
+        return await asyncio.to_thread(search_result_data,*args)
+    finally:
+        state["active"]-=1
+        state["slots"].release()
+
+
 def _uncached_search_result(mode,name,page,selections,strict=False,suggest=True):
     import re
     where,args=build_where(mode,name,selections)
     if strict:
         where+=" AND file_id IS NOT NULL AND file_id<>'' AND kind IN ('video','document')"
-    total=sql("SELECT COUNT(*) FROM catalogue WHERE "+where,args)[0][0]
+    # A short first page already proves the total; avoid scanning the catalogue
+    # twice for missing or rare titles. Popular titles still get exact counts.
+    first_rows=None
+    if page==0:
+        first_rows=sql("SELECT id,name,file_size FROM catalogue WHERE "+where+" ORDER BY id DESC LIMIT %s",args+[PAGE_SIZE+1])
+    total=len(first_rows) if first_rows is not None and len(first_rows)<=PAGE_SIZE else sql("SELECT COUNT(*) FROM catalogue WHERE "+where,args)[0][0]
     terms=re.findall(r"[^\W_]+",name.casefold())[:12]
     corrected=""
     suggestions=[]
@@ -1107,9 +1142,10 @@ def _uncached_search_result(mode,name,page,selections,strict=False,suggest=True)
             if fixed_total:
                 corrected=fixed
                 where,args,total=fixed_where,fixed_args,fixed_total
+                first_rows=None
     pages=max(1,(total+PAGE_SIZE-1)//PAGE_SIZE)
     page=max(0,min(page,pages-1))
-    rows=sql("SELECT id,name,file_size FROM catalogue WHERE "+where+" ORDER BY id DESC LIMIT %s OFFSET %s",args+[PAGE_SIZE,page*PAGE_SIZE])
+    rows=first_rows[:PAGE_SIZE] if first_rows is not None and page==0 else sql("SELECT id,name,file_size FROM catalogue WHERE "+where+" ORDER BY id DESC LIMIT %s OFFSET %s",args+[PAGE_SIZE,page*PAGE_SIZE])
     return total,pages,page,rows,corrected,suggestions
 
 
@@ -1994,7 +2030,7 @@ async def listing(m,c,mode="all",name="",page=0,edit=False,quality="all",languag
     if not quiet:
         loading.start()
     try:
-        total,pages,page,rows,corrected,suggestions,links_mode=await asyncio.to_thread(search_result_data,mode,name,page,selections,strict,"group" if quiet and smart else not quiet)
+        total,pages,page,rows,corrected,suggestions,links_mode=await bounded_search(c,mode,name,page,selections,strict,"group" if quiet and smart else not quiet)
         if quiet and not rows and not (smart and suggestions):
             return False
         if quiet:
@@ -4446,7 +4482,7 @@ async def admin_panel(m,edit=False):
     keys.append([InlineKeyboardButton("🛡 Extra Features",callback_data="adm:extras"),InlineKeyboardButton("📋 All Commands",callback_data="commands")])
     keys.append([InlineKeyboardButton("🛠 Bot Management",callback_data="adm:ops_menu"),InlineKeyboardButton("📅 Coming Soon",callback_data="adm:comingmanage")])
     keys.append([InlineKeyboardButton("🚩 File Reports",callback_data="mp:adminreports"),InlineKeyboardButton("🗄️ Database",callback_data="adm:db_page:0")])
-    await m.reply_text(f"⚙️ ADMIN CONTROL PANEL\nUsers: {users[0]}\nNew users (24h): {users[1]}\nActive VIP: {members}\nCatalogue: {files}\nUse /commands for advanced controls. /logs for errors. /speed for response checks.",reply_markup=InlineKeyboardMarkup(keys))
+    await m.reply_text(f"⚙️ ADMIN CONTROL PANEL\nUsers: {users[0]}\nNew users (24h): {users[1]}\nActive VIP: {members}\nCatalogue: {files}\nUse /commands for advanced controls. /logs for errors. /speed for response checks. /load for CPU and RAM.",reply_markup=InlineKeyboardMarkup(keys))
 
 async def access_guard(u,c):
     if not u.effective_user or is_admin(u.effective_user.id) or not u.effective_chat:
@@ -4861,7 +4897,7 @@ async def channel_index(u,c):
         if rows:
             try: await vip_features.record_release(db_query,rows[0][0])
             except Exception: logging.warning("Release alert event unavailable")
-        await send_log(c, f"Indexed file ID: {rows[0][0]}" if rows else "Duplicate or unnamed file skipped")
+        await send_log(c, f"Indexed file ID: {rows[0][0]}" if rows else "Duplicate or unnamed file skipped",routine=True)
     except Exception:
         await send_log(c,"Channel indexing error")
         raise
@@ -5453,6 +5489,71 @@ async def speed_command(u,c):
     await u.effective_message.reply_text(f"⚡ Response check\nDatabase: {db_ms}\nTelegram API: {telegram_ms}\nIndex running: {bool(c.bot_data.get('index_running'))}\nSmart Cache: {entries} entries • {hits} hits • {misses} misses")
 
 
+def load_memory_snapshot():
+    """Read current Linux memory metrics; never expose environment variables."""
+    from pathlib import Path
+    def read_number(path):
+        try:
+            raw=Path(path).read_text().strip()
+            value=int(raw)
+            return value if 0<=value<2**60 else None
+        except (OSError,ValueError):
+            return None
+    rss=None
+    try:
+        for line in Path("/proc/self/status").read_text().splitlines():
+            if line.startswith("VmRSS:"):
+                rss=int(line.split()[1])*1024
+                break
+    except (OSError,ValueError,IndexError):
+        pass
+    used=read_number("/sys/fs/cgroup/memory.current")
+    limit=read_number("/sys/fs/cgroup/memory.max")
+    if used is None:
+        used=read_number("/sys/fs/cgroup/memory/memory.usage_in_bytes")
+        limit=read_number("/sys/fs/cgroup/memory/memory.limit_in_bytes")
+    return rss,used,limit
+
+
+async def load_command(u,c):
+    if not u.effective_user or not is_admin(u.effective_user.id) or u.effective_chat.type!="private":
+        return
+    t0,p0=time.monotonic(),time.process_time()
+    await asyncio.sleep(0.3)
+    cpu=100*(time.process_time()-p0)/max(0.001,time.monotonic()-t0)
+    rss,used,limit=await asyncio.to_thread(load_memory_snapshot)
+    def mib(n):
+        return f"{n/1024**2:.1f} MiB" if isinstance(n,int) else "Unavailable"
+    search=c.bot_data.get("_search_load",{})
+    service=c.bot_data.get("media_service")
+    available=getattr(getattr(service,"slots",None),"_value",None)
+    streams=f"{media_stream.MAX_STREAMS-available}/{media_stream.MAX_STREAMS}" if isinstance(available,int) else "Unavailable"
+    queue=getattr(c.application,"update_queue",None)
+    pending=queue.qsize() if queue is not None else "Unavailable"
+    pool={}
+    try:
+        if DB_POOL is not None:
+            pool=DB_POOL.get_stats()
+    except Exception:
+        pass
+    hits,misses,entries=SEARCH_CACHE.stats()
+    await u.effective_message.reply_text(
+        "⚡ JK • LIVE LOAD\n\n"
+        f"CPU (bot process): {cpu:.1f}% of one core\n"
+        f"Bot RAM: {mib(rss)}\n"
+        f"Container RAM: {mib(used)} / {mib(limit)}\n"
+        f"Telegram update queue: {pending}\n"
+        f"Search: {search.get('active',0)}/{SEARCH_QUERY_SLOTS} active • {search.get('waiting',0)} waiting\n"
+        f"DB pool: {pool.get('pool_available','?')}/{pool.get('pool_size','?')} available • {pool.get('requests_waiting','?')} waiting\n"
+        f"Browser transfers: {streams}\n"
+        f"Reel jobs: {len(c.bot_data.get('_reel_jobs',{}).get('active',()))}\n"
+        f"Index running: {'YES' if c.bot_data.get('index_running') else 'NO'}\n"
+        f"Search cache: {entries} entries • {hits} hits / {misses} misses\n"
+        f"Routine index logs skipped during channel errors: {_routine_log_skipped}\n\n"
+        "Snapshot only; CPU is sampled over 0.3 seconds."
+    )
+
+
 async def retired_reply(u):
     if u.effective_chat and u.effective_chat.type=="private":
         await u.effective_message.reply_text("This feature has been removed. Open /start for current features. For previous payments, contact /paysupport.")
@@ -5543,6 +5644,7 @@ def run_bot():
     app.add_handler(CommandHandler("logs",logs_command))
     app.add_handler(CommandHandler(["deploy","redeploy"],redeploy_command))
     app.add_handler(CommandHandler("speed",speed_command))
+    app.add_handler(CommandHandler("load",load_command))
     app.add_handler(CommandHandler(["trial","refer","status"],extra_command))
     app.add_handler(CommandHandler(["continue","recommend","leaderboard","feedback","tickets","announcements","analytics","duplicates","dbhealth","ticketsadmin","schedules","schedule","schedulecancel","custombroadcast","makecoupon","comingadd","comingremove"],ops_command))
     app.add_handler(CommandHandler("backup",backup_command))

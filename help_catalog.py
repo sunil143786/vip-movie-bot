@@ -88,6 +88,7 @@ ADMIN_SECTIONS = (
         ("redeploy", "", "Alias for /deploy (primary owner only)"),
         ("logtest", "", "Test the configured log channel"),
         ("speed", "", "Test database and Telegram API response"),
+        ("load", "", "View live CPU, RAM, queues and active search/stream jobs"),
         ("analytics", "", "Advanced daily usage statistics"),
         ("duplicates", "", "Review possible duplicate catalogue entries"),
         ("dbhealth", "", "Check database response and logical size"),
