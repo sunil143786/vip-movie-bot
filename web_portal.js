@@ -340,7 +340,7 @@ async function load(reset=true,keepSeason=false){
 async function verify(){
  showModal("Free verification");content.append(node("p","Complete one verification to unlock free streaming and downloads. VIP members skip this step.","note"));const start=btn("START VERIFICATION →",async()=>{
   start.disabled=true;try{const r=await api({action:"verify"});if(r.ok){await refreshProfile();mstatus.textContent="Access is verified.";return}const u=new URL(r.url);if(u.protocol!=="https:"||!["softurl.in","www.softurl.in"].includes(u.hostname))throw new Error("Invalid verification link.");window.location.assign(u.href)}catch(e){mstatus.textContent=e.message}finally{start.disabled=false}
- },"secondary");const choices=node("div",undefined,"account-tools");choices.append(start,btn("◆ GET VIP — SKIP VERIFICATION",plans,"primary"));content.append(choices)
+ },"secondary");const choices=node("div",undefined,"account-tools");choices.append(start,btn("▶ HOW TO VERIFY",()=>{if(content.querySelector(".verify-guide"))return;const guide=node("section",undefined,"verify-guide"),video=node("video");video.src="/cinema/verification-guide.mp4";video.controls=true;video.playsInline=true;video.preload="metadata";video.style.cssText="display:block;width:100%;max-height:60vh;background:#101827;border-radius:12px";guide.append(node("h3","How to Verify"),node("p","Video mein dikhaye gaye steps follow karein. Website par verification ke baad apne account mein wapas aayein.","note"),video);content.append(guide);guide.scrollIntoView({block:"nearest"})},"secondary"),btn("◆ GET VIP — SKIP VERIFICATION",plans,"primary"));content.append(choices)
 }
 async function quote(plan,isCurrent=()=>true){
  try{

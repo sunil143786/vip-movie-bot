@@ -1293,6 +1293,8 @@ class Portal:
                     canonical+='<meta name="google-site-verification" content="'+verification+'">'
                 body=body.replace("<!--CANONICAL-->",canonical)
             return web.Response(text=body,content_type=kind,headers=headers)
+        async def verification_guide(request):
+            return web.FileResponse(ROOT/"verification_guide.mp4",headers={**HEADERS,"Content-Type":"video/mp4"})
         async def robots(request):
             text="User-agent: *\nAllow: /cinema\nDisallow: /cinema/api\nDisallow: /cinema/auth\nDisallow: /cinema/qr\nDisallow: /cinema/verify/\nDisallow: /app\nDisallow: /webdownload/\nDisallow: /webmedia/\nDisallow: /externalmedia/\nDisallow: /download/\nDisallow: /media/\nDisallow: /watch/\nDisallow: /telegram\nSitemap: "+self.base+"/sitemap.xml\n"
             return web.Response(text=text,content_type="text/plain")
@@ -1314,6 +1316,7 @@ class Portal:
         application.router.add_get("/cinema/thumbnail/{movie}",self.thumbnail)
         application.router.add_get("/cinema/qr",self.qr)
         application.router.add_get("/cinema/share-qr.png",self.share_qr)
+        application.router.add_get("/cinema/verification-guide.mp4",verification_guide)
         application.router.add_get("/cinema/verify/{token}",self.verification_return)
         application.router.add_get("/webdownload/{token}",self.transfer)
         application.router.add_get("/webmedia/{token}",self.transfer)

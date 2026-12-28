@@ -714,6 +714,7 @@ def verification_buttons(movie_id=None,batch_key=None):
         [InlineKeyboardButton("❓ How to Verify",callback_data=help_data)],
         [InlineKeyboardButton("💎 Get Premium",callback_data="plans")],
         [InlineKeyboardButton(f"🎁 Free Trial • {extras.TRIAL_MINUTES} min",callback_data="extra:trial")],
+        [InlineKeyboardButton("🎬 MOVIE APP LINK",callback_data="movieapp:open")],
     ]
 
 
@@ -736,14 +737,27 @@ async def verification_help(u,c,movie_id=None,batch_key=None):
     del keys[1]
     markup=InlineKeyboardMarkup(keys)
     caption="🎬 𝐉𝐊 • 𝐕𝐄𝐑𝐈𝐅𝐘 𝐆𝐔𝐈𝐃𝐄\n━━━━━━━━━━━━━━━━\n▶️ Watch the tutorial\n♻️ Tap Verify Now\n📂 Return to the bot for your file\n\n🔒 Never share passwords or install unknown apps."
+    # Version 2 contains the bundled guide; earlier tutorials must not override it.
+    from pathlib import Path
     try:
-        rows=await db_query("SELECT file_id FROM verification_tutorial WHERE id=1")
-        video=rows[0][0] if rows else os.getenv("VERIFY_VIDEO_ID","").strip()
-        if video:
-            await m.reply_video(video=video,caption=caption,reply_markup=markup,supports_streaming=True)
+        rows=await db_query("SELECT file_id FROM verification_tutorial WHERE id=2")
+        if rows:
+            await m.reply_video(video=rows[0][0],caption=caption,reply_markup=markup,supports_streaming=True)
             return
     except Exception:
-        logging.warning("Verification tutorial unavailable")
+        logging.warning("Cached verification tutorial unavailable")
+    try:
+        path=Path(__file__).resolve().parent/"verification_guide.mp4"
+        with path.open("rb") as video:
+            sent=await m.reply_video(video=video,caption=caption,reply_markup=markup,supports_streaming=True)
+        try:
+            if sent.video:
+                await db_query("INSERT INTO verification_tutorial(id,file_id) VALUES (2,%s) ON CONFLICT(id) DO NOTHING",(sent.video.file_id,))
+        except Exception:
+            logging.warning("Verification tutorial cache could not be saved")
+        return
+    except Exception:
+        logging.warning("Bundled verification tutorial unavailable")
     await m.reply_text("🎬 Video tutorial is not available yet.\n\n1. Tap Verify Now.\n2. Follow the shortlink safely.\n3. Return via the final Telegram link.\n4. Tap "+("Get All Files" if batch_key else "Get File")+".\nNever share passwords or install unknown apps.",reply_markup=markup)
 
 
@@ -788,17 +802,21 @@ async def verification_link(u,c,movie_id=None,batch_key=None,access_state=None):
         return
     keys=verification_buttons(movie_id,batch_key)
     text=(
-        "🔐 Verification • One step\n\n"
-        f"Free access: complete verification to unlock eligible files for up to {hours} hours.\n"
-        "फाइल पाने के लिए Verify करें, Premium लें या Free Trial आज़माएँ।\n\n"
-        f"🎁 Eligible members can try {extras.TRIAL_MINUTES} minutes of VIP once.\n"
-        "💎 Premium members skip verification.\n"
-        "Never enter passwords or install unknown apps on the external site.")
+        "🔐 JK CINEMA • VERIFICATION\n"
+        "━━━━━━━━━━━━━━━━━━\n"
+        f"✅ Free Access: {hours} hours after verification\n\n"
+        "1️⃣ Verify Now पर क्लिक करें।\n"
+        "2️⃣ तरीका जानने के लिए How to Verify देखें।\n"
+        "3️⃣ Verify होने के बाद Get File दबाएँ।\n\n"
+        "💎 Premium: बिना verification एक्सेस।\n"
+        f"🎁 Free Trial: {extras.TRIAL_MINUTES} min (एक बार, पात्र members)।\n"
+        "━━━━━━━━━━━━━━━━━━\n"
+        "🔒 अनजान ऐप इंस्टॉल न करें, OTP या password न दें।")
     # Show the verification page before contacting the external shortlink service.
     # A repeat callback on this same page updates it rather than sending a duplicate.
     prompt=None
     preparing=text+"\n\n⏳ Preparing your verification link…"
-    if getattr(u,"callback_query",None) and (getattr(m,"text","") or "").startswith("🔐 Verification • One step"):
+    if getattr(u,"callback_query",None) and (getattr(m,"text","") or "").startswith(("🔐 Verification • One step","🔐 JK CINEMA • VERIFICATION")):
         try:
             await m.edit_text(preparing,reply_markup=InlineKeyboardMarkup(keys))
             prompt=m
@@ -2561,6 +2579,8 @@ async def buttons(u,c):
             await verification_help(u,c,batch_key=key)
     elif d.startswith("batchget:"):
         await deliver_batch(u,c,d.split(":",1)[1])
+    elif d=="movieapp:open":
+        await movie_app_page(u,c)
     elif d=="movieapp:refresh":
         await movie_app_page(u,c,edit=True)
     elif d=="home":
@@ -2797,7 +2817,12 @@ async def file_action_keys(c,uid,movie_id,name,fid,kind,size,protected,enabled,m
         keys=[[InlineKeyboardButton("🔒 Streaming" if protected else "▶️ Streaming",callback_data=f"browser:watch:{movie_id}"),
                InlineKeyboardButton("🔒 Download" if protected else "⬇️ Download",callback_data=f"browser:download:{movie_id}")]]
     keys.append(vip_features.delivery_keys(movie_id))
-    keys.append(member_plus.file_buttons(movie_id,name))
+    member_keys=list(member_plus.file_buttons(movie_id,name))
+    if not protected:
+        from urllib.parse import urlencode
+        share_url="https://t.me/share/url?"+urlencode({"url":f"https://t.me/{c.bot.username}?start=file_{movie_id}","text":"🎬 "+(name or "Movie")[:120]})
+        member_keys.insert(0,InlineKeyboardButton("🔗 Share File",url=share_url))
+    keys.extend(member_keys[i:i+2] for i in range(0,len(member_keys),2))
     if media_stream.video_candidate(name,kind):
         keys.append([InlineKeyboardButton("🎬 MOVIE APP LINK",url=f"https://t.me/{c.bot.username}?start=movieapp")])
     keys.append([InlineKeyboardButton("💎 Premium",callback_data="plans"),
@@ -2903,13 +2928,13 @@ async def deliver_file(u,c,movie_id,batch_key=None):
         if send:
             async with file_delivery_notice(u.effective_message,uid):
                 enabled,minutes=(await db_query("SELECT enabled,minutes FROM delete_settings WHERE id=1"))[0]
-                caption="📂 JK • FILE DELIVERY\n\n"+extras.utf16_limit(n or "Untitled",650)+"\n\n"+("💎 Premium Access" if is_premium else "📁 Catalogue File")
-                if enabled and not is_premium:
-                    caption+=f"\n⚠️ This message will be deleted after {minutes} minutes."
+                caption="📂 JK • FILE DELIVERY\n\n"+extras.utf16_limit(n or "Untitled",650)
+                if is_premium:
+                    caption+="\n\n💎 Premium Access"
+                elif enabled:
+                    caption+=f"\n\n⏳ File deletes in {minutes} min"
                 protected=(await db_query("SELECT protect FROM search_preferences WHERE id=1"))[0][0]
                 keys=await file_action_keys(c,uid,movie_id,n,fid,kind,file_size,protected,enabled,minutes,is_premium)
-                if not is_premium and media_stream.video_candidate(n,kind):
-                    caption+=("\n🔒 Browser access disabled by file protection." if protected else "\n🔗 Copy browser links before chat auto-delete. Permanent sharing is controlled by the admin.")
                 caption=extras.add_caption(caption,c)
                 # Only a real file send consumes the daily free allowance.
                 reservation_day=None
@@ -4822,7 +4847,7 @@ async def upload(u,c):
     if caption=="/verifyvideo":
         if is_admin(u.effective_user.id) and m.chat.type=="private":
             if getattr(m,"video",None):
-                await db_query("INSERT INTO verification_tutorial(id,file_id) VALUES (1,%s) ON CONFLICT(id) DO UPDATE SET file_id=EXCLUDED.file_id",(m.video.file_id,))
+                await db_query("INSERT INTO verification_tutorial(id,file_id) VALUES (2,%s) ON CONFLICT(id) DO UPDATE SET file_id=EXCLUDED.file_id",(m.video.file_id,))
                 await m.reply_text("✅ Verification tutorial saved. How to Verify now sends this video.")
             else:
                 await m.reply_text("Send the tutorial as a Telegram video (not as a document) with caption /verifyvideo.")
