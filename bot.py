@@ -2006,11 +2006,11 @@ async def listing(m,c,mode="all",name="",page=0,edit=False,quality="all",languag
         if group:
             # Display the searched (or corrected) title; do not invent external metadata.
             title=escape((corrected or name or (mode.title()+" files")).upper()[:150])
-            header=f"🎬 <b>Movie / Series:</b> {title}"
+            header=f"{'✅' if rows else '🔎'} <b>Movie / Series:</b> {title}"
             mention=requester_line(requester)
             text=header+("\n"+mention if mention else "")+f"\n📁 <b>Files found:</b> {total}"
         else:
-            text=f"<b>📂 Results for {escape(name or mode.title())}</b>\n\n<b>Files found:</b> {total}"
+            text=f"<b>{'✅' if rows else '🔎'} Results for {escape(name or mode.title())}</b>\n\n<b>Files found:</b> {total}"
         labels=[FILTERS[k][1]+": "+filter_label(k,selections[FILTERS[k][0]]) for k in FILTERS if selections[FILTERS[k][0]]!="all"]
         if labels:
             text+="\n"+escape(" | ".join(labels))

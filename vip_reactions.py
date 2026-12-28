@@ -4,11 +4,11 @@ import logging
 import random
 import time
 
-# All are standard Telegram reactions; paid and arbitrary custom emoji are excluded.
+# Standard reactions; success may use a chat-approved checkmark custom emoji.
 PALETTES = {
     "welcome": (("❤️", "⚡"), ("🤩", "❤️‍🔥", "⚡")),
     "search": (("👀",), ("👀", "🤩")),
-    "found": (("👍", "🔥"), ("🔥", "🏆", "🤩")),
+    "found": (("👍",), ("👍",)),
     "missing": (("😢",), ("💔", "😢")),
     "delivery": (("👍",), ("❤️‍🔥", "🏆")),
     "premium": (("🎉",), ("🎉", "🏆")),
@@ -44,6 +44,39 @@ async def toggle(db, data):
     return data["vip_reactions_enabled"]
 
 
+async def _success_reactions(bot, data, chat_id):
+    """Prefer a checkmark explicitly enabled by this group; otherwise use a standard reaction."""
+    if chat_id >= 0:
+        return "👍", None
+    cache = data.setdefault("success_reaction_cache", {})
+    now = time.monotonic()
+    cached = cache.get(chat_id)
+    if cached and cached[0] > now:
+        return cached[1], cached[2]
+    standard, custom = "👍", None
+    try:
+        chat = await asyncio.wait_for(bot.get_chat(chat_id), timeout=0.8)
+        allowed = getattr(chat, "available_reactions", None)
+        if allowed is not None:
+            emojis = {getattr(r, "emoji", "") for r in allowed if getattr(r, "type", "") == "emoji"}
+            standard = next((x for x in ("👍", "💯", "🏆", "🔥", "🎉", "👏") if x in emojis), None)
+            ids = [r.custom_emoji_id for r in allowed if getattr(r, "type", "") == "custom_emoji"][:200]
+            if ids:
+                from telegram import ReactionTypeCustomEmoji
+                stickers = await asyncio.wait_for(bot.get_custom_emoji_stickers(ids), timeout=0.8)
+                for sticker in stickers:
+                    if sticker.custom_emoji_id in ids and sticker.emoji in ("✅", "✔️", "✔", "☑️", "☑"):
+                        custom = ReactionTypeCustomEmoji(sticker.custom_emoji_id)
+                        break
+    except Exception:
+        # Discovery is best effort; it must not delay search results.
+        pass
+    if len(cache) >= 128:
+        cache.pop(next(iter(cache)))
+    cache[chat_id] = (now+300, standard, custom)
+    return standard, custom
+
+
 async def _send(bot, db, data, chat_id, message_id, uid, event, premium):
     try:
         if not enabled(data):
@@ -52,6 +85,22 @@ async def _send(bot, db, data, chat_id, message_id, uid, event, premium):
             rows = await db("SELECT EXISTS(SELECT 1 FROM members WHERE id=%s AND expiry>%s)", (uid, int(time.time())))
             premium = bool(rows and rows[0][0])
         if not enabled(data):
+            return
+        if event == "found":
+            standard, custom = await _success_reactions(bot, data, chat_id)
+            if not enabled(data):
+                return
+            if custom is not None:
+                try:
+                    await bot.set_message_reaction(chat_id=chat_id, message_id=message_id,
+                                                   reaction=[custom], is_big=True)
+                    return
+                except Exception:
+                    # The group may have changed its allowed reactions since caching.
+                    data.get("success_reaction_cache", {}).pop(chat_id, None)
+            if standard is not None:
+                await bot.set_message_reaction(chat_id=chat_id, message_id=message_id,
+                                               reaction=[standard], is_big=bool(premium))
             return
         emoji = random.choice(PALETTES[event][bool(premium)])
         await bot.set_message_reaction(chat_id=chat_id, message_id=message_id,
