@@ -621,7 +621,6 @@ async def about_page(u,c):
         f"🤖 <b>BOT:</b> @{username}\n"
         "👨‍💻 <b>OWNER:</b> 𝐌𝐑 𝐉𝐊 ⚡\n"
         "🛠 <b>TEAM:</b> JK Support\n"
-        '🔗 <b>PROJECT:</b> <a href="https://github.com/sunil143786/vip-movie-bot">GitHub</a>\n'
         "🐍 <b>LIBRARY:</b> Python • PTB • Pyrofork\n"
         "🌐 <b>LANGUAGES:</b> Hindi / English &amp; more\n"
         "🗃 <b>DATABASE:</b> PostgreSQL\n"
@@ -631,7 +630,6 @@ async def about_page(u,c):
     keys=InlineKeyboardMarkup([
         [InlineKeyboardButton("📜 DISCLAIMER",callback_data="about:disclaimer")],
         [InlineKeyboardButton("👨‍💻 OWNER SUPPORT",callback_data="support"),InlineKeyboardButton("📊 STATS",callback_data="about:stats")],
-        [InlineKeyboardButton("⚙️ FEATURES",callback_data="features")],
         [InlineKeyboardButton("🔙 BACK TO HOME",callback_data="home")]
     ])
     await menu_reply(u,c,text,parse_mode="HTML",disable_web_page_preview=True,reply_markup=keys)
