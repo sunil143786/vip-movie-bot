@@ -3040,8 +3040,7 @@ async def bot_group_membership(u,c):
             "👑 JK CINEMA CLUB • WELCOME\n\n"
             "🎬 Movie & Series search is ready!\n"
             "🔎 Type a movie name directly — no command needed.\n"
-            "📱 Open Movie App Link for streaming, downloads and music.\n\n"
-            "If ordinary messages are not detected, a group admin can make the bot admin or the bot owner can disable Group Privacy in BotFather.",
+            "📱 Open Movie App Link for streaming, downloads and music.",
             reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🎬 MOVIE APP LINK",url=f"https://t.me/{c.bot.username}?start=movieapp")]]))
     except Exception:
         logging.warning("Group auto-filter welcome could not be delivered")
