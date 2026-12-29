@@ -3,7 +3,7 @@ import os
 import unittest
 from pathlib import Path
 from types import SimpleNamespace as NS
-from unittest.mock import Mock,AsyncMock,patch
+from unittest.mock import Mock,MagicMock,AsyncMock,patch
 import mongo_features as mf
 import time,re
 
@@ -79,5 +79,68 @@ class PaymentsRestore(unittest.IsolatedAsyncioTestCase):
         tree=ast.parse(Path("mongo_bot.py").read_text())
         method=next(n for n in tree.body if isinstance(n,ast.AsyncFunctionDef) and n.name=="set_payment_qr")
         self.assertIsInstance(method.body[0],ast.If)
+
+
+    def test_channel_approval_owner_only(self):
+        with patch.dict(os.environ,{"LOG_CHANNEL_ID":"-1001234567890"}):
+            self.assertTrue(mf.can_approve_payment(1,"channel",-1001234567890,1))
+            self.assertTrue(mf.can_approve_payment(1,"private",1,1))
+            self.assertFalse(mf.can_approve_payment(2,"channel",-1001234567890,1))
+            self.assertFalse(mf.can_approve_payment(1,"channel",-1001234567891,1))
+            self.assertFalse(mf.can_approve_payment(1,"group",-1001234567890,1))
+    async def test_receipt_delivered_private_and_scoped(self):
+        import sys
+        telegram=NS(InlineKeyboardButton=lambda text,**kw:NS(text=text,**kw),
+                    InlineKeyboardMarkup=lambda rows:NS(inline_keyboard=rows))
+        bot=NS(send_message=AsyncMock(),get_chat=AsyncMock(return_value=NS(type="channel",username=None,active_usernames=[])))
+        with patch.dict(sys.modules,{"telegram":telegram}),patch.dict(os.environ,{"LOG_CHANNEL_ID":"-1001234567890"}):
+            for website in (True,False):
+                bot.send_message.reset_mock()
+                result=await mf.notify_receipt(bot,1,"utr:"+"a"*24,{"price":9,"days":7},"123456789012","member_private",website)
+                self.assertEqual(result,{"owner":True,"channel":True})
+                owner,channel=bot.send_message.await_args_list
+                self.assertEqual(owner.args[0],1)
+                self.assertIn("123456789012",owner.args[1])
+                self.assertEqual(channel.args[0],-1001234567890)
+                self.assertNotIn("123456789012",channel.args[1])
+                self.assertNotIn("member_private",channel.args[1])
+                self.assertIn("WEBSITE VIP" if website else "BOT VIP",channel.args[1])
+                button=channel.kwargs["reply_markup"].inline_keyboard[0][0]
+                self.assertEqual(button.callback_data,("pay:webapprove:" if website else "pay:approve:")+"utr:"+"a"*24)
+            bot.send_message.reset_mock()
+            bot.get_chat.return_value=NS(type="channel",username="public",active_usernames=[])
+            result=await mf.notify_receipt(bot,1,"utr:"+"a"*24,{"price":9,"days":7},"123456789012","member",True)
+            self.assertEqual(result,{"owner":True,"channel":False})
+            self.assertEqual(bot.send_message.await_count,1)
+            bot.send_message.reset_mock()
+            bot.get_chat.return_value=NS(type="channel",username=None)
+            bot.send_message.side_effect=[RuntimeError("DM blocked"),None]
+            result=await mf.notify_receipt(bot,1,"utr:"+"a"*24,{"price":9,"days":7},"123456789012","member",True)
+            self.assertEqual(result,{"owner":False,"channel":True})
+    def test_receipts_grant_only_their_own_scope(self):
+        import sys
+        pymongo=NS(ReturnDocument=NS(BEFORE=False))
+        store=NS(state=Mock(),members=Mock(),db=MagicMock(),files=NS(name="files_123"))
+        session=Mock()
+        store.db.client.start_session.return_value.__enter__.return_value=session
+        session.with_transaction.side_effect=lambda fn:fn(session)
+        accounts=store.db.__getitem__.return_value
+        accounts.update_one.return_value.matched_count=1
+        with patch.dict(sys.modules,{"pymongo":pymongo}):
+            store.state.find_one_and_update.return_value={"web_user":"demo","days":7}
+            self.assertTrue(mf.approve_utr(store,"utr:test",True))
+            self.assertEqual(store.state.find_one_and_update.call_args.args[0]["web_user"],{"$exists":True})
+            self.assertEqual(accounts.update_one.call_args.args[0],{"_id":"demo"})
+            self.assertEqual(accounts.update_one.call_args.args[1][0]["$set"]["vip_expiry"]["$add"][1],7*86400)
+            store.members.update_one.assert_not_called()
+            accounts.update_one.reset_mock()
+            store.state.find_one_and_update.return_value={"uid":123,"days":30}
+            self.assertTrue(mf.approve_utr(store,"utr:test2",False))
+            self.assertEqual(store.state.find_one_and_update.call_args.args[0]["web_user"],{"$exists":False})
+            self.assertEqual(store.members.update_one.call_args.args[0],{"_id":123})
+            accounts.update_one.assert_not_called()
+            store.state.find_one_and_update.return_value=None
+            self.assertFalse(mf.approve_utr(store,"utr:test2",False))
+            self.assertEqual(store.members.update_one.call_count,1)
 
 if __name__=="__main__":unittest.main()
