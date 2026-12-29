@@ -7,6 +7,8 @@ import re
 import mongo_features as mf
 import mongo_stream
 import mongo_reels
+import mongo_owner
+import mongo_group
 import time
 from urllib.parse import urlparse
 from html import escape
@@ -90,7 +92,7 @@ async def start(u,c):
                         continue
                     method=c.bot.send_video if doc["kind"]=="video" else c.bot.send_document
                     key="video" if doc["kind"]=="video" else "document"
-                    await method(chat_id=uid,**{key:doc["file_id"]},caption=doc["name"][:1000],reply_markup=await stream_buttons(uid,doc))
+                    await method(chat_id=uid,**{key:doc["file_id"]},caption=await file_caption(doc),reply_markup=await stream_buttons(uid,doc))
                     await asyncio.sleep(.4)
                 if skipped:await u.message.reply_text(f"{skipped} unavailable or VIP-only files skipped.")
             finally:c.user_data.pop("batch_busy",None)
@@ -107,7 +109,7 @@ async def start(u,c):
                 await gate(u,c,reason,c.args[0]);return
             method=c.bot.send_video if doc["kind"]=="video" else c.bot.send_document
             key="video" if doc["kind"]=="video" else "document"
-            await method(chat_id=uid,**{key:doc["file_id"]},caption=doc["name"][:1000],reply_markup=await stream_buttons(uid,doc))
+            await method(chat_id=uid,**{key:doc["file_id"]},caption=await file_caption(doc),reply_markup=await stream_buttons(uid,doc))
             return
     await show_home(u,c)
 
@@ -132,6 +134,11 @@ def search_allowed(c,uid):
     entries[uid]=times
     while len(entries)>3000:entries.popitem(last=False)
     return allowed
+
+async def file_caption(doc):
+    policy=await work(mf.settings,STORE)
+    template=policy.get("file_caption","{name}")
+    return template.replace("{name}",doc["name"]).replace("{size}",size_label(doc.get("file_size",0)))[:1000]
 
 async def stream_buttons(uid,doc):
     if not STREAM or not mongo_stream.mtproto_configured():return None
@@ -267,7 +274,23 @@ async def feature_command(u,c):
         await m.reply_text("Receipt saved; VIP activates only when the owner approves.");return
     if not admin(u):return
     try:
-        if command in ("verifyon","verifyoff"):
+        if command in ("ownerpasscode","setownerpasscode"):
+            code=args[0] if args else f"{secrets.randbelow(10**8):08d}"
+            await work(mongo_owner.set_code,STORE,code)
+            if args:
+                try:await m.delete()
+                except Exception:pass
+            await c.bot.send_message(uid,"🔐 New website owner passcode: "+code+"\nKeep it private. Previous owner sessions are closed.",reply_markup=markup([[btn("👑 OWNER LOGIN",url=website_url()+"/cinema/owner",style="success")]]))
+            return
+        elif command in ("setwelcome","setcaption","resetwelcome","resetcaption"):
+            value=" ".join(args).strip()
+            field="welcome_text" if command.endswith("welcome") else "file_caption"
+            if command.startswith("reset"):
+                await work(STORE.state.update_one,{"_id":"settings"},{"$unset":{field:""}})
+            else:
+                if not value or len(value)>1000:raise ValueError("Provide text (1–1000 characters)")
+                await work(mf.set_pref,STORE,{field:value})
+        elif command in ("verifyon","verifyoff"):
             if command=="verifyon" and not os.getenv("SOFTURL_API","").strip():raise ValueError("Set SOFTURL_API first.")
             hours=int(args[0]) if args else (await work(mf.verification_policy,STORE))[1]
             if not 1<=hours<=168:raise ValueError("Hours: 1–168")
@@ -361,9 +384,11 @@ async def show_home(u,c):
     text=(f'👑 <b>Jai Shree Krishna, <a href="tg://user?id={u.effective_user.id}">{name}</a>!</b>\n'
           f"✨ {greeting}\n\n<b>🎬 VIP CINEMA CLUB</b>\n\n"
           "🔎 Send a Movie or Series name.\n"
-          "⚡ Download eligible files in Telegram.\n"
-          "💎 VIP • Exclusive access.\n"
+          "⚡ Stream • Download eligible files.\n"
+          "💎 VIP • Skip verification.\n"
           "👥 Add the bot to your group.")
+    settings=await work(mf.settings,STORE)
+    if settings.get("welcome_text"):text+="\n\n"+escape(settings["welcome_text"])
     await panel(u,c,text,home_menu(c).inline_keyboard,True)
 
 async def menu_action(u,c,d):
@@ -408,9 +433,9 @@ async def menu_action(u,c,d):
     if d=="ui:member":
         await panel(u,c,"👤 MEMBER COMMANDS\n\n/start — Main menu\n/search TITLE — Search files\n/myid — Telegram ID\n/help — Commands\n/verify • /trial • /refer\n/redeem CODE • /request TITLE\n/requests • /vipstatus • /reel",[back_panel("features")]);return
     if d=="ui:group":
-        await panel(u,c,"👥 GROUP COMMANDS\n\nSend a movie or series name to search.\n/search TITLE — Search files",[back_panel("features")]);return
+        await panel(u,c,"👥 GROUP COMMANDS\n\nSend a movie or series name to search.\n/search TITLE — Search files\n\nGROUP ADMIN\n/groupguard on|off — Moderation\n/groupguard activity on|off\n/groupbad add|remove WORD\n/grouptop • /groupinactive\n/groupmod warn|mute|unmute|ban|unban",[back_panel("features")]);return
     if d=="ui:admin" and admin(u):
-        await panel(u,c,"🛡️ BOT ADMIN COMMANDS\n\n/index — Index files\n/indexstatus — Index status\n/indexpause — Pause\n/indexresume — Resume\n/indexstop — Stop\n/channels — List channels\n/channelremove ID — Disable source\n/addvip UID DAYS — Grant VIP\n/removevip UID — Remove VIP\n/verifyon HOURS • /verifyoff\n/setstars month AMOUNT\n/payments • /ban UID • /unban UID\n/maintenanceon • /maintenanceoff\n/fsubadd ID • /fsubremove ID\n/coupon CODE DAYS • /requestdone ID",[back_panel("features")]);return
+        await panel(u,c,"🛡️ BOT ADMIN COMMANDS\n\n/index — Index files\n/indexstatus — Index status\n/indexpause — Pause\n/indexresume — Resume\n/indexstop — Stop\n/channels — List channels\n/channelremove ID — Disable source\n/addvip UID DAYS — Grant VIP\n/removevip UID — Remove VIP\n/verifyon HOURS • /verifyoff\n/setstars month AMOUNT\n/payments • /ban UID • /unban UID\n/maintenanceon • /maintenanceoff\n/fsubadd ID • /fsubremove ID\n/coupon CODE DAYS • /requestdone ID\n/setwelcome TEXT • /setcaption TEXT\n/resetwelcome • /resetcaption\n/ownerpasscode — Generate new website owner code",[[btn("👑 WEBSITE OWNER",url=website_url()+"/cinema/owner",style="success")],back_panel("features")]);return
     if d=="ui:search":
         await panel(u,c,"🔎 Send a movie or series name to search.",[back_panel("advanced")]);return
     if d=="ui:myid":
@@ -555,7 +580,11 @@ async def index_command(u,c):
     except (ValueError,BadRequest,Forbidden):
         await u.message.reply_text("Invalid channel or range. Add the bot as channel admin, then forward the last post.")
 
+async def group_command(u,c):
+    await mongo_group.command(STORE,u,c)
+
 async def incoming(u,c):
+    if u.effective_chat.type in ("group","supergroup") and await mongo_group.inspect(STORE,u,c):return
     if admin(u) and c.user_data.get("await_index",0)>time.monotonic():
         try:
             ref,last=parse_reference(u.effective_message)
@@ -645,6 +674,33 @@ async def index_control(u,c):
         c.bot_data["index_stop"]=True
         await work(STORE.set_job_control,old["job_key"],cmd=="/indexpause")
     await u.message.reply_text("Index stopped. Saved files remain in MongoDB.")
+
+def memory_snapshot():
+    from pathlib import Path
+    def read_int(path):
+        try:return int(Path(path).read_text().strip())
+        except (OSError,ValueError):return None
+    try:rss=int(next(line.split()[1] for line in Path("/proc/self/status").read_text().splitlines() if line.startswith("VmRSS:")))*1024
+    except (OSError,StopIteration,ValueError):rss=None
+    used=read_int("/sys/fs/cgroup/memory.current")
+    limit=read_int("/sys/fs/cgroup/memory.max")
+    if used is None:used=read_int("/sys/fs/cgroup/memory/memory.usage_in_bytes")
+    if limit is None:limit=read_int("/sys/fs/cgroup/memory/memory.limit_in_bytes")
+    return rss,used,limit if limit and limit<2**60 else None
+
+async def load_command(u,c):
+    if not admin(u):return
+    t0,p0=time.monotonic(),time.process_time()
+    await asyncio.sleep(.3)
+    cpu=100*(time.process_time()-p0)/max(.001,time.monotonic()-t0)
+    rss,used,limit=await work(memory_snapshot)
+    def mib(n):return f"{n/1024**2:.1f} MiB" if isinstance(n,int) else "Unavailable"
+    avail=getattr(SEARCH_SLOTS,"_value",None)
+    streams=getattr(getattr(STREAM,"slots",None),"_value",None)
+    search=f"{3-avail}/3 active" if isinstance(avail,int) else "Unavailable"
+    transfer=f"{mongo_stream.MAX_STREAMS-streams}/{mongo_stream.MAX_STREAMS}" if isinstance(streams,int) else "Unavailable"
+    alert="\n⚠️ RAM above 80% of container capacity" if used and limit and used/limit>=.8 else ""
+    await u.effective_message.reply_text(f"⚡ JK • LIVE LOAD\n\nCPU (bot process): {cpu:.1f}% of one core\nBot RAM: {mib(rss)}\nContainer RAM: {mib(used)} / {mib(limit)}\nTelegram update queue: {c.application.update_queue.qsize()}\nSearch: {search}\nBrowser transfers: {transfer}\nIndex running: {'YES' if c.bot_data.get('index_running') else 'NO'}\nDatabase: MongoDB only{alert}\n\nSnapshot only; CPU sampled over 0.3 seconds.")
 
 async def status(u,c):
     if not admin(u):return
@@ -834,16 +890,17 @@ def main():
     STORE=Store()
     app=Application.builder().token(os.environ["BOT_TOKEN"]).updater(None).update_queue(asyncio.Queue(maxsize=256)).concurrent_updates(8).build()
     app.add_error_handler(error)
-    for names,handler in [("start",start),(["help","commands"],help_command),("myid",myid),(["vip","plans","features","advanced","about","support"],direct_menu),("channels",channels),("channelremove",channel_remove),(["search","movies"],search),("index",index_command),(["indexpause","indexstop","indexcancel","indexresume"],index_control),(["load","status","indexstatus","mongostatus"],status),(["addvip","removevip"],vip_admin)]:
+    for names,handler in [("start",start),(["help","commands"],help_command),("myid",myid),(["vip","plans","features","advanced","about","support"],direct_menu),("channels",channels),("channelremove",channel_remove),(["search","movies"],search),("index",index_command),(["indexpause","indexstop","indexcancel","indexresume"],index_control),("load",load_command),(["status","indexstatus","mongostatus"],status),(["addvip","removevip"],vip_admin)]:
         app.add_handler(CommandHandler(names,handler))
     app.add_handler(CallbackQueryHandler(callback))
     app.add_handler(PreCheckoutQueryHandler(precheckout))
     app.add_handler(CommandHandler("reel",guarded_reel))
     app.add_handler(MessageHandler(filters.StatusUpdate.NEW_CHAT_MEMBERS,remove_join_notice))
     app.add_handler(MessageHandler(filters.SUCCESSFUL_PAYMENT,successful_payment))
-    app.add_handler(CommandHandler(["verify","verifyon","verifyoff","verifystatus","vipstatus","trial","refer","setstars","ban","unban","maintenanceon","maintenanceoff","fsubadd","fsubremove","coupon","redeem","request","requests","requestdone","utr","payments","webvip","webremovevip","webmembers"],feature_command))
+    app.add_handler(CommandHandler(["verify","verifyon","verifyoff","verifystatus","vipstatus","trial","refer","setstars","ban","unban","maintenanceon","maintenanceoff","fsubadd","fsubremove","coupon","redeem","request","requests","requestdone","utr","payments","webvip","webremovevip","webmembers","ownerpasscode","setownerpasscode","setwelcome","setcaption","resetwelcome","resetcaption"],feature_command))
+    app.add_handler(CommandHandler(["groupguard","groupbad","grouptop","groupinactive","groupmod"],group_command))
     app.add_handler(MessageHandler(filters.UpdateType.CHANNEL_POST,auto_file))
-    app.add_handler(MessageHandler(filters.UpdateType.MESSAGE & (filters.TEXT | filters.VIDEO | filters.Document.ALL) & ~filters.COMMAND,incoming))
+    app.add_handler(MessageHandler(filters.UpdateType.MESSAGE & (filters.TEXT | filters.VIDEO | filters.Document.ALL | filters.PHOTO | filters.AUDIO | filters.VOICE | filters.ANIMATION) & ~filters.COMMAND,incoming))
     base=os.getenv("WEBHOOK_URL","").strip().rstrip("/") or os.getenv("KOYEB_PUBLIC_DOMAIN","").strip().rstrip("/")
     if base and not base.startswith("https://"):base="https://"+base
     if not base or urlparse(base).scheme!="https":raise ValueError("Configure HTTPS WEBHOOK_URL")
