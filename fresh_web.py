@@ -296,11 +296,8 @@ def register_routes(server,store,bot,base,stream=None):
             if not quote:return response("<h1>Payment quote expired.</h1><p>Contact support if you have already paid.</p><a href='/cinema/vip'>Back</a>",user,400)
             key=await db(mf.submit_utr,store,str(data.get("utr","")),web_user=user,quote=quote)
             if not key:return response("<h1>Invalid or previously submitted receipt.</h1><a href='/cinema/vip'>Back</a>",user,400)
-            # Notify the owner; if delivery fails /payments still lists it.
-            try:
-                from telegram import InlineKeyboardMarkup,InlineKeyboardButton
-                await bot.send_message(int(os.environ["ADMIN_ID"]),f"🧾 Website payment request • ₹{quote['price']} • {quote['days']} days\nAccount: {user}\nUTR: {data['utr']}\nVerify actual funds before approval.",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Approve",callback_data="pay:webapprove:"+key,style="success"),InlineKeyboardButton("Reject",callback_data="pay:webreject:"+key,style="danger")]]))
-            except Exception:pass
+            # Saved receipt remains visible in the website owner panel even if Telegram delivery fails.
+            await mf.notify_receipt(bot,int(os.environ["ADMIN_ID"]),key,quote,str(data["utr"]),user,website=True)
             return response("<h1>Receipt submitted</h1><p>VIP activates only after the owner checks actual payment.</p><a class='button' href='/cinema'>Back</a>",user)
         from zoneinfo import ZoneInfo
         expiry=datetime.fromtimestamp(row["vip_expiry"],ZoneInfo("Asia/Kolkata")).strftime("%d %b %Y, %I:%M %p IST") if active else ""
