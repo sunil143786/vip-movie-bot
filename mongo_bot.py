@@ -1016,10 +1016,10 @@ def result_parts(filename):
     meta=clean[marker.start():].strip(" ._-") if marker and title!=clean else ""
     def shorten(value,n):
         return value if len(value)<=n else value[:n-1].rstrip()+"…"
-    return shorten(title or clean,130),shorten(meta,100),fmt
+    return shorten(title or clean,105),shorten(meta,75),fmt
 
 def result_text(query,rows,total,offset,username):
-    text=f"<b>🔎 SEARCH RESULTS</b>\n<b>{escape(query)}</b>  •  {total:,} files\n\n"
+    text=f"<b>🔎 RESULTS FOR: {escape(query)}</b>\n{total:,} files\n"
     blocks=[]
     for i,r in enumerate(rows,offset+1):
         title,meta,fmt=result_parts(r["name"])
@@ -1027,7 +1027,7 @@ def result_text(query,rows,total,offset,username):
         details=" · ".join(v for v in (meta,fmt,size) if v)
         flag="💎 " if r.get("access")=="vip" else ""
         blocks.append(f'<b>{i:02d}.</b> {flag}<a href="https://t.me/{username}?start=f_{r["_id"]}"><b>{escape(title)}</b></a>\n└ <i>{escape(details)}</i>')
-    return text+("\n\n".join(blocks) if blocks else "No matching files. Change or reset the filters.")
+    return text+("<blockquote>"+"\n".join(blocks)+"</blockquote>" if blocks else "No matching files. Change or reset the filters.")
 
 async def search_results(m,c,query,offset=0,edit=False,selections=None):
     query=query.strip()[:150]

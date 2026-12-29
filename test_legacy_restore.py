@@ -206,7 +206,7 @@ class RestoreTests(unittest.IsolatedAsyncioTestCase):
             r=await client.get("/cinema",headers=headers)
             body=await r.text()
             self.assertEqual(r.status,200)
-            for label in ("WELCOME BACK, OWNER","Music Zone","Movies","Continue Watching","Download History","Watchlist","Owner • Full access","/cinema/profile",'href="/cinema/owner?view=support"'):
+            for label in ("WELCOME BACK, OWNER","Music Zone","Movies","Continue Watching","Download History","Watchlist","No active VIP","/cinema/profile",'href="/cinema/owner?view=support"'):
                 self.assertIn(label,body)
             self.assertNotIn("PAYMENT APPROVALS",body)
             self.assertNotIn("MANAGE MEMBERS",body)
@@ -219,7 +219,7 @@ class RestoreTests(unittest.IsolatedAsyncioTestCase):
             r=await client.get("/cinema/music",headers=headers)
             self.assertEqual(r.status,200)
             r=await client.get("/cinema/vip",headers=headers,allow_redirects=False)
-            self.assertEqual(r.headers["Location"],"/cinema/profile")
+            self.assertEqual(r.headers["Location"],"/cinema/owner#my-vip")
             r=await client.post("/cinema/owner",headers=headers,data={"action":"logout","csrf":"bad"},allow_redirects=False)
             self.assertEqual(r.status,403)
             r=await client.post("/cinema/owner",headers=headers,data={"action":"logout","csrf":"owner-csrf"},allow_redirects=False)
@@ -233,6 +233,67 @@ class RestoreTests(unittest.IsolatedAsyncioTestCase):
             store.state.find_one.side_effect=lambda *a,**kw:None
             r=await client.get("/cinema",headers=headers,allow_redirects=False)
             self.assertEqual(r.headers["Location"],"/cinema/login")
+
+    async def test_owner_web_vip_explicit_grant_and_revoke(self):
+        import mongo_owner as mo
+        import mongo_features as mf
+        import mongo_stream as ms
+        import re
+        app=web.Application();store=test_store()
+        ident=file_id("test-vip")
+        doc={"_id":ident,"name":"Demo.mkv","kind":"video","access":"vip","file_size":100,"file_id":"opaque"}
+        store.get_file=Mock(return_value=doc)
+        profile={};grants={}
+        policy={"verify_enabled":True}
+        def state_find(query,*args,**kwargs):
+            key=query["_id"]
+            if key=="settings":return policy
+            if key.startswith("ownersession:"):return {"_id":key,"version":"v1","csrf":"owner-csrf"}
+            if key==mo.CREDENTIAL:return {"_id":key}
+            if key==mo.OWNER_ID:return profile
+            return grants.get(key)
+        def update(query,change,**kwargs):
+            if query["_id"]==mo.OWNER_ID:
+                if isinstance(change,list):profile["vip_expiry"]=max(profile.get("vip_expiry",0),mf.now())+30*86400
+                elif "vip_expiry" in change.get("$set",{}):profile["vip_expiry"]=change["$set"]["vip_expiry"]
+            return NS(modified_count=1,matched_count=1)
+        store.state.find_one.side_effect=state_find
+        store.state.update_one.side_effect=update
+        store.state.insert_one.side_effect=lambda r:grants.update({r["_id"]:r})
+        async def transfer(req,authorize):
+            await authorize(req)
+            return web.Response(text="ok")
+        stream=NS(warm=Mock(),transfer=transfer)
+        with patch.dict(sys.modules,fake_pymongo()),patch.object(ms,"mtproto_configured",return_value=True),patch.object(ms,"browser_base",return_value="https://example.test"):
+            register_routes(app,store,NS(username="example_bot"),"https://example.test",stream)
+            async with TestClient(TestServer(app)) as client:
+                headers={"Cookie":mo.COOKIE+"="+"a"*64}
+                watch="/cinema/watch/"+str(ident)
+                download="/cinema/download/"+str(ident)
+                media="/cinema/media/"+str(ident)
+                r=await client.get(watch,headers=headers,allow_redirects=False)
+                self.assertEqual(r.headers["Location"],"/cinema/vip")
+                self.assertEqual((await client.get(media,headers=headers)).status,403)
+                r=await client.get(download,headers=headers,allow_redirects=False)
+                self.assertEqual(r.headers["Location"],"/cinema/vip")
+                self.assertIn("HOW TO VERIFY",await (await client.get("/cinema/verify",headers=headers)).text())
+                data={"csrf":"owner-csrf","action":"owner_vip_add","days":"30"}
+                r=await client.post("/cinema/owner",data={**data,"csrf":"bad"},headers=headers,allow_redirects=False)
+                self.assertEqual(r.status,403);self.assertFalse(profile)
+                r=await client.post("/cinema/owner",data=data,headers=headers,allow_redirects=False)
+                self.assertEqual(r.status,303);self.assertGreater(profile["vip_expiry"],mf.now())
+                r=await client.get(watch,headers=headers)
+                self.assertEqual(r.status,200)
+                url=re.search(r"/cinema/player/[A-Za-z0-9_-]{43}/video.mkv",await r.text()).group()
+                self.assertEqual((await client.get(url)).status,200)
+                self.assertEqual((await client.get(download,headers=headers)).status,200)
+                self.assertIn("VIP active",await (await client.get("/cinema",headers=headers)).text())
+                r=await client.post("/cinema/owner",data={"csrf":"owner-csrf","action":"owner_vip_remove"},headers=headers,allow_redirects=False)
+                self.assertEqual(r.status,303);self.assertEqual(profile["vip_expiry"],0)
+                self.assertEqual((await client.get(url)).status,403)
+                self.assertEqual((await client.get(media,headers=headers)).status,403)
+                # Expiration and revocation don't remove owner management rights.
+                self.assertEqual((await client.get("/cinema/profile",headers=headers)).status,200)
 
     async def test_member_support_is_private_and_csrf_protected(self):
         import fresh_web

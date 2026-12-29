@@ -161,7 +161,7 @@ def register_routes(server,store,bot,base,stream=None):
     from aiohttp import web
     from datetime import datetime,timezone,timedelta
     from pymongo.errors import DuplicateKeyError
-    from mongo_owner import check_origin,owner_session,COOKIE,OWNER_ID
+    from mongo_owner import check_origin,owner_session,owner_entitlement,COOKIE,OWNER_ID
     accounts,sessions=setup(store)
     # Use distinct cookie names; old website cookies never grant access.
     sid="jk_cinema_new_session"; csrf="jk_cinema_new_csrf"
@@ -287,10 +287,11 @@ def register_routes(server,store,bot,base,stream=None):
         policy=await db(mf.settings,store)
         vip=member.get("vip_expiry",0)>mf.now()
         verified=member.get("verified_until",0)>mf.now()
-        access="Owner • Full access" if is_owner else "Website free access" if policy.get("web_free_mode") else "VIP active • verification-free" if vip else "Free access active" if verified or not policy.get("verify_enabled") else "Verification required"
+        access="Website free access" if policy.get("web_free_mode") else "VIP active • verification-free" if vip else "Free access active" if verified or not policy.get("verify_enabled") else "Verification required"
         verify_control='<a class="secondary" href="/cinema/verify">♻ VERIFY FREE ACCESS</a><a class="secondary" href="/cinema/vip">◆ GET VIP</a>' if access=="Verification required" else ""
-        if verified and not (is_owner or vip or policy.get("web_free_mode")):
+        if verified and not (vip or policy.get("web_free_mode")):
             access+=" · "+str(max(1,(member["verified_until"]-mf.now()+59)//60))+" min remaining"
+        if is_owner and not vip:access+=" · No active VIP"
         nav="".join(f'<a class="{"active" if mode==key else ""}" href="/cinema?mode={key}"><span>{symbol}</span>{label}</a>' for key,symbol,label in (("latest","▣","Movies"),("continue","▷","Continue Watching"),("history","↓","Download History"),("watchlist","★","Watchlist")))
         nav=nav.replace("</a><a", "</a><a href='/cinema/music'><span>♫</span>Music Zone</a><a",1)
         nav+='<a href="'+('/cinema/owner?view=support' if is_owner else '/cinema/support')+'"><span>☏</span>Live Chat</a>'
@@ -364,7 +365,11 @@ def register_routes(server,store,bot,base,stream=None):
     async def profile(req):
         user,row=await account(req)
         if user==OWNER_ID:
-            return response('<section class="auth"><h1>👤 My account</h1><p>◆ OWNER</p><div class="notice">Owner • Full access</div><div class="profile-actions"><a class="primary" href="/cinema/owner">◆ PRIVATE OWNER</a><a class="secondary" href="/cinema/owner?view=members">Manage members</a><a class="secondary" href="/cinema/owner?view=payments">Payment approvals</a><a class="secondary" href="https://github.com/sunil143786/vip-movie-bot/releases/download/jk-cinema-android-v1.0/JK-Cinema.apk">↓ DOWNLOAD ANDROID APP</a>'+owner_logout(row)+'<a class="secondary" href="/cinema">← HOME</a></div></section>',user)
+            expiry=row.get("vip_expiry",0)
+            active=expiry>mf.now()
+            from zoneinfo import ZoneInfo
+            label=("VIP until "+datetime.fromtimestamp(expiry,ZoneInfo("Asia/Kolkata")).strftime("%d %b %Y, %I:%M %p IST")) if active else "No active VIP"
+            return response('<section class="auth"><h1>👤 My account</h1><p>◆ OWNER</p><div class="notice">'+esc(label)+'</div><div class="profile-actions"><a class="primary" href="/cinema/owner#my-vip">◆ MANAGE MY VIP</a><a class="secondary" href="/cinema/owner">◆ PRIVATE OWNER</a><a class="secondary" href="/cinema/owner?view=members">Manage members</a><a class="secondary" href="/cinema/owner?view=payments">Payment approvals</a><a class="secondary" href="https://github.com/sunil143786/vip-movie-bot/releases/download/jk-cinema-android-v1.0/JK-Cinema.apk">↓ DOWNLOAD ANDROID APP</a>'+owner_logout(row)+'<a class="secondary" href="/cinema">← HOME</a></div></section>',user)
         active=row.get("vip_expiry",0)>mf.now()
         from zoneinfo import ZoneInfo
         expiry=datetime.fromtimestamp(row["vip_expiry"],ZoneInfo("Asia/Kolkata")).strftime("%d %b %Y, %I:%M %p IST") if active else "Free member"
@@ -403,8 +408,8 @@ def register_routes(server,store,bot,base,stream=None):
         owner=await owner_session(req,store,db)
         if owner:
             req["private_owner"]=True
-            row=await db(store.state.find_one,{"_id":OWNER_ID},{"watch_history":1,"download_history":1,"watchlist":1},max_time_ms=3000) or {}
-            return OWNER_ID,{**row,"vip_expiry":mf.now()+86400,"trial_used":True,"owner_csrf":owner["csrf"]}
+            row=await db(store.state.find_one,{"_id":OWNER_ID},{"watch_history":1,"download_history":1,"watchlist":1,"vip_expiry":1,"verified_until":1},max_time_ms=3000) or {}
+            return OWNER_ID,{**row,"trial_used":True,"owner_csrf":owner["csrf"]}
         user=await user_of(req)
         if not user:raise web.HTTPSeeOther("/cinema/login")
         row=await db(accounts.find_one,{"_id":user},{"vip_expiry":1,"verified_until":1,"banned":1,"watch_history":1,"download_history":1,"watchlist":1,"trial_used":1},max_time_ms=3000)
@@ -497,7 +502,7 @@ def register_routes(server,store,bot,base,stream=None):
         if user==OWNER_ID:
             owner=await db(store.state.find_one,{"_id":"ownersession:"+grant["session"],"expire_at":{"$gt":now}},max_time_ms=3000)
             if not owner or not await db(store.state.find_one,{"_id":"owner:credential","version":owner["version"]},{"_id":1},max_time_ms=3000):raise web.HTTPForbidden()
-            row={"vip_expiry":mf.now()+86400}
+            row=await db(owner_entitlement,store)
         else:
             session=await db(sessions.find_one,{"_id":grant["session"],"user":user,"expires":{"$gt":now}},max_time_ms=3000)
             if not session:raise web.HTTPForbidden(text="Session expired or signed out.")
@@ -545,7 +550,7 @@ def register_routes(server,store,bot,base,stream=None):
         return await stream.transfer(req,authorize)
     async def vip_page(req):
         user,row=await account(req)
-        if user==OWNER_ID:raise web.HTTPSeeOther("/cinema/profile")
+        if user==OWNER_ID:raise web.HTTPSeeOther("/cinema/owner#my-vip")
         active=row.get("vip_expiry",0)>mf.now()
         qr,enabled=await db(mf.website_qr,store)
         if req.method=="POST":
@@ -620,17 +625,16 @@ def register_routes(server,store,bot,base,stream=None):
                 link=data.get("shortenedUrl","")
                 parsed=urlparse(link)
                 if str(data.get("status","")).lower()!="success" or parsed.scheme!="https" or parsed.netloc.lower() not in ("softurl.in","www.softurl.in") or not parsed.path.strip("/"):raise ValueError()
-                await db(accounts.update_one,{"_id":user},{"$set":{"verification":{"digest":digest(token),"expiry":mf.now()+1800}}})
+                await db((store.state if user==OWNER_ID else accounts).update_one,{"_id":user},{"$set":{"verification":{"digest":digest(token),"expiry":mf.now()+1800}}},upsert=user==OWNER_ID)
             except Exception:raise web.HTTPServiceUnavailable(text="Verification unavailable. Retry shortly.") from None
         raise web.HTTPSeeOther(link)
     async def verify_return(req):
         user,_=await account(req)
-        if user==OWNER_ID:raise web.HTTPSeeOther("/cinema")
         token=req.match_info["token"]
         if not re.fullmatch(r"[A-Za-z0-9_-]{32}",token):raise web.HTTPNotFound()
         enabled,hours=await db(mf.verification_policy,store)
         if enabled:
-            result=await db(accounts.update_one,{"_id":user,"verification.digest":digest(token),"verification.expiry":{"$gt":mf.now()}},{"$max":{"verified_until":mf.now()+hours*3600},"$set":{"verified_at":mf.now()},"$unset":{"verification":""}})
+            result=await db((store.state if user==OWNER_ID else accounts).update_one,{"_id":user,"verification.digest":digest(token),"verification.expiry":{"$gt":mf.now()}},{"$max":{"verified_until":mf.now()+hours*3600},"$set":{"verified_at":mf.now()},"$unset":{"verification":""}})
             if not result.modified_count:raise web.HTTPForbidden(text="Verification expired.")
             await mf.event_log(bot,"✅ WEBSITE SHORTLINK VERIFIED • #Verification\n━━━━━━━━━━━━━━━━\nAccount: "+user+"\nVerified: "+mf.log_stamp()+"\nValid for "+str(hours)+" hours • SoftURL")
         return response(f"<h1>✅ Verification complete</h1><p>{hours} hours of verified access.</p><a class='button' href='/cinema'>Continue</a>",user) if enabled else response("<h1>✅ Verification not required</h1><a class='button' href='/cinema'>Continue</a>",user)
