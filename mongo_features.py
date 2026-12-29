@@ -88,11 +88,9 @@ def plans(store,kind):
         if kind=="stars" and key=="month":
             default=config.get("stars_month",os.getenv("VIP_STARS_PRICE") or stars)
         try:
-            # Website and rupee plan menus share the same owner-set amount.
-            # Existing bot INR settings win; preserve a previously saved website price if no bot price exists.
-            raw=config.get(f"inr_price_{key}",config.get(f"web_price_{key}",default)) if kind in ("inr","web") else config.get(f"{kind}_price_{key}",default)
-            price=int(raw)
-            duration=int(config.get(f"web_days_{key}",days)) if kind in ("web","inr") else days
+            # Independently saved bot receipt and website prices. Legacy values remain unchanged.
+            price=int(config.get(f"{kind}_price_{key}",default))
+            duration=int(config.get(f"web_days_{key}",days)) if kind=="web" else days
         except (ValueError,TypeError):continue
         if 1<=price<=(10000 if kind=="stars" else 1000000) and 1<=duration<=3650:
             rows.append((key,label,duration,price))
@@ -111,8 +109,6 @@ def change_prices(store,kind,args):
     amounts=list(map(int,values));maximum=10000 if kind=="stars" else 1000000
     if any(not (1 if kind=="stars" else 0)<=v<=maximum for v in amounts):raise ValueError("Price out of range")
     fields={f"{kind}_price_{k}":v for k,v in zip(keys,amounts)}
-    if kind in ("web","inr"):
-        fields={f"{currency}_price_{k}":v for k,v in zip(keys,amounts) for currency in ("inr","web")}
     if len(args)==3:
         if not args[2].isascii() or not args[2].isdecimal() or len(args[2])>4 or not 1<=int(args[2])<=3650:raise ValueError("Duration: 1–3650 days")
         fields[f"web_days_{keys[0]}"]=int(args[2])
@@ -176,9 +172,12 @@ def submit_utr(store,utr,uid=None,web_user=None,quote=None):
     try:store.state.insert_one(row)
     except DuplicateKeyError:return None
     return key
-def approve_utr(store,key):return grant_transaction(store,key,{})
-def reject_utr(store,key):
-    return bool(store.state.update_one({"_id":key,"status":"pending"},{"$set":{"status":"rejected","approved_at":now()}}).modified_count)
+def receipt_scope(website):
+    return {"web_user":{"$exists":website}}
+def approve_utr(store,key,website=None):
+    return grant_transaction(store,key,receipt_scope(website) if website is not None else {})
+def reject_utr(store,key,website=None):
+    return bool(store.state.update_one({"_id":key,"status":"pending",**(receipt_scope(website) if website is not None else {})},{"$set":{"status":"rejected","approved_at":now()}}).modified_count)
 def settle_stars(store,p,uid):
     if p.currency!="XTR" or not re.fullmatch(r"jk_[A-Za-z0-9_-]{22}",p.invoice_payload) or not p.telegram_payment_charge_id:return False
     return grant_transaction(store,"order:"+p.invoice_payload,{"uid":uid,"price":p.total_amount,"checkout":{"$exists":True}},{"charge":p.telegram_payment_charge_id})
