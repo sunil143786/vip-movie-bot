@@ -1,5 +1,5 @@
 import unittest
-from fresh_web import card,image_type,password_hash,MAX_THUMB,NOTICE
+from fresh_web import card,image_type,password_hash,MAX_THUMB,NOTICE,catalogue_selections,catalogue_filter_form,versions_panel
 from mongo_catalog import file_id
 
 class WebTests(unittest.TestCase):
@@ -21,6 +21,20 @@ class WebTests(unittest.TestCase):
     def test_hash(self):
         self.assertNotEqual(password_hash("secret1234","0"*32),password_hash("secret1234","1"*32))
         self.assertEqual(password_hash("secret1234","0"*32),password_hash("secret1234","0"*32))
+    def test_catalogue_filters(self):
+        filters=catalogue_selections({"language":"hindi","quality":"720p","season":"bad"})
+        self.assertEqual(filters,{"language":"hindi","quality":"720p"})
+        html=catalogue_filter_form("<demo>","latest",filters)
+        self.assertIn('value="hindi" selected',html)
+        self.assertIn('value="720p" selected',html)
+        self.assertIn('&lt;demo&gt;',html)
+    def test_version_controls(self):
+        doc={"_id":123,"name":"Demo 2025 720p Hindi.mp4"}
+        variants=[{"_id":124,"name":"Demo 2025 1080p English.mp4"}]
+        html=versions_panel(doc,variants)
+        for label in ("Language","Quality","720p","1080p","Hindi","English","/cinema/details/123","/cinema/details/124"):
+            self.assertIn(label,html)
+
     def test_notice(self):
         self.assertIn("new username",NOTICE)
 

@@ -75,6 +75,18 @@ class MenuTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(env["search_results"].await_args.args[5],{"language":"hindi","quality":"720p"})
         query=mongo_filter("all","test",{"language":"hindi","quality":"720p"},True)
         self.assertEqual(len([r for r in query["$and"] if "search_text" in r]),2)
+    async def test_page_jump_to_current_block_and_last_page(self):
+        rows=env["page_controls"]("abc",160,210,{},"test_bot")
+        self.assertEqual(rows[2][1].callback_data,"sj:abc:1")
+        q=NS(message=NS(chat_id=1,message_id=2,edit_reply_markup=AsyncMock()))
+        c=NS(bot_data={"pages":{"abc":(100,"test",1,160,{},2,210,(123,))}})
+        await env["search_callback"](q,c,"sj:abc:1")
+        keyboard=q.message.edit_reply_markup.await_args.kwargs["reply_markup"].inline_keyboard
+        self.assertTrue(any(b.callback_data=="sp:abc:26" for row in keyboard for b in row))
+        env["search_results"]=AsyncMock()
+        await env["search_callback"](q,c,"sp:abc:26")
+        self.assertEqual(env["search_results"].await_args.args[3],208)
+
     async def test_cross_message_callback_rejected(self):
         env["search_results"]=AsyncMock()
         q=NS(message=NS(chat_id=1,message_id=99))
