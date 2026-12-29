@@ -11,7 +11,9 @@ from urllib.parse import urlsplit, urlencode
 from zoneinfo import ZoneInfo
 import mongo_features as mf
 
-COOKIE="jk_cinema_owner"
+COOKIE="jk_cinema_owner_home"
+OLD_COOKIE="jk_cinema_owner"
+OWNER_ID="owner:private-profile"
 CREDENTIAL="owner:credential"
 LOGIN_CSRF="jk_owner_login_csrf"
 def hash_code(value,salt):
@@ -45,17 +47,18 @@ def login_csrf_valid(req,form):
     token=req.cookies.get(LOGIN_CSRF,"")
     supplied=form.get("csrf","")
     return bool(isinstance(supplied,str) and re.fullmatch(r"[a-f0-9]{64}",token) and hmac.compare_digest(token,supplied))
+async def owner_session(req,store,db):
+    raw=req.cookies.get(COOKIE,"")
+    if not re.fullmatch(r"[a-f0-9]{64}",raw):return None
+    row=await db(store.state.find_one,{"_id":"ownersession:"+mf.digest(raw),"expire_at":{"$gt":datetime.now(timezone.utc)}},max_time_ms=3000)
+    if not row:return None
+    credential=await db(store.state.find_one,{"_id":CREDENTIAL,"version":row["version"]},{"_id":1},max_time_ms=3000)
+    return row if credential else None
+
 def register(server,store,base,response,db,bot=None):
     from aiohttp import web
     accounts=web_account_collection(store)
     authslot=asyncio.Semaphore(1)
-    async def session(req):
-        raw=req.cookies.get(COOKIE,"")
-        if not re.fullmatch(r"[a-f0-9]{64}",raw):return None
-        row=await db(store.state.find_one,{"_id":"ownersession:"+mf.digest(raw),"expire_at":{"$gt":datetime.now(timezone.utc)}},max_time_ms=3000)
-        if not row:return None
-        credential=await db(store.state.find_one,{"_id":CREDENTIAL,"version":row["version"]},{"_id":1},max_time_ms=3000)
-        return row if credential else None
     def login_page(message="",status=200):
         token=secrets.token_hex(32)
         res=response(f'<section class="login-panel cinema-entry"><header class="cinema-entry-banner"><span class="brand-mark">JK</span><div class="cinema-entry-name">JK CINEMA CLUB</div></header><div class="cinema-entry-body"><p class="eyebrow">PRIVATE OWNER</p><h1>Owner <em>Login.</em></h1><p>Enter your private 8-digit owner passcode.</p><form id="auth" method="post" action="/cinema/owner/login"><input type="hidden" name="csrf" value="{token}"><label>Owner passcode<input type="password" inputmode="numeric" autocomplete="current-password" name="code" pattern="[0-9]{{8}}" minlength="8" maxlength="8" placeholder="8-digit owner passcode" required></label><button class="primary">OWNER LOGIN →</button></form><p class="error" role="status">{escape(message)}</p><a class="secondary auth-switch" href="/cinema/login">← MEMBER LOGIN</a></div></section>',status=status)
@@ -80,8 +83,9 @@ def register(server,store,base,response,db,bot=None):
             if not hmac.compare_digest(value,cred["hash"]):return login_page("Invalid passcode.")
             raw=secrets.token_hex(32)
             await db(store.state.insert_one,{"_id":"ownersession:"+mf.digest(raw),"version":cred["version"],"csrf":secrets.token_hex(32),"expire_at":datetime.now(timezone.utc)+timedelta(hours=4)})
-            res=web.HTTPSeeOther("/cinema/owner")
-            res.set_cookie(COOKIE,raw,secure=True,httponly=True,samesite="Strict",path="/cinema/owner",max_age=14400)
+            res=web.HTTPSeeOther("/cinema")
+            res.set_cookie(COOKIE,raw,secure=True,httponly=True,samesite="Strict",path="/cinema",max_age=14400)
+            res.del_cookie(OLD_COOKIE,path="/cinema/owner")
             res.del_cookie(LOGIN_CSRF,path="/cinema/owner")
             return res
     def owner_url(**args):
@@ -92,7 +96,7 @@ def register(server,store,base,response,db,bot=None):
         rows=await db(lambda:list(collection.aggregate(pipeline,maxTimeMS=4000)))
         return rows[0].get(key,0) if rows else 0
     async def dashboard(req):
-        state=await session(req)
+        state=await owner_session(req,store,db)
         if not state:raise web.HTTPSeeOther("/cinema/owner/login")
         csrf=state["csrf"]
         view=req.query.get("view","overview")
@@ -136,7 +140,7 @@ def register(server,store,base,response,db,bot=None):
             elif action=="logout":
                 await db(store.state.delete_one,{"_id":state["_id"]})
                 res=web.HTTPSeeOther("/cinema/owner/login")
-                res.del_cookie(COOKIE,path="/cinema/owner");return res
+                res.del_cookie(COOKIE,path="/cinema");res.del_cookie(OLD_COOKIE,path="/cinema/owner");return res
             else:raise web.HTTPBadRequest()
             raise web.HTTPSeeOther(target)
         def form(action,fields,label,kind="secondary"):
@@ -152,7 +156,7 @@ def register(server,store,base,response,db,bot=None):
             except Exception:return "Unavailable"
         def nav(more,**args):
             return '<div class="nav">'+(link("← Previous",p=p-1,**args) if p>1 else "")+(link("Next →",p=p+1,**args) if more else "")+'</div>'
-        out='<section class="owner-shell"><div class="owner-heading"><div><p class="eyebrow">◆ OWNER</p><h1>Private owner</h1></div>'+form("logout","","LOG OUT")+'</div><nav class="owner-nav">'+link("OVERVIEW","primary" if view=="overview" else "secondary")+link("◆ MANAGE MEMBERS","primary" if view=="members" else "secondary",view="members")+link("₹ PAYMENT APPROVALS","primary" if view=="payments" else "secondary",view="payments")+link("LIVE CHAT INBOX","primary" if view=="support" else "secondary",view="support")+'</nav>'
+        out='<a class="secondary" href="/cinema/profile">← BACK TO PROFILE</a><section class="owner-shell"><div class="owner-heading"><div><p class="eyebrow">◆ OWNER</p><h1>Private owner</h1></div>'+form("logout","","LOG OUT")+'</div><nav class="owner-nav">'+link("OVERVIEW","primary" if view=="overview" else "secondary")+link("◆ MANAGE MEMBERS","primary" if view=="members" else "secondary",view="members")+link("₹ PAYMENT APPROVALS","primary" if view=="payments" else "secondary",view="payments")+link("LIVE CHAT INBOX","primary" if view=="support" else "secondary",view="support")+'</nav>'
         if view=="overview":
             policy=await db(mf.settings,store)
             free=bool(policy.get("web_free_mode",False));now=mf.now()

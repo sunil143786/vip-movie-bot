@@ -86,6 +86,8 @@ class RestoreTests(unittest.IsolatedAsyncioTestCase):
                 r=await client.post("/cinema/owner/login",data={"code":"12345678","csrf":token},headers=headers,allow_redirects=False)
                 self.assertEqual(r.status,303)
                 self.assertIn(mongo_owner.COOKIE,r.cookies)
+                self.assertEqual(r.headers["Location"],"/cinema")
+                self.assertEqual(r.cookies[mongo_owner.COOKIE]["path"],"/cinema")
                 r=await client.post("/cinema/owner/login",data={"code":"12345678","csrf":token},headers={**headers,"Origin":"https://evil.example"},allow_redirects=False)
                 self.assertEqual(r.status,403)
                 r=await client.post("/cinema/owner/login",data={"code":"12345678"},headers=headers,allow_redirects=False)
@@ -126,6 +128,48 @@ class RestoreTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(r.status,403);approve.assert_not_called()
                 r=await client.post("/cinema/owner",data=data,headers=headers,allow_redirects=False)
                 self.assertEqual(r.status,303);approve.assert_called_once_with(store,"utr:"+"a"*24,True)
+
+    async def test_owner_home_profile_and_session_isolation(self):
+        import mongo_owner
+        app=web.Application();store=test_store()
+        def find(query,*args,**kwargs):
+            key=query.get("_id","")
+            if key.startswith("ownersession:"):return {"_id":key,"version":"v1","csrf":"owner-csrf"}
+            if key==mongo_owner.CREDENTIAL:return {"_id":key} if query.get("version")=="v1" else None
+            return {}
+        store.state.find_one.side_effect=find
+        with patch.dict(sys.modules,fake_pymongo()):
+            register_routes(app,store,NS(username="example_bot"),"https://example.test")
+        async with TestClient(TestServer(app)) as client:
+            headers={"Cookie":mongo_owner.COOKIE+"="+"a"*64}
+            r=await client.get("/cinema",headers=headers)
+            body=await r.text()
+            self.assertEqual(r.status,200)
+            for label in ("WELCOME BACK, OWNER","Music Zone","Movies","Continue Watching","Download History","Owner • Full access","/cinema/profile"):
+                self.assertIn(label,body)
+            self.assertNotIn("PAYMENT APPROVALS",body)
+            self.assertNotIn("MANAGE MEMBERS",body)
+            r=await client.get("/cinema/profile",headers=headers)
+            body=await r.text()
+            for label in ("PRIVATE OWNER","Manage members","Payment approvals","Live chat inbox","DOWNLOAD ANDROID APP","owner-csrf"):
+                self.assertIn(label,body)
+            r=await client.get("/cinema/music",headers=headers)
+            self.assertEqual(r.status,200)
+            r=await client.get("/cinema/vip",headers=headers,allow_redirects=False)
+            self.assertEqual(r.headers["Location"],"/cinema/profile")
+            r=await client.post("/cinema/owner",headers=headers,data={"action":"logout","csrf":"bad"},allow_redirects=False)
+            self.assertEqual(r.status,403)
+            r=await client.post("/cinema/owner",headers=headers,data={"action":"logout","csrf":"owner-csrf"},allow_redirects=False)
+            self.assertEqual(r.status,303)
+            self.assertEqual(r.cookies[mongo_owner.COOKIE]["path"],"/cinema")
+            member={"Cookie":"jk_cinema_new_session="+"b"*64}
+            r=await client.get("/cinema/profile",headers=member)
+            self.assertNotIn("Payment approvals",await r.text())
+            r=await client.get("/cinema/owner",headers=member,allow_redirects=False)
+            self.assertEqual(r.headers["Location"],"/cinema/owner/login")
+            store.state.find_one.side_effect=lambda *a,**kw:None
+            r=await client.get("/cinema",headers=headers,allow_redirects=False)
+            self.assertEqual(r.headers["Location"],"/cinema/login")
 
     async def test_member_support_is_private_and_csrf_protected(self):
         import fresh_web
