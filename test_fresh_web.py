@@ -55,6 +55,12 @@ class WebTests(unittest.TestCase):
         self.assertNotIn("invalid/id",result)
         self.assertNotIn("<audio",result)
         self.assertNotIn("<iframe",result)
+        self.assertIn('class="button youtube-play"',result)
+        self.assertIn('data-video="aBcDeFg1234"',result)
+        item={"id":"aBcDeFg1234","snippet":{"title":"Example","channelTitle":"Artist"},"status":{"embeddable":False}}
+        self.assertNotIn("youtube-play",youtube_cards({"items":[item]},False))
+        item["status"]["embeddable"]=True
+        self.assertIn("youtube-play",youtube_cards({"items":[item]},False))
 
     def test_notice(self):
         self.assertIn("new username",NOTICE)
