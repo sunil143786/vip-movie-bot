@@ -89,7 +89,7 @@ async def start(u,c):
         else:
             target,expiry=verified
             keys=[[btn("📂 GET FILE" if target.startswith("f_") else "♻️ GET ALL",url=f"https://t.me/{c.bot.username}?start={target}",style="success")]] if target else []
-            await u.message.reply_text("✅ Verification successful! Your free access is active.\nValid until: "+datetime.fromtimestamp(expiry,ZoneInfo("Asia/Kolkata")).strftime("%d %b %Y, %I:%M %p IST"),reply_markup=markup(keys+[back_panel()]))
+            await u.message.reply_text("✅ VERIFICATION SUCCESSFUL\n\n🔓 Your free access is active.\n⏳ Valid until: "+datetime.fromtimestamp(expiry,ZoneInfo("Asia/Kolkata")).strftime("%d %b %Y, %I:%M %p IST"),reply_markup=markup(keys+[back_panel()]))
             c.application.create_task(mf.event_log(c.bot,mf.member_log_text(u.effective_user,c.bot.username,"verify",expiry=expiry)))
         return
     if c.args and c.args[0].startswith("batch_"):
@@ -427,7 +427,7 @@ async def payments_callback(u,c,d):
             except Exception:pass
         await u.effective_message.reply_text("✅ "+label+" payment "+("approved" if approve else "rejected") if ok else "Request already processed or missing. Use the correct payment list.")
         if ok and row and "uid" in row:
-            try:await c.bot.send_message(row["uid"],"✅ Your VIP payment was approved." if approve else "Payment receipt rejected. Contact support.")
+            try:await c.bot.send_message(row["uid"],"💎 VIP ACTIVATED SUCCESSFULLY\n\n✅ Your VIP payment was approved.\nOpen My VIP to check your expiry." if approve else "Payment receipt rejected. Contact support.")
             except Exception:pass
 
 async def payment_admin(u,c):
@@ -506,7 +506,7 @@ async def successful_payment(u,c):
         LOG.error("Payment settlement failed (no payment secrets logged)")
         await u.effective_message.reply_text("Payment received but activation is pending. Contact /support with your receipt.")
         return
-    await u.effective_message.reply_text("✅ VIP activated!" if ok else "Payment already processed or order unavailable. Check /vipstatus, or contact support with receipt.",reply_markup=markup([[btn("👑 MY VIP","vipstatus",style="success"),btn("💬 PAYMENT HELP","pay:help")]]))
+    await u.effective_message.reply_text("💎 VIP ACTIVATED SUCCESSFULLY\n\n✅ Your VIP membership is active.\nOpen My VIP to check your expiry." if ok else "Payment already processed or order unavailable. Check /vipstatus, or contact support with receipt.",reply_markup=markup([[btn("👑 MY VIP","vipstatus",style="success"),btn("💬 PAYMENT HELP","pay:help")]]))
     if ok:c.application.create_task(mf.event_log(c.bot,f"💎 PREMIUM ACTIVATED • #Premium #StarsPayment\nBot account: {uid}\nAmount: {p.total_amount} Stars\n"+mf.log_stamp()))
 
 async def extra_menu(u,c,d):
