@@ -21,6 +21,7 @@ from aiohttp import web
 CHUNK=1024*1024
 MAX_STREAMS=2
 CACHE_CHUNKS=8
+PREFETCH_CHUNKS=3
 FIRST_CHUNK_TIMEOUT=45
 OPEN_RANGE_BUDGET=65
 RETRY_BACKOFF=0.35
@@ -42,7 +43,7 @@ def browser_base():
     """
     try:
         raw=os.getenv("WEBHOOK_URL","").strip()
-        if not raw and os.getenv("CLONE_MODE","").strip().lower() in ("1","true","yes","on"):
+        if not raw:
             raw=os.getenv("KOYEB_PUBLIC_DOMAIN","").strip()
         if re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.koyeb\.app(?:/telegram)?/?",raw,re.IGNORECASE):
             raw="https://"+raw
@@ -89,6 +90,38 @@ def video_candidate(name,kind):
 def eligible(name,kind,size):
     return video_candidate(name,kind) and isinstance(size,int) and size>0
 
+
+PLAYER_PACKAGES=(("MX Player","com.mxtech.videoplayer.ad"),("PLAYit","com.playit.videoplayer"),("VLC","org.videolan.vlc"))
+
+def player_path(prefix,token,name,kind):
+    if not TOKEN_RE.fullmatch(token):raise ValueError("Invalid player grant")
+    mime=media_type(name,kind)
+    suffix=os.path.splitext(name or "")[1].casefold()
+    ext=suffix if suffix in VIDEO_TYPES else next((e for e,t in VIDEO_TYPES.items() if t==mime),".mp4")
+    return f"{prefix}/{token}/video{ext}"
+
+def player_controls(url,name,kind):
+    """Android VIEW intents with official app-store fallbacks and a manual URL."""
+    parsed=urlparse(url)
+    if parsed.scheme!="https" or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment:
+        return ""
+    mime=media_type(name,kind) or "video/mp4"
+    links=[]
+    for label,pkg in PLAYER_PACKAGES:
+        target=f"intent://{parsed.netloc}{parsed.path}#Intent;scheme=https;action=android.intent.action.VIEW;type={mime};package={pkg};S.browser_fallback_url={quote('https://play.google.com/store/apps/details?id='+pkg,safe='')};end"
+        links.append(f'<a class="player-choice" href="{html.escape(target,quote=True)}">▶ {label}</a>')
+    return ('<section class="player-options"><h2>Open in video player</h2><div class="player-grid">'+
+        "".join(links)+'</div><details><summary>Player not opening? Copy private link</summary>'+
+        '<input aria-label="Private player URL" readonly value="'+html.escape(url,quote=True)+'">'+
+        '<p>Open Network Stream in your player. Keep this temporary link private.</p></details></section>')
+
+PLAYER_CSS="""
+.player-options{margin:18px 0}.player-options h2{font-size:1.05rem;color:inherit;margin-bottom:10px}
+.player-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.player-grid .player-choice{display:block;text-align:center;font-size:13px;font-weight:700;padding:12px 3px;color:#15171a;background:#f0cb76;border-radius:9px;text-decoration:none;margin:0;overflow-wrap:anywhere}
+.player-options summary{cursor:pointer;margin:14px 0;color:inherit}.player-options input{box-sizing:border-box;width:100%;padding:10px;border:1px solid #545d70;border-radius:8px;background:#172032;color:#fff}
+.player-options p{font-size:12px;line-height:1.4}
+"""
 
 def digest(value):
     return hashlib.sha256(value.encode()).hexdigest()
@@ -271,7 +304,7 @@ class PersistentMediaReader:
                 yield chunk
             return
         location=raw.types.InputDocumentFileLocation(id=decoded.media_id,access_hash=decoded.access_hash,file_reference=decoded.file_reference,thumb_size=decoded.thumbnail_size)
-        # Keep one request ahead, bounded by rpc_slots across all HTTP streams.
+        # Keep a small pipeline, bounded by rpc_slots across all HTTP streams.
         tasks=[]
         index=offset
         end=offset+limit
@@ -280,7 +313,7 @@ class PersistentMediaReader:
             tasks.append(asyncio.create_task(self.rpc(decoded.dc_id,query)))
         try:
             while index<end:
-                while len(tasks)<2 and index+len(tasks)<end:enqueue(index+len(tasks))
+                while len(tasks)<PREFETCH_CHUNKS and index+len(tasks)<end:enqueue(index+len(tasks))
                 result=await tasks[0]
                 tasks.pop(0)
                 if not isinstance(result,raw.types.upload.File):
@@ -320,6 +353,7 @@ class StreamService:
         self.lock=asyncio.Lock()
         self.slots=asyncio.Semaphore(MAX_STREAMS)
         self.chunk_cache=OrderedDict()
+        self.warm_task=None
 
     @asynccontextmanager
     async def stream_slot(self):
@@ -333,7 +367,7 @@ class StreamService:
             self.slots.release()
 
     async def cached_range(self,client,candidate,fid,size,start,end):
-        """Cache at most sixteen aligned chunks in memory, after authorization."""
+        """Cache a bounded number of aligned chunks in memory, after authorization."""
         key=digest(fid)
         index=start//CHUNK
         last=end//CHUNK
@@ -380,7 +414,24 @@ class StreamService:
             self.reader=PersistentMediaReader(client)
             return client
 
+    def warm(self,fid):
+        """One background warmup, only after a viewer has been authorized."""
+        if self.warm_task is not None and not self.warm_task.done():return
+        async def prepare():
+            try:
+                from pyrogram.file_id import FileId
+                dc=FileId.decode(fid).dc_id
+                await self.get_client()
+                if self.reader is not None and dc in range(1,6):
+                    await self.reader.get_session(dc)
+            except Exception as exc:
+                logging.debug("Media warmup unavailable (%s)",type(exc).__name__)
+        self.warm_task=asyncio.create_task(prepare())
+
     async def close(self):
+        if self.warm_task is not None:
+            self.warm_task.cancel()
+            await asyncio.gather(self.warm_task,return_exceptions=True)
         if self.reader is not None:
             await self.reader.close()
             self.reader=None
@@ -418,12 +469,15 @@ class StreamService:
 
     async def watch(self,request):
         token=request.match_info["token"]
-        name,_,kind,_=await self.authorize(token)
+        name,fid,kind,_=await self.authorize(token)
+        self.warm(fid)
         title=html.escape(name or "Video")
+        base=browser_base()
+        players=player_controls(base+player_path("/media",token,name,kind),name,kind) if base else ""
         # Only server-generated opaque tokens appear in URLs. No scripts or external resources.
         page=f"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{title}</title><style>
         :root{{color-scheme:dark;font-family:system-ui,sans-serif}}body{{margin:0;background:#10131b;color:#eef0f5}}main{{max-width:860px;margin:auto;padding:24px 16px}}h1{{font-size:clamp(1.15rem,4vw,1.6rem);overflow-wrap:anywhere}}video{{display:block;width:100%;max-height:70vh;background:#000;border-radius:10px}}a{{display:inline-block;background:#2785da;color:white;padding:12px 18px;border-radius:8px;text-decoration:none;font-weight:600;margin:16px 0}}p{{color:#b6bac5;line-height:1.5}}
-        </style></head><body><main><h1>{title}</h1><video controls playsinline preload="metadata" src="/media/{token}"></video><a href="/download/{token}">Download file</a><p>If your browser cannot play the format or codec, use Download. Private access links expire and access is checked on each request.</p></main></body></html>"""
+        {PLAYER_CSS}</style></head><body><main><h1>{title}</h1><video controls playsinline preload="none" src="/media/{token}"></video>{players}<a href="/download/{token}">Download file</a><p>If the browser cannot play this format, choose an installed player or download. Private access links expire.</p></main></body></html>"""
         return web.Response(text=page,content_type="text/html",headers={
             "Cache-Control":"private, no-store","Referrer-Policy":"no-referrer","X-Content-Type-Options":"nosniff",
             "X-Robots-Tag":"noindex, nofollow","Content-Security-Policy":"default-src 'none'; style-src 'unsafe-inline'; media-src 'self'; frame-ancestors 'none'"})
