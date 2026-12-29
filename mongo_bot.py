@@ -19,7 +19,7 @@ from zoneinfo import ZoneInfo
 from search_filters import FILTERS, filter_label
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, LabeledPrice, BotCommand, BotCommandScopeChat, BotCommandScopeAllPrivateChats, BotCommandScopeAllGroupChats
 from telegram.error import BadRequest, Forbidden, RetryAfter
-from telegram.ext import Application, CommandHandler, CallbackQueryHandler, MessageHandler, PreCheckoutQueryHandler, filters
+from telegram.ext import Application, CommandHandler, CallbackQueryHandler, MessageHandler, PreCheckoutQueryHandler, ChatMemberHandler, filters
 from fresh_store import Store
 from index_wizard import classify_message, parse_reference, message_id
 from history_index import history_worker, thumbnail_file_id
@@ -38,7 +38,7 @@ MEMBER_COMMANDS=[
     ("requests","My requests"),("reel","Reels tools"),("website","JK Cinema website"),
     ("app","Cinema Android app"),("paymentstatus","Previous payment status"),("paysupport","Payment help"),
     ("support","Contact support"),("features","Features"),("advanced","Advanced features"),
-    ("about","About JK Cinema"),("myid","Your Telegram ID"),("commands","All available commands")]
+    ("about","About JK Cinema"),("watchlist","Saved files"),("history","Recently delivered files"),("continue","Continue from your history"),("coming","Upcoming titles"),("surprise","Random catalogue suggestion"),("feedback","Send feedback"),("alerts","VIP expiry alerts on/off"),("tickets","Support tickets"),("myid","Your Telegram ID"),("commands","All available commands")]
 ADMIN_COMMANDS=[
     ("admin","Admin panel"),("deploy","Confirm Koyeb redeploy"),("logs","Recent safe error logs"),("logtest","Test private log channel"),
     ("load","Live load"),("status","MongoDB and index status"),("speed","DB health latency"),
@@ -53,7 +53,7 @@ ADMIN_COMMANDS=[
     ("maintenanceon","Enable maintenance"),("maintenanceoff","Disable maintenance"),
     ("ban","Ban user"),("unban","Unban user"),("fsubadd","Force subscription channel"),
     ("fsubremove","Remove required channel"),("coupon","Create coupon"),("requestdone","Complete request"),
-    ("setwelcome","Set welcome message"),("resetwelcome","Reset welcome"),("setcaption","Set file caption"),("resetcaption","Reset file caption")]
+    ("setwelcome","Set welcome message"),("resetwelcome","Reset welcome"),("setcaption","Set file caption"),("resetcaption","Reset file caption"),("streamon","Enable browser streaming"),("streamoff","Disable browser streaming"),("streamstatus","Browser streaming status"),("protecton","Protect Telegram files"),("protectoff","Disable file protection"),("pmsearchon","Enable private search"),("pmsearchoff","Disable private search"),("fsubon","Enable force subscription"),("fsuboff","Disable force subscription"),("fsublist","List required channels"),("verifystages","One-step verification"),("verifyresetme","Reset own verification"),("comingadd","Add upcoming title"),("comingremove","Remove upcoming title"),("ticketsadmin","Review support tickets"),("webfree","Website free-access mode"),("dashboard","Owner dashboard"),("deleteon","Enable private auto-delete"),("deleteoff","Disable private auto-delete"),("setdelete","Private auto-delete minutes")]
 GROUP_COMMANDS=[("search","Find movie or series"),("groupguard","Group moderation controls"),("groupbad","Blocked words"),("grouptop","Top members"),("groupinactive","Observed inactive members"),("groupmod","Warn, mute, ban or unban"),("help","Commands")]
 
 ADMIN=int(os.environ["ADMIN_ID"])
@@ -126,9 +126,7 @@ async def start(u,c):
                     if not doc or await mf.access_reason(STORE,c.bot,uid,doc):
                         skipped+=1
                         continue
-                    method=c.bot.send_video if doc["kind"]=="video" else c.bot.send_document
-                    key="video" if doc["kind"]=="video" else "document"
-                    await method(chat_id=uid,**{key:doc["file_id"]},caption=await file_caption(doc),reply_markup=await stream_buttons(uid,doc))
+                    await deliver_file(c,uid,doc)
                     await asyncio.sleep(.4)
                 if skipped:await u.message.reply_text(f"{skipped} unavailable or VIP-only files skipped.")
             finally:c.user_data.pop("batch_busy",None)
@@ -143,9 +141,8 @@ async def start(u,c):
             reason=await mf.access_reason(STORE,c.bot,uid,doc)
             if reason:
                 await gate(u,c,reason,c.args[0]);return
-            method=c.bot.send_video if doc["kind"]=="video" else c.bot.send_document
-            key="video" if doc["kind"]=="video" else "document"
-            await method(chat_id=uid,**{key:doc["file_id"]},caption=await file_caption(doc),reply_markup=await stream_buttons(uid,doc))
+            await work(mf.claim_join,STORE,uid,c.args[0])
+            await deliver_file(c,uid,doc)
             return
     await show_home(u,c)
 
@@ -176,6 +173,21 @@ async def file_caption(doc):
     template=policy.get("file_caption","{name}")
     return template.replace("{name}",doc["name"]).replace("{size}",size_label(doc.get("file_size",0)))[:1000]
 
+async def deliver_file(c,uid,doc):
+    policy=await work(mf.settings,STORE)
+    keys=await stream_buttons(uid,doc)
+    rows=[list(row) for row in keys.inline_keyboard] if keys else []
+    rows.append([btn("⭐ SAVE TO WATCHLIST",f"extra:save:{doc['_id']}")])
+    method=c.bot.send_video if doc["kind"]=="video" else c.bot.send_document
+    key="video" if doc["kind"]=="video" else "document"
+    sent=await method(chat_id=uid,**{key:doc["file_id"]},caption=await file_caption(doc),reply_markup=markup(rows),protect_content=bool(policy.get("protect_files",False)))
+    enabled,minutes=mf.cleanup_policy(policy)
+    if enabled:
+        try:await work(STORE.schedule_delete,sent.chat_id,sent.message_id,int(time.time())+minutes*60,"private")
+        except Exception:LOG.warning("Private file cleanup delayed")
+    try:await work(mf.list_add,STORE,uid,"history",doc["_id"])
+    except Exception:LOG.warning("File history could not be saved")
+
 async def stream_buttons(uid,doc):
     if not STREAM or not mongo_stream.mtproto_configured():return None
     try:token=await STREAM.issue(uid,doc)
@@ -190,6 +202,7 @@ async def gate(u,c,reason,target=""):
         await panel(u,c,"💎 This file requires VIP.",[[btn("💎 GET VIP","plans",style="success")],back_panel()]);return
     if reason=="join":
         policy=await work(mf.settings,STORE)
+        if target:await work(mf.pending_join,STORE,u.effective_user.id,target)
         keys=[]
         for cid in policy.get("fsub",[])[:5]:
             try:
@@ -201,6 +214,27 @@ async def gate(u,c,reason,target=""):
         await panel(u,c,"Join the required channels to continue.",keys+[back_panel()]);return
     await u.effective_message.reply_text("Service temporarily unavailable." if reason=="maintenance" else "Access is restricted.")
 
+async def joined_channel(u,c):
+    event=u.chat_member
+    if not event:return
+    member=event.new_chat_member
+    if member.status not in ("member","administrator","creator") and not (member.status=="restricted" and member.is_member):return
+    uid=member.user.id
+    if member.user.is_bot:return
+    policy=await work(mf.settings,STORE)
+    if not policy.get("fsub_enabled",True) or event.chat.id not in policy.get("fsub",[]):return
+    pending=await work(STORE.state.find_one,{"_id":"join:"+str(uid),"expire_at":{"$gt":datetime.now(ZoneInfo("UTC"))}})
+    if not pending:return
+    target=pending["target"]
+    doc=await work(STORE.get_file,int(target[2:])) if re.fullmatch(r"f_[0-9]{18}",target) else None
+    reason=await mf.access_reason(STORE,c.bot,uid,doc)
+    if reason in ("join","maintenance","banned"):return
+    if not await work(mf.claim_join,STORE,uid,target):return
+    if doc and not reason:
+        try:await deliver_file(c,uid,doc);return
+        except Exception:LOG.warning("Automatic join delivery failed")
+    try:await c.bot.send_message(uid,"✅ Membership checked. Continue to your file.",reply_markup=markup([[btn("📂 CONTINUE",url=f"https://t.me/{c.bot.username}?start={target}")]]))
+    except Exception:LOG.warning("Join recovery notice could not be delivered")
 async def verification(u,c,target=""):
     try:link,hours=await mf.verify_link(STORE,c.bot,u.effective_user.id,target)
     except Exception:
@@ -432,6 +466,7 @@ async def successful_payment(u,c):
         await u.effective_message.reply_text("Payment received but activation is pending. Contact /support with your receipt.")
         return
     await u.effective_message.reply_text("✅ VIP activated!" if ok else "Payment already processed or order unavailable. Check /vipstatus, or contact support with receipt.",reply_markup=markup([[btn("👑 MY VIP","vipstatus",style="success"),btn("💬 PAYMENT HELP","pay:help")]]))
+    if ok:c.application.create_task(mf.event_log(c.bot,f"💎 PREMIUM ACTIVATED • #Premium #StarsPayment\nBot account: {uid}\nAmount: {p.total_amount} Stars\n"+mf.log_stamp()))
 
 async def extra_menu(u,c,d):
     if u.effective_chat.type!="private":return
@@ -449,6 +484,38 @@ async def extra_menu(u,c,d):
         await panel(u,c,"📮 Movie request: /request TITLE\nYour requests: /requests",[back_panel("advanced")])
     elif d=="extra:verify":
         await verification(u,c)
+    elif d=="extra:request":
+        await panel(u,c,"📮 MOVIE REQUEST\n\nSend /request TITLE to request an authorized catalogue title.",[back_panel("advanced")])
+    elif d=="extra:coupon":
+        await panel(u,c,"🎟 REDEEM COUPON\n\nSend /redeem CODE to activate your valid code.",[back_panel("advanced")])
+    elif d in ("extra:watchlist","extra:filehistory"):
+        field="watchlist" if d.endswith("watchlist") else "history"
+        rows=await work(mf.list_files,STORE,uid,field)
+        keys=[]
+        for row in rows[:12]:
+            line=[btn(row["name"][:50],url=f"https://t.me/{c.bot.username}?start=f_{row['_id']}")]
+            if field=="watchlist":line.append(btn("✕",f"extra:unsave:{row['_id']}"))
+            keys.append(line)
+        await panel(u,c,("⭐ WATCHLIST" if field=="watchlist" else "📂 RECENT FILES")+"\n\n"+("Select a file." if rows else "Nothing saved yet."),keys+[back_panel("advanced")])
+    elif d.startswith(("extra:save:","extra:unsave:")):
+        value=d.rsplit(":",1)[-1]
+        if not re.fullmatch(r"[0-9]{18}",value):return
+        ident=int(value)
+        if d.startswith("extra:save:"):
+            if not await work(STORE.get_file,ident):return
+            await work(mf.list_add,STORE,uid,"watchlist",ident)
+            await u.effective_message.reply_text("✅ Saved to your /watchlist.")
+        else:
+            await work(mf.list_remove,STORE,uid,"watchlist",ident)
+            await extra_menu(u,c,"extra:watchlist")
+    elif d=="extra:coming":
+        rows=await work(mf.coming_rows,STORE)
+        text="🗓 COMING SOON\n\n"+("\n".join(f"{r['date']} • {r['title']}"+(f" ({r['_id']})" if admin(u) else "") for r in rows) or "No upcoming titles announced.")
+        await panel(u,c,text,[back_panel("advanced")])
+    elif d=="extra:surprise":
+        rows=await work(lambda:list(STORE.files.aggregate([{"$sample":{"size":1}},{"$project":{"name":1,"access":1}}],maxTimeMS=3000)))
+        keys=[[btn(rows[0]["name"][:60],url=f"https://t.me/{c.bot.username}?start=f_{rows[0]['_id']}")]] if rows else []
+        await panel(u,c,"🎁 SURPRISE PICK\n\n"+("Try this catalogue title." if rows else "No files indexed yet."),keys+[back_panel("advanced")])
     elif d=="extra:recent":
         rows=await work(lambda:list(STORE.files.find({},{"name":1,"access":1}).sort("indexed_at",-1).limit(8)))
         text="🆕 RECENTLY ADDED\n\n"
@@ -466,6 +533,26 @@ async def feature_command(u,c):
     command=u.effective_message.text.split()[0].split("@")[0].lstrip("/")
     args=list(c.args or [])
     m=u.effective_message
+    if command in ("watchlist","history","continue","coming","surprise"):
+        await extra_menu(u,c,{"watchlist":"extra:watchlist","history":"extra:filehistory","continue":"extra:filehistory","coming":"extra:coming","surprise":"extra:surprise"}[command]);return
+    if command=="alerts":
+        if args not in ([],["on"],["off"]):await m.reply_text("Use /alerts on|off");return
+        if args:await work(STORE.users.update_one,{"_id":uid},{"$set":{"vip_alerts":args==["on"]}},)
+        row=await work(STORE.users.find_one,{"_id":uid}) or {}
+        await m.reply_text("VIP expiry alerts: "+("ON" if row.get("vip_alerts",True) else "OFF"));return
+    if command in ("feedback","tickets"):
+        if not args:
+            if command=="tickets":
+                rows=await work(lambda:list(STORE.state.find({"_id":{"$regex":"^ticket:"},"uid":uid},{"text":1,"status":1}).sort("created",-1).limit(5)))
+                await m.reply_text("💬 YOUR SUPPORT TICKETS\n"+("\n".join(f"{r['_id']} • {r['status']}" for r in rows) or "None yet.")+"\n/tickets MESSAGE — open a ticket")
+            else:await m.reply_text("Use /feedback MESSAGE")
+            return
+        try:key=await work(mf.member_feedback,STORE,uid," ".join(args),"feedback" if command=="feedback" else "ticket")
+        except ValueError as exc:await m.reply_text(str(exc));return
+        if not key:await m.reply_text("Please wait one minute before sending another message.");return
+        await m.reply_text("✅ Saved. Reference: "+key)
+        c.application.create_task(mf.event_log(c.bot,"💬 JK SUPPORT • #"+("Feedback" if command=="feedback" else "Ticket")+"\n"+key+"\nUser: "+str(uid)+"\n"+" ".join(args)[:500]))
+        return
     if command=="verify":await verification(u,c);return
     if command=="vipstatus":await menu_action(u,c,"vipstatus");return
     if command=="refer":await extra_menu(u,c,"extra:refer");return
@@ -512,6 +599,50 @@ async def feature_command(u,c):
             else:
                 if not value or len(value)>1000:raise ValueError("Provide text (1–1000 characters)")
                 await work(mf.set_pref,STORE,{field:value})
+        elif command in ("deleteon","deleteoff","setdelete"):
+            if command=="setdelete":
+                minutes=int(args[0])
+                if not 1<=minutes<=1440:raise ValueError("Minutes: 1–1440")
+                await work(mf.set_pref,STORE,{"cleanup_minutes":minutes})
+            else:
+                await work(mf.set_pref,STORE,{"private_cleanup":command=="deleteon"})
+                if command=="deleteoff":await work(STORE.deletes.delete_many,{"kind":"private"})
+            enabled,minutes=mf.cleanup_policy(await work(mf.settings,STORE))
+            await m.reply_text(f"Private file/search replies: {'ON' if enabled else 'OFF'} • {minutes} min. Group search remains 10 min.");return
+        elif command in ("streamon","streamoff","streamstatus","protecton","protectoff"):
+            if command!="streamstatus":
+                await work(mf.stream_switch,STORE,"protect_files" if command.startswith("protect") else "stream_enabled",command.endswith("on"))
+            policy=await work(mf.settings,STORE)
+            stream_on,_=mf.stream_policy(policy)
+            await m.reply_text(f"Browser streaming: {'ON' if stream_on else 'OFF'}\nFile protection: {'ON' if policy.get('protect_files') else 'OFF'}\nMedia server configured: {'YES' if STREAM and mongo_stream.mtproto_configured() else 'NO'}")
+            return
+        elif command in ("pmsearchon","pmsearchoff","fsubon","fsuboff"):
+            await work(mf.set_pref,STORE,{"private_search" if command.startswith("pmsearch") else "fsub_enabled":command.endswith("on")})
+        elif command=="fsublist":
+            policy=await work(mf.settings,STORE)
+            await m.reply_text("Force subscription: "+("ON" if policy.get("fsub_enabled",True) else "OFF")+"\n"+("\n".join(map(str,policy.get("fsub",[]))) or "No required channels."));return
+        elif command in ("verifystages","verifyresetme"):
+            if command=="verifystages" and args not in ([],["1"]):raise ValueError("Verification is fixed to one step.")
+            if command=="verifyresetme":
+                await work(STORE.users.update_one,{"_id":uid},{"$unset":{"verified_until":"","verification":""}})
+            await m.reply_text("Verification is one step. VIP unchanged.");return
+        elif command=="comingadd":
+            key=await work(mf.coming_add,STORE,args[0]," ".join(args[1:]))
+            await m.reply_text("✅ Upcoming title added: "+key);return
+        elif command=="comingremove":
+            if not await work(mf.coming_remove,STORE,args[0]):raise ValueError("Upcoming title not found")
+        elif command=="ticketsadmin":
+            if len(args)==2 and args[0]=="close" and re.fullmatch(r"ticket:[0-9a-f]{16}",args[1]):
+                await work(STORE.state.update_one,{"_id":args[1]},{"$set":{"status":"closed"}})
+            rows=await work(lambda:list(STORE.state.find({"_id":{"$regex":"^ticket:"},"status":"open"}).sort("created",-1).limit(5)))
+            await m.reply_text("Open tickets\n"+("\n\n".join(f"{r['_id']} • {r['uid']}\n{r['text'][:300]}" for r in rows) or "None.")+"\n/ticketsadmin close ID");return
+        elif command=="webfree":
+            if args not in ([],["on"],["off"]):raise ValueError("Use /webfree on|off")
+            if args:await work(mf.set_pref,STORE,{"web_free_mode":args==["on"]})
+            policy=await work(mf.settings,STORE)
+            await m.reply_text("Website free access: "+("ON" if policy.get("web_free_mode") else "OFF")+". Bot VIP unchanged.");return
+        elif command=="dashboard":
+            await m.reply_text("👑 Website owner dashboard",reply_markup=markup([[btn("OPEN OWNER LOGIN",url=website_url()+"/cinema/owner",style="success")]]));return
         elif command in ("verifyon","verifyoff"):
             if command=="verifyon" and not os.getenv("SOFTURL_API","").strip():raise ValueError("Set SOFTURL_API first.")
             hours=int(args[0]) if args else (await work(mf.verification_policy,STORE))[1]
@@ -658,6 +789,8 @@ async def menu_action(u,c,d):
             [btn("🎁 FREE TRIAL","extra:trial"),btn("🔐 VERIFY","extra:verify")],
             [btn("🎟 REDEEM","extra:coupon"),btn("📮 MY REQUESTS","extra:history")],
             [btn("🤝 REFER & EARN","extra:refer",style="success")],
+            [btn("⭐ WATCHLIST","extra:watchlist"),btn("📂 HISTORY","extra:filehistory")],
+            [btn("🗓 COMING SOON","extra:coming"),btn("🎁 SURPRISE","extra:surprise")],
             [btn("💬 SUPPORT","support",style="success")],back_panel()]);return
     if d=="about":
         await panel(u,c,f"👑 JK CINEMA CLUB • ABOUT\n\n🚩 जय श्री राम 🚩\n\n🤖 BOT: @{c.bot.username}\n👨‍💻 OWNER: MR JK ⚡\n🛠 TEAM: JK Support\n🐍 LIBRARY: Python • PTB • Pyrofork\n🗃 DATABASE: MongoDB\n☁️ HOSTING: Koyeb",
@@ -674,11 +807,11 @@ async def menu_action(u,c,d):
     if d=="reelmenu":
         await mongo_reels.reel_menu(u,c);return
     if d=="ui:member":
-        await panel(u,c,"👤 MEMBER COMMANDS\n\n/start — Main menu\n/search TITLE — Search files\n/myid — Telegram ID\n/help — Commands\n/verify • /trial • /refer\n/redeem CODE • /request TITLE\n/requests • /vipstatus • /reel",[back_panel("features")]);return
+        await panel(u,c,"👤 MEMBER COMMANDS\n\n"+"\n".join(f"/{key} — {desc}" for key,desc in MEMBER_COMMANDS),[back_panel("features")]);return
     if d=="ui:group":
         await panel(u,c,"👥 GROUP COMMANDS\n\nSend a movie or series name to search.\n/search TITLE — Search files\n\nGROUP ADMIN\n/groupguard on|off — Moderation\n/groupguard activity on|off\n/groupbad add|remove WORD\n/grouptop • /groupinactive\n/groupmod warn|mute|unmute|ban|unban",[back_panel("features")]);return
     if d=="ui:admin" and admin(u):
-        await panel(u,c,"🛡️ BOT ADMIN COMMANDS\n\n/deploy • /logs • /load • /commands\n/index — Index files\n/indexstatus — Index status\n/indexpause — Pause\n/indexresume — Resume\n/indexstop — Stop\n/channels — List channels\n/channelremove ID — Disable source\n/addvip UID DAYS — Grant VIP\n/removevip UID — Remove VIP\n/verifyon HOURS • /verifyoff\n/setstars PLAN AMOUNT • /setwebprice PLAN AMOUNT\n/payments • /ban UID • /unban UID\n/maintenanceon • /maintenanceoff\n/fsubadd ID • /fsubremove ID\n/coupon CODE DAYS • /requestdone ID\n/setwelcome TEXT • /setcaption TEXT\n/resetwelcome • /resetcaption\n/ownerpasscode — Generate new website owner code",[[btn("👑 WEBSITE OWNER",url=website_url()+"/cinema/owner",style="success")],back_panel("features")]);return
+        await panel(u,c,"🛡️ BOT ADMIN COMMANDS\n\n/deploy • /logs • /load • /commands\n/index — Index files\n/indexstatus — Index status\n/indexpause — Pause\n/indexresume — Resume\n/indexstop — Stop\n/channels — List channels\n/channelremove ID — Disable source\n/addvip UID DAYS — Grant VIP\n/removevip UID — Remove VIP\n/verifyon HOURS • /verifyoff\n/setstars PLAN AMOUNT • /setwebprice PLAN AMOUNT\n/payments • /ban UID • /unban UID\n/maintenanceon • /maintenanceoff\n/fsubadd ID • /fsubremove ID\n/coupon CODE DAYS • /requestdone ID\n/setwelcome TEXT • /setcaption TEXT\n/resetwelcome • /resetcaption\n/ownerpasscode — Generate new website owner code\n/commands — Full updated command list\n/streamstatus • /protecton • /fsublist • /webfree",[[btn("👑 WEBSITE OWNER",url=website_url()+"/cinema/owner",style="success")],back_panel("features")]);return
     if d=="ui:search":
         await panel(u,c,"🔎 Send a movie or series name to search.",[back_panel("advanced")]);return
     if d=="ui:myid":
@@ -743,6 +876,9 @@ async def search_results(m,c,query,offset=0,edit=False,selections=None):
         await work(STORE.schedule_delete,result.chat_id,result.message_id,int(time.time())+600)
         try:await m.delete()
         except (BadRequest,Forbidden):pass
+    elif not edit and m.chat.type=="private":
+        enabled,minutes=mf.cleanup_policy(await work(mf.settings,STORE))
+        if enabled:await work(STORE.schedule_delete,result.chat_id,result.message_id,int(time.time())+minutes*60,"private")
 
 async def filter_page(q,c,token,data,kind,page):
     if kind not in FILTERS:return
@@ -796,6 +932,8 @@ async def search(u,c):
     if not search_allowed(c,u.effective_user.id):return
     if m.chat.type=="private":await qualify(c,u.effective_user.id)
     policy=await work(mf.settings,STORE)
+    if m.chat.type=="private" and not policy.get("private_search",True) and u.effective_user.id!=ADMIN:
+        await m.reply_text("Private search is disabled. Use an authorized group.");return
     if u.effective_user.id!=ADMIN and (policy.get("maintenance") or await work(STORE.users.find_one,{"_id":u.effective_user.id,"banned":True})):return
     if m.chat.type in ("group","supergroup") and await work(STORE.channels.find_one,{"_id":m.chat_id,"active":True}):return
     query=" ".join(c.args or []) if m.text and m.text.startswith("/") else (m.text or "")
@@ -1049,7 +1187,7 @@ async def admin_command(u,c):
 async def register_commands(app):
     scope_sets=[(BotCommandScopeAllPrivateChats(),MEMBER_COMMANDS),(BotCommandScopeAllGroupChats(),GROUP_COMMANDS),(BotCommandScopeChat(ADMIN),MEMBER_COMMANDS+ADMIN_COMMANDS)]
     for scope,commands in scope_sets:
-        try:await app.bot.set_my_commands([BotCommand(name,desc) for name,desc in commands],scope=scope)
+        try:await app.bot.set_my_commands([BotCommand(name,desc) for name,desc in commands[:100]],scope=scope)
         except Exception:LOG.warning("Telegram command menu registration unavailable")
 
 async def help_command(u,c):
@@ -1100,6 +1238,7 @@ async def vip_admin(u,c):
             await work(STORE.revoke,uid)
         else:raise ValueError()
         await u.message.reply_text("VIP updated in MongoDB.")
+        c.application.create_task(mf.event_log(c.bot,f"💎 BOT VIP • #Premium\nAccount: {uid}\nOwner action: {cmd}\n"+mf.log_stamp()))
     except (ValueError,IndexError):
         await u.message.reply_text("Use /addvip USER_ID DAYS or /removevip USER_ID.")
 
@@ -1131,6 +1270,21 @@ async def cleanup(app):
         except Exception:LOG.warning("Cleanup delayed")
         await asyncio.sleep(15)
 
+async def vip_reminders(app):
+    await asyncio.sleep(60)
+    while True:
+        try:
+            for row in await work(mf.vip_reminder_rows,STORE):
+                uid=row["_id"]
+                if not await work(mf.claim_reminder,STORE,uid,row["expiry"]):continue
+                user=await work(STORE.users.find_one,{"_id":uid},{"vip_alerts":1,"banned":1}) or {}
+                if user.get("banned") or not user.get("vip_alerts",True):continue
+                try:await app.bot.send_message(uid,"⏳ Your VIP expires within 24 hours. Expiry: "+mf.log_stamp(row["expiry"])+". Use /plans to renew.")
+                except Exception:LOG.warning("VIP reminder delivery failed")
+                await asyncio.sleep(.2)
+        except asyncio.CancelledError:raise
+        except Exception:LOG.warning("VIP reminder check delayed")
+        await asyncio.sleep(600)
 async def startup(app):
     try:
         await work(STORE.setup)
@@ -1138,6 +1292,7 @@ async def startup(app):
     except Exception:
         raise RuntimeError("MongoDB startup failed; check connection and database permissions") from None
     app.bot_data["cleanup_task"]=asyncio.create_task(cleanup(app))
+    app.bot_data["vip_reminder_task"]=asyncio.create_task(vip_reminders(app))
     async def recover():
         await asyncio.sleep(5)
         try:
@@ -1150,7 +1305,7 @@ async def startup(app):
 
 async def shutdown(app):
     if STREAM:await STREAM.close()
-    tasks=[app.bot_data.get(k) for k in ("resume_task","cleanup_task","recover_task")]
+    tasks=[app.bot_data.get(k) for k in ("resume_task","cleanup_task","recover_task","vip_reminder_task")]
     for t in tasks:
         if t:t.cancel()
     await asyncio.gather(*(t for t in tasks if t),return_exceptions=True)
@@ -1214,7 +1369,7 @@ async def serve(app,base,secret):
         for attempt in range(5):
             try:
                 await app.bot.set_webhook(url=base+"/telegram",secret_token=secret,drop_pending_updates=False,
-                    allowed_updates=["message","callback_query","channel_post","pre_checkout_query"])
+                    allowed_updates=["message","callback_query","channel_post","pre_checkout_query","chat_member"])
                 break
             except Exception:
                 if attempt==4:raise RuntimeError("Webhook registration failed") from None
@@ -1240,11 +1395,12 @@ def main():
     for names,handler in [("start",start),(["help","commands","allcommands"],help_command),("myid",myid),(["vip","plans","features","advanced","about","support"],direct_menu),("channels",channels),("channelremove",channel_remove),(["search","movies"],search),("index",index_command),(["indexpause","indexstop","indexcancel","indexresume"],index_control),("load",load_command),(["status","indexstatus","mongostatus","mongovipstatus"],status),(["deploy","redeploy"],redeploy_command),("logs",logs_command),("logtest",logtest_command),(["speed","dbhealth"],speed_command),(["members","users"],members_command),(["website","cinema","app"],website_command),(["autoindexon","autoindexoff"],auto_index_command),("admin",admin_command),(["addvip","removevip"],vip_admin)]:
         app.add_handler(CommandHandler(names,handler))
     app.add_handler(CallbackQueryHandler(callback))
+    app.add_handler(ChatMemberHandler(joined_channel,ChatMemberHandler.CHAT_MEMBER))
     app.add_handler(PreCheckoutQueryHandler(precheckout))
     app.add_handler(CommandHandler("reel",guarded_reel))
     app.add_handler(MessageHandler(filters.StatusUpdate.NEW_CHAT_MEMBERS,remove_join_notice))
     app.add_handler(MessageHandler(filters.SUCCESSFUL_PAYMENT,successful_payment))
-    app.add_handler(CommandHandler(["verify","verifyon","verifyoff","verifystatus","vipstatus","trial","refer","setstars","setprice","setplans","setwebprice","setwebplans","webprice","ban","unban","maintenanceon","maintenanceoff","fsubadd","fsubremove","coupon","redeem","request","requests","myrequests","requestdone","utr","payments","webpayments","paysupport","paymenthelp","starplans","oldpayment","paymentstatus","paymentqr","botpaymentqr","botcheckout","webcheckout","webvip","webremovevip","webmembers","ownerpasscode","setownerpasscode","setownercode","webownercode","setwelcome","setcaption","resetwelcome","resetcaption"],feature_command))
+    app.add_handler(CommandHandler(["verify","verifyon","verifyoff","verifystatus","vipstatus","trial","refer","setstars","setprice","setplans","setwebprice","setwebplans","webprice","ban","unban","maintenanceon","maintenanceoff","fsubadd","fsubremove","coupon","redeem","request","requests","myrequests","requestdone","utr","payments","webpayments","paysupport","paymenthelp","starplans","oldpayment","paymentstatus","paymentqr","botpaymentqr","botcheckout","webcheckout","webvip","webremovevip","webmembers","ownerpasscode","setownerpasscode","setownercode","webownercode","setwelcome","setcaption","resetwelcome","resetcaption","streamon","streamoff","streamstatus","protecton","protectoff","pmsearchon","pmsearchoff","fsubon","fsuboff","fsublist","verifystages","verifyresetme","watchlist","history","continue","coming","surprise","comingadd","comingremove","feedback","tickets","ticketsadmin","webfree","dashboard","deleteon","deleteoff","setdelete","alerts"],feature_command))
     app.add_handler(CommandHandler(["groupguard","groupbad","grouptop","groupinactive","groupmod"],group_command))
     app.add_handler(MessageHandler(filters.UpdateType.MESSAGE & filters.AUDIO & filters.CaptionRegex(r"^/musicadd(?:@\w+)?$"),add_music))
     app.add_handler(MessageHandler(filters.UpdateType.MESSAGE & filters.PHOTO & filters.CaptionRegex(r"^/setpaymentqr(?:@\w+)?$"),set_payment_qr))
