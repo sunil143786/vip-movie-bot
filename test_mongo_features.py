@@ -270,6 +270,21 @@ class FeaturesTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(await mf.access_reason(s,bot,123))
         bot.get_chat_member.assert_not_awaited()
 
+    def test_next_episode_uses_title_season_and_actual_next_number(self):
+        from fresh_web import next_episode_file,next_episode_button
+        from test_legacy_restore import Cursor
+        store=NS(files=Mock())
+        current={"_id":1,"name":"074 - Sample Series | Episode 74 | Season 5.mp4"}
+        right={"_id":2,"name":"075 - Sample Series | Episode 75 | Season 5.mp4"}
+        wrong={"_id":3,"name":"075 - Sample Series | Episode 75 | Season 6.mp4"}
+        skipped={"_id":4,"name":"076 - Sample Series | Episode 76 | Season 5.mp4"}
+        store.files.find.return_value=Cursor([wrong,skipped,right])
+        self.assertEqual(next_episode_file(store,current),right)
+        self.assertIn("S05 E75",next_episode_button(right))
+        self.assertIn("/cinema/watch/2",next_episode_button(right,True))
+        store.files.find.return_value=Cursor([wrong,skipped])
+        self.assertIsNone(next_episode_file(store,current))
+
     def test_quality_and_episode_identity(self):
         from fresh_web import media_variant_key,media_labels,related_media
         a={"_id":1,"name":"Demo 2024 Hindi 720p.mkv"}

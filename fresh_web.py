@@ -138,7 +138,12 @@ def series_identity(name):
     sm=re.search(SERIES_SEASON,name);em=re.search(SERIES_EPISODE,name)
     starts=[m.start() for m in (sm,em) if m]
     if not starts:return ()
-    return tuple(re.findall(r"[^\W_]+",name[:min(starts)].casefold()))
+    prefix=name[:min(starts)]
+    # Some channel filenames begin with their explicit episode number.
+    if em:
+        leading=re.match(r"^\s*0*([0-9]{1,4})\s*[-–—|._]\s*",prefix)
+        if leading and int(leading.group(1))==int(em.group(1)):prefix=prefix[leading.end():]
+    return tuple(re.findall(r"[^\W_]+",prefix.casefold()))
 
 QUALITY_TAG=re.compile(r"(?i)(?<![a-z0-9])(2160p|4k|1080p|720p|540p|480p|360p|240p)(?![a-z0-9])")
 LANGUAGE_TAGS={
@@ -199,6 +204,28 @@ def related_media(store,doc):
         elif key[0]=="episode" and candidate[:3]==key[:3]:episodes.append(row)
     episodes.sort(key=lambda r:series_tags(r["name"])[1])
     return variants[:12],episodes[:20]
+def next_episode_file(store,doc):
+    """Find the actual next episode, not the next arbitrary catalogue row."""
+    key=media_variant_key(doc.get("name"))
+    if not key or key[0]!="episode" or not key[1] or key[3]>=9999:return None
+    _,identity,season,episode=key
+    match=mongo_filter("all"," ".join(identity)[:150],{},True)
+    episode_re=SERIES_EPISODE.replace("0*([0-9]{1,4})",f"0*{episode+1}")
+    conditions=[match,{"name":{"$regex":episode_re}}]
+    if season:
+        conditions.append({"name":{"$regex":SERIES_SEASON.replace("0*([0-9]{1,3})",f"0*{season}")}})
+    rows=store.files.find({"$and":conditions},{"name":1,"access":1,"kind":1,"file_size":1}).limit(60).max_time_ms(2000)
+    candidates=[r for r in rows if media_variant_key(r.get("name"))==("episode",identity,season,episode+1)]
+    if not candidates:return None
+    from difflib import SequenceMatcher
+    return max(candidates,key=lambda r:SequenceMatcher(None,doc["name"].casefold(),r["name"].casefold(),autojunk=False).ratio())
+
+def next_episode_button(row,watch=False):
+    if not row:return ""
+    season,episode=series_tags(row["name"])
+    route="watch" if watch else "details"
+    return f'<p><a class="button" href="/cinema/{route}/{row["_id"]}">▶ NEXT EPISODE · S{season:02d} E{episode:02d}</a></p>'
+
 def catalogue_selections(params):
     return {field:params.get(field,"all") for field,_,values in FILTERS.values()
             if params.get(field,"all") in values and params.get(field,"all")!="all"}
@@ -350,7 +377,7 @@ def register_routes(server,store,bot,base,stream=None):
         if mode not in ("latest","trending","continue","history","watchlist"):mode="latest"
         try:p=max(1,min(1000,int(req.query.get("p","1"))))
         except ValueError:p=1
-        selections=catalogue_selections(req.query)
+        selections={}
         match=mongo_filter("all",query,selections,True)
         projection={"name":1,"access":1,"thumbnail_file_id":1,"kind":1,"file_size":1}
         def fetch():
@@ -380,7 +407,6 @@ def register_routes(server,store,bot,base,stream=None):
         logout_control=owner_logout(member) if is_owner else '<form method="post" action="/cinema/logout"><button class="secondary">↪ LOG OUT</button></form>'
         heading="Search results" if query else {"latest":"Latest uploads","trending":"Trending movies","continue":"Continue watching","history":"Download history","watchlist":"Your watchlist"}[mode]
         body=f'<section class="royal-home"><section class="royal-hero"><div class="royal-hero-copy"><p class="eyebrow">WELCOME BACK, {("OWNER" if is_owner else esc(user.upper()))}</p><h1>Unlimited <em>Entertainment.</em></h1><p>Movies, series &amp; music. No Telegram required for supported browser media.</p><a class="primary royal-cta" href="#catalogue">▶ Explore Movies</a></div></section><div class="library-live royal-live"><span class="live-status static">CATALOGUE</span><div class="library-count"><span>Movies &amp; series files:</span><strong>{catalogue_count[1]:,}</strong></div></div><form class="search royal-search" action="/cinema" role="search"><span aria-hidden="true">⌕</span><input name="q" value="{esc(query)}" placeholder="Search movie or series" maxlength="150" aria-label="Search"><button>FIND</button></form><nav class="royal-nav" aria-label="Cinema navigation">{nav}</nav><section class="royal-access"><div class="hero-bottom"><span class="muted">Your access</span><strong>{access}</strong></div>{verify_control}<a class="secondary" href="/cinema/coming">🗓 COMING SOON</a></section><div class="section-title" id="catalogue"><h2>{heading}</h2><div class="section-tools"><a class="text-button" href="/cinema?mode=trending">↗ Trending</a><a class="text-button" href="/cinema">↻ Refresh</a></div></div>'
-        body+=catalogue_filter_form(query,mode,selections)
         if mode=="history":body+='<p class="small">Requested downloads, not confirmed completions.</p>'
         if mode=="continue":body+='<p class="small">Previously opened movies. Playback position is not stored.</p>'
         stream_enabled,_=mf.stream_policy(policy)
@@ -560,6 +586,9 @@ def register_routes(server,store,bot,base,stream=None):
         try:variants,episodes=await db(related_media,store,doc)
         except Exception:variants,episodes=[],[]
         body+=versions_panel(doc,variants)
+        try:next_row=await db(next_episode_file,store,doc)
+        except Exception:next_row=None
+        body+=next_episode_button(next_row)
         if episodes:
             body+='<h2>Episodes</h2><div class="profile-actions">'
             for r in episodes:
@@ -628,7 +657,9 @@ def register_routes(server,store,bot,base,stream=None):
         except Exception:
             players='<p class="notice">External player link unavailable. Browser playback is still available.</p>'
         body=f'<h1>{esc(doc["name"])}</h1><video controls playsinline preload="none" style="width:100%;max-height:70vh;background:#000" src="/cinema/media/{ident}"></video>{players}<p><a class="button" href="/cinema/download/{ident}">Download file</a> <a class="button" href="/cinema">Back</a></p><p>Choose an installed player if the browser does not support this format.</p>'
-        return response(body,user)
+        try:next_row=await db(next_episode_file,store,doc)
+        except Exception:next_row=None
+        return response(body+next_episode_button(next_row,True),user)
     async def stream_file(req):
         if not stream or not mongo_stream.mtproto_configured():raise web.HTTPServiceUnavailable()
         async def authorize(r):
