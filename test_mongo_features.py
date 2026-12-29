@@ -11,9 +11,27 @@ class FeaturesTests(unittest.IsolatedAsyncioTestCase):
     def test_price_explicit(self):
         s=NS(state=Mock())
         s.state.find_one.return_value={}
-        with patch.dict(os.environ,{"VIP_STARS_PRICE":""}):self.assertEqual(mf.stars_price(s),0)
+        with patch.dict(os.environ,{"VIP_STARS_PRICE":""}):self.assertEqual(mf.stars_price(s),30)
         s.state.find_one.return_value={"stars_month":75}
         self.assertEqual(mf.stars_price(s),75)
+    def test_six_plans_and_quote(self):
+        s=NS(state=Mock());s.state.find_one.return_value={}
+        self.assertEqual([r[3] for r in mf.plans(s,"web")],[9,29,59,79,149,299])
+        self.assertEqual([r[2] for r in mf.plans(s,"stars")],[7,30,60,90,180,365])
+        payload,amount,days=mf.create_order(s,12,"year")
+        self.assertEqual((amount,days),(300,365))
+        token,label,days,price=mf.create_web_quote(s,"me","quarter")
+        self.assertEqual((days,price),(90,79))
+        quote=s.state.insert_one.call_args.args[0]
+        self.assertEqual(quote["user"],"me")
+        self.assertEqual(quote["plan"],"quarter")
+        s.state.find_one.return_value=quote
+        self.assertEqual(mf.web_quote(s,"me",token),quote)
+        self.assertEqual(s.state.find_one.call_args.args[0]["user"],"me")
+    def test_price_update_separate_currencies(self):
+        s=NS(state=Mock());s.state.find_one.return_value={}
+        mf.change_prices(s,"web",["month","45","31"])
+        self.assertEqual(s.state.update_one.call_args.args[1]["$set"],{"web_price_month":45,"web_days_month":31})
     def test_order_checks_currency_and_user(self):
         s=NS(state=Mock())
         self.assertFalse(mf.valid_order(s,1,"jk_"+"a"*22,75,"INR"))

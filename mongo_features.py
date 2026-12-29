@@ -74,12 +74,55 @@ def setup(store):
     # Add indexes only, never delete old/new data.
     store.state.create_index("expire_at",expireAfterSeconds=0)
     store.state.create_index("charge",unique=True,partialFilterExpression={"charge":{"$type":"string"}})
+# Original six plan defaults recovered from price_settings.py in the old bot.
+PLANS=(("week","7 days",7,9,10),("month","1 month",30,29,30),
+       ("2month","2 months",60,59,60),("quarter","3 months",90,79,80),
+       ("6month","6 months",180,149,150),("year","12 months",365,299,300))
+PLAN_MAP={p[0]:p for p in PLANS}
+def plan_key(value):
+    return {"7day":"week","7days":"week","1month":"month","3month":"quarter","12month":"year"}.get(value.lower(),value.lower())
+def plans(store,kind):
+    config=settings(store);rows=[]
+    for key,label,days,inr,stars in PLANS:
+        default=stars if kind=="stars" else inr
+        if kind=="stars" and key=="month":
+            default=config.get("stars_month",os.getenv("VIP_STARS_PRICE") or stars)
+        try:
+            price=int(config.get(f"{kind}_price_{key}",default))
+            duration=int(config.get(f"web_days_{key}",days)) if kind=="web" else days
+        except (ValueError,TypeError):continue
+        if 1<=price<=(10000 if kind=="stars" else 1000000) and 1<=duration<=3650:
+            rows.append((key,label,duration,price))
+    return rows
+def plan(store,kind,key):
+    return next((r for r in plans(store,kind) if r[0]==key),None)
 def stars_price(store):
-    s=settings(store)
-    raw=s.get("stars_month",os.getenv("VIP_STARS_PRICE",""))
-    try:price=int(raw)
-    except (ValueError,TypeError):return 0
-    return price if 1<=price<=10000 else 0
+    row=plan(store,"stars","month")
+    return row[3] if row else 0
+def change_prices(store,kind,args):
+    if len(args)==6:keys=list(PLAN_MAP);values=args
+    elif len(args) in (2,3) and (len(args)==2 or kind=="web"):
+        keys=[plan_key(args[0])];values=args[1:2]
+    else:raise ValueError("Use PLAN PRICE or all six prices")
+    if any(k not in PLAN_MAP for k in keys) or not all(v.isascii() and v.isdecimal() and len(v)<=7 for v in values):raise ValueError("Invalid plan or price")
+    amounts=list(map(int,values));maximum=10000 if kind=="stars" else 1000000
+    if any(not (1 if kind=="stars" else 0)<=v<=maximum for v in amounts):raise ValueError("Price out of range")
+    fields={f"{kind}_price_{k}":v for k,v in zip(keys,amounts)}
+    if len(args)==3:
+        if not args[2].isascii() or not args[2].isdecimal() or len(args[2])>4 or not 1<=int(args[2])<=3650:raise ValueError("Duration: 1–3650 days")
+        fields[f"web_days_{keys[0]}"]=int(args[2])
+    set_pref(store,fields)
+def create_web_quote(store,user,key):
+    row=plan(store,"web",key)
+    if not row:return None
+    _,label,days,price=row
+    token=secrets.token_urlsafe(24)
+    store.state.insert_one({"_id":"webquote:"+token,"user":user,"plan":key,"price":price,"days":days,
+        "expires":now()+86400,"expire_at":datetime.now(timezone.utc)+timedelta(days=1)})
+    return token,label,days,price
+def web_quote(store,user,token):
+    if not re.fullmatch(r"[A-Za-z0-9_-]{32}",token):return None
+    return store.state.find_one({"_id":"webquote:"+token,"user":user,"expires":{"$gt":now()}})
 def website_qr(store):
     """Use explicitly saved website settings, otherwise retain old Koyeb variables."""
     config=settings(store)
@@ -89,12 +132,13 @@ def website_qr(store):
     return fid,bool(enabled and fid)
 def receipt_status(store,uid):
     return list(store.state.find({"_id":{"$regex":"^utr:"},"uid":uid},{"status":1,"created":1,"price":1,"days":1}).sort("created",-1).limit(5))
-def create_order(store,uid):
-    amount=stars_price(store)
-    if not amount:return None
+def create_order(store,uid,key="month"):
+    row=plan(store,"stars",key)
+    if not row:return None
+    _,_,days,amount=row
     payload="jk_"+secrets.token_urlsafe(16)
-    store.state.insert_one({"_id":"order:"+payload,"uid":uid,"price":amount,"days":30,"status":"pending","created":now(),"expires":now()+3600})
-    return payload,amount
+    store.state.insert_one({"_id":"order:"+payload,"uid":uid,"price":amount,"days":days,"plan":key,"status":"pending","created":now(),"expires":now()+3600})
+    return payload,amount,days
 def valid_order(store,uid,payload,amount,currency):
     if currency!="XTR" or not re.fullmatch(r"jk_[A-Za-z0-9_-]{22}",payload):return False
     return bool(store.state.find_one({"_id":"order:"+payload,"uid":uid,"price":amount,"status":"pending","expires":{"$gt":now()}}))
@@ -117,11 +161,12 @@ def grant_transaction(store,order_id,query,extra=None):
             store.members.update_one({"_id":row["uid"]},[{"$set":{"expiry":{"$add":[{"$max":[{"$ifNull":["$expiry",0]},now()]},row["days"]*86400]}}}],upsert=True,session=session)
         return True
     with store.db.client.start_session() as session:return session.with_transaction(transaction)
-def submit_utr(store,utr,uid=None,web_user=None):
+def submit_utr(store,utr,uid=None,web_user=None,quote=None):
     if not re.fullmatch(r"[0-9]{12}",utr):return None
     from pymongo.errors import DuplicateKeyError
     key="utr:"+digest(utr)[:24]
-    row={"_id":key,"utr":utr,"price":99,"days":30,"status":"pending","created":now()}
+    if not quote or not isinstance(quote.get("price"),int) or not isinstance(quote.get("days"),int) or not 1<=quote["price"]<=1000000 or not 1<=quote["days"]<=3650:return None
+    row={"_id":key,"utr":utr,"price":quote["price"],"days":quote["days"],"plan":quote.get("plan","month"),"status":"pending","created":now()}
     row.update({"web_user":web_user} if web_user else {"uid":uid})
     try:store.state.insert_one(row)
     except DuplicateKeyError:return None
