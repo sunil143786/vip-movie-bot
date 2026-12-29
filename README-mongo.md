@@ -21,7 +21,7 @@ you have permission to distribute.
 
 ## First use
 1. Redeploy the Koyeb service using this branch's main merge.
-2. In the bot's private chat, use /indexstatus. Verify MONGODB ONLY and zero files.
+2. In the bot's private chat, use /indexstatus. Verify MONGODB ONLY; existing fresh MongoDB files are preserved.
 3. Make the bot admin in your authorized channel.
 4. In private chat, send /index, then forward the last channel post, confirm.
    Or use /index -100CHANNEL LAST_ID FIRST_ID free (or vip).
@@ -40,11 +40,19 @@ website account with a new username; old accounts and their membership remain
 in the untouched legacy database and are not connected. The new website uses
 separate Mongo account/session collections. It displays the new catalogue and
 attached Telegram thumbnails when downloadable; otherwise a placeholder. File
-buttons open Telegram, where free/VIP access is checked.
+buttons open Telegram, where free/VIP access is checked. Browser playback and downloads are enabled when API_ID and API_HASH are configured and the media file is compatible.
 
-Payments, third-party verification, old VIP records, Android app integration,
-browser streaming, group moderation, coupons, and other legacy features are **not** ported.
-No new payment is solicited or accepted. The fresh deployment does not carry old
-users or entitlements. Files must be reindexed as requested. The old Neon project
-remains untouched. Syntax/static checks and mocked store tests are not live
-MongoDB or Telegram verification.
+## Restored Mongo modules
+- /verifyon HOURS, /verifyoff, /verifystatus (SOFTURL_API required; disabled initially).
+- /trial (5 minutes once), /refer (3 qualified invitations = one VIP day), /coupon CODE DAYS and /redeem CODE (one-use gift coupon).
+- /request TITLE, /requests, /requestdone request:ID; maintenance /maintenanceon and /maintenanceoff; /ban UID, /unban UID; /fsubadd ID, /fsubremove ID.
+- /setstars month AMOUNT sets exact one-time Stars price (no automatic price assumption); payment callback verifies currency/amount/order and activates only once via Mongo transaction. Existing actual ₹99 UTR receipt review with /utr and /payments. Website QR checkout requires BHARATPE_CHECKOUT=on and BHARATPE_QR_FILE_ID; site VIP is separate from Telegram VIP. Admin must verify the actual payment first.
+- Browser streaming uses private expiring links or signed-in website sessions. API_ID/API_HASH required; no token or raw Telegram file ID is exposed.
+- Public authorized Reel download uses a bounded subprocess, no login/cookies, max 45 MB. Instagram availability is external.
+- The website uses separate Mongo-based verification when enabled.
+
+Not all legacy features are migrated (e.g. permanent share links, automatic force-sub delivery,
+full website owner dashboard/Android integration, music, advanced group moderation, and various legacy admin tools).
+Original Neon data is untouched, including prior VIP and users. Reindex authorized files only.
+Local tests validate shapes and mocked access checks; no live MongoDB, Telegram invoice, SoftURL,
+Instagram or browser media validation was performed.
