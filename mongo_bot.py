@@ -21,7 +21,7 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup, LabeledPrice, B
 from telegram.error import BadRequest, Forbidden, RetryAfter
 from telegram.ext import Application, CommandHandler, CallbackQueryHandler, MessageHandler, PreCheckoutQueryHandler, ChatMemberHandler, filters
 from fresh_store import Store
-from index_wizard import classify_message, parse_reference, message_id
+from index_wizard import classify_message, parse_reference, message_id, first_after_skip
 from history_index import history_worker, thumbnail_file_id
 
 LOG=logging.getLogger("jk")
@@ -31,33 +31,11 @@ class SafeErrorBuffer(logging.Handler):
         kind=type(record.exc_info[1]).__name__ if record.exc_info and record.exc_info[1] else "Warning/Error"
         RECENT_ERRORS.append(f"{datetime.now(ZoneInfo('Asia/Kolkata')):%H:%M:%S} IST | {record.levelname} | {record.funcName} | {kind}")
 logging.getLogger().addHandler(SafeErrorBuffer(level=logging.WARNING))
-MEMBER_COMMANDS=[
-    ("start","Main menu"),("search","Find movie or series"),("plans","VIP payment methods"),
-    ("vipstatus","My VIP status"),("verify","Verify free access"),("trial","5-minute free trial"),
-    ("refer","Refer and earn"),("redeem","Redeem coupon"),("request","Request a movie"),
-    ("requests","My requests"),("reel","Reels tools"),("website","JK Cinema website"),
-    ("app","Cinema Android app"),("paymentstatus","Previous payment status"),("paysupport","Payment help"),
-    ("support","Contact support"),("features","Features"),("advanced","Advanced features"),
-    ("about","About JK Cinema"),("watchlist","Saved files"),("history","Recently delivered files"),("continue","Continue from your history"),("coming","Upcoming titles"),("surprise","Random catalogue suggestion"),("feedback","Send feedback"),("alerts","VIP expiry alerts on/off"),("tickets","Support tickets"),("myid","Your Telegram ID"),("commands","All available commands")]
-ADMIN_COMMANDS=[
-    ("admin","Admin panel"),("deploy","Confirm Koyeb redeploy"),("logs","Recent safe error logs"),("logtest","Test private log channel"),
-    ("load","Live load"),("status","MongoDB and index status"),("speed","DB health latency"),
-    ("index","Start channel index"),("indexstatus","Index status"),("indexpause","Pause index"),
-    ("indexresume","Resume index"),("indexstop","Stop index"),("channels","Index channels"),
-    ("channelremove","Disable index source"),("autoindexon","Enable new file indexing"),("autoindexoff","Pause new file indexing"),
-    ("addvip","Grant VIP: user ID and days"),("removevip","Remove VIP"),("members","Membership counts"),
-    ("payments","Pending payment approvals"),("setstars","Configure Stars plans"),("setprice","Configure bot receipt plans"),("setwebprice","Configure website plans"),("paymentqr","Preview website QR"),
-    ("webcheckout","Website QR checkout on/off"),("botcheckout","Bot QR checkout status"),("botpaymentqr","Preview bot QR"),("ownerpasscode","Set website owner passcode"),
-    ("webmembers","Website members"),("webvip","Grant website VIP"),("webremovevip","Remove website VIP"),
-    ("verifyon","Enable verification"),("verifyoff","Disable verification"),("verifystatus","Verification status"),
-    ("maintenanceon","Enable maintenance"),("maintenanceoff","Disable maintenance"),
-    ("ban","Ban user"),("unban","Unban user"),("fsubadd","Force subscription channel"),
-    ("fsubremove","Remove required channel"),("coupon","Create coupon"),("requestdone","Complete request"),
-    ("setwelcome","Set welcome message"),("resetwelcome","Reset welcome"),("setcaption","Set file caption"),("resetcaption","Reset file caption"),("streamon","Enable browser streaming"),("streamoff","Disable browser streaming"),("streamstatus","Browser streaming status"),("protecton","Protect Telegram files"),("protectoff","Disable file protection"),("pmsearchon","Enable private search"),("pmsearchoff","Disable private search"),("fsubon","Enable force subscription"),("fsuboff","Disable force subscription"),("fsublist","List required channels"),("verifystages","One-step verification"),("verifyresetme","Reset own verification"),("comingadd","Add upcoming title"),("comingremove","Remove upcoming title"),("ticketsadmin","Review support tickets"),("webfree","Website free-access mode"),("dashboard","Owner dashboard"),("deleteon","Enable private auto-delete"),("deleteoff","Disable private auto-delete"),("setdelete","Private auto-delete minutes")]
-GROUP_COMMANDS=[("search","Find movie or series"),("groupguard","Group moderation controls"),("groupbad","Blocked words"),("grouptop","Top members"),("groupinactive","Observed inactive members"),("groupmod","Warn, mute, ban or unban"),("help","Commands")]
+from mongo_commands import MEMBER_COMMANDS, ADMIN_COMMANDS, GROUP_COMMANDS, ADMIN_COMMAND_TEXT, memory_snapshot
 
 ADMIN=int(os.environ["ADMIN_ID"])
 STORE=None
+APK_URL="https://github.com/sunil143786/vip-movie-bot/releases/download/jk-cinema-android-v1.0/JK-Cinema.apk"
 STREAM=None
 INDEX_LOCK=asyncio.Lock()
 SEARCH_SLOTS=asyncio.Semaphore(3)
@@ -87,12 +65,14 @@ async def authorized(bot,reference):
 
 async def start(u,c):
     if u.effective_chat.type!="private":
-        await u.effective_message.reply_text("✅ Type a movie or series title directly.")
+        await u.effective_message.reply_text("✅ Type a movie or series title directly.",reply_markup=markup([[btn("🎬 MOVIE APP LINK",url=f"https://t.me/{c.bot.username}?start=movieapp",style="success")]]))
         return
     uid=u.effective_user.id
     new,referred=await work(mf.register_referral,STORE,uid,c.args[0] if c.args else "")
     if new:c.application.create_task(mf.event_log(c.bot,mf.member_log_text(u.effective_user,c.bot.username,"new",referred=referred)))
     await qualify(c,uid)
+    if c.args and c.args[0]=="movieapp":
+        await movie_app_page(u,c);return
     if c.args and c.args[0].startswith("verify_"):
         verified=await work(mf.complete_verification,STORE,uid,c.args[0][7:])
         if verified is None:await u.message.reply_text("Verification link expired. Use /verify again.")
@@ -745,6 +725,10 @@ async def panel(u,c,text,rows,html=False):
             return
         except BadRequest as exc:
             if "message is not modified" in str(exc).lower():return
+            if getattr(m,"photo",None) and len(text)<=950:
+                try:
+                    await m.edit_caption(caption=text,reply_markup=markup(rows),parse_mode=kwargs["parse_mode"]);return
+                except BadRequest:pass
     await m.reply_text(text,**kwargs)
 
 async def show_home(u,c):
@@ -752,15 +736,103 @@ async def show_home(u,c):
     hour=datetime.now(ZoneInfo("Asia/Kolkata")).hour
     greeting="GOOD MORNING ☀️" if hour<12 else "GOOD AFTERNOON 🌤️" if hour<17 else "GOOD EVENING 🌆" if hour<21 else "GOOD NIGHT 🌙"
     name=escape((u.effective_user.first_name or "Member")[:80])
-    text=(f'👑 <b>Jai Shree Krishna, <a href="tg://user?id={u.effective_user.id}">{name}</a>!</b>\n'
-          f"✨ {greeting}\n\n<b>🎬 VIP CINEMA CLUB</b>\n\n"
-          "🔎 Send a Movie or Series name.\n"
-          "⚡ Stream • Download eligible files.\n"
-          "💎 VIP • Skip verification.\n"
-          "👥 Add the bot to your group.")
+    vip=await work(mf.active,STORE,u.effective_user.id)
+    text=("<blockquote>🚩 <b>जय श्री राम</b> 🚩</blockquote>\n\n"
+          f'<b><a href="tg://user?id={u.effective_user.id}">{name}</a>{" 💎" if vip else ""}, <i>{greeting}</i></b>\n\n'
+          f'<b>💥 ᴍʏ ɴᴀᴍᴇ ɪs #{escape(c.bot.username)}</b>\n'
+          '<b>📚 ɪ ᴘʀᴏᴠɪᴅᴇ ᴍᴏᴠɪᴇs + sᴇʀɪᴇs</b>\n'
+          '<b>🌿 sᴇɴᴅ ᴍᴏᴠɪᴇ ɴᴀᴍᴇ &amp; sᴇᴇ ᴍᴀɢɪᴄ</b>\n'
+          '<b>🇮🇳 ᴄʀᴇᴀᴛᴇᴅ ʙʏ ᴍʀ ᴊᴋ ❤️🤍</b>')
     settings=await work(mf.settings,STORE)
-    if settings.get("welcome_text"):text+="\n\n"+escape(settings["welcome_text"])
+    if settings.get("welcome_text"):text+="\n\n"+escape(str(settings["welcome_text"])[:220])
+    photo=os.getenv("WELCOME_PHOTO_ID","").strip()
+    if photo and not u.callback_query:
+        try:
+            await u.effective_message.reply_photo(photo,caption=text,parse_mode="HTML",has_spoiler=True,reply_markup=home_menu(c))
+            return
+        except Exception:LOG.warning("Welcome photo unavailable; using text")
     await panel(u,c,text,home_menu(c).inline_keyboard,True)
+
+async def movie_app_page(u,c):
+    if u.effective_chat.type!="private":return
+    n=await work(STORE.files.estimated_document_count)
+    settings=await work(mf.settings,STORE)
+    access="Free access" if settings.get("web_free_mode") else "Verification when enabled • VIP access"
+    await panel(u,c,f"👑 JK CINEMA CLUB 👑\n\n🎬 Movies + Web Series + Music\n📊 Catalogue files: {n:,}\n\n▶ Online Watch • Direct Download\n✨ Quality • Season & Episode\n⭐ Continue Watching\n💎 {access}",[
+        [btn("🌐 OPEN WEBSITE",url=website_url()+"/cinema",style="success")],
+        [btn("📲 DOWNLOAD ANDROID APP",url=APK_URL,style="success")],
+        [btn("🔄 REFRESH","movieapp:refresh"),btn("🔙 BACK","home")]])
+
+async def admin_panel(u,c):
+    if not admin(u):return
+    settings=await work(mf.settings,STORE)
+    users=await work(STORE.users.estimated_document_count)
+    vip=await work(STORE.members.count_documents,{"expiry":{"$gt":int(time.time())}})
+    files=await work(STORE.files.estimated_document_count)
+    def switch(label,key,default=False):
+        return btn(label+": "+("ON" if settings.get(key,default) else "OFF"),"adm:toggle:"+key)
+    await panel(u,c,f"🛡️ JK • ADMIN PANEL\n\n👥 Users: {users:,}\n💎 VIP: {vip:,}\n🎬 Files: {files:,}\n⚡ Index: {'Running' if c.bot_data.get('index_running') else 'Idle'}\nDatabase: MongoDB",[
+        [btn("🗄️ DATABASE MANAGEMENT","adm:db_page:0",style="success")],
+        [btn("📥 INDEX","adm:index"),btn("📊 INDEX STATUS","adm:indexstatus")],
+        [switch("🔐 Verification","verify_enabled"),switch("👥 Force Sub","fsub_enabled",True)],
+        [switch("🔎 Private Search","private_search",True),switch("🛡️ Protect","protect_files")],
+        [switch("▶ Streaming","stream_enabled",True),switch("🧹 Auto Delete","private_cleanup")],
+        [btn("💳 PAYMENTS","pay:admin"),btn("👑 WEBSITE OWNER",url=website_url()+"/cinema/owner")],
+        [btn("🛠 ADMIN COMMANDS","ui:admin"),btn("🔄 REFRESH","adm:refresh")],back_panel("features")])
+
+async def database_page(u,c,page=0):
+    if not admin(u):return
+    def snapshot():
+        total=STORE.channels.count_documents({"active":True})
+        pages=max(1,(total+7)//8)
+        pg=max(0,min(page,pages-1))
+        channels=list(STORE.channels.find({"active":True}).sort("_id",1).skip(pg*8).limit(8))
+        counts=[STORE.files.count_documents({"source_channel":r["_id"]},maxTimeMS=5000) for r in channels]
+        return total,pages,pg,channels,counts,STORE.files.estimated_document_count(),mf.settings(STORE)
+    total,pages,pg,channels,counts,files,settings=await work(snapshot)
+    auto=settings.get("auto_index",True)
+    lines=["🗄️ DATABASE MANAGEMENT",f"Active channels: {total} | Catalogue files: {files:,}","MongoDB only • Auto Index: "+("ON" if auto else "OFF"),""]
+    lines.extend(f"{r.get('title','Channel')[:60]} | {r['_id']} | {n:,} files" for r,n in zip(channels,counts))
+    keys=[[btn("➕ Add Channel","adm:db_add"),btn("➖ Remove Channel","adm:db_remove")],
+          [btn("🔄 Auto Index: "+("ON" if auto else "OFF"),"adm:db_toggle")],
+          [btn("📥 INDEX OLD FILES","adm:index",style="success")]]
+    if pages>1:
+        nav=[]
+        if pg:nav.append(btn("◀️",f"adm:db_page:{pg-1}"))
+        if pg+1<pages:nav.append(btn("▶️",f"adm:db_page:{pg+1}"))
+        keys.append(nav)
+    keys.append([btn("🔄 Refresh",f"adm:db_page:{pg}"),btn("Back","adm:refresh")])
+    await panel(u,c,"\n".join(lines),keys)
+
+async def admin_action(u,c,d):
+    if not admin(u):return
+    if d=="adm:refresh":await admin_panel(u,c)
+    elif d=="adm:index":await index_command(u,c,menu=True)
+    elif d=="adm:indexstatus":await status(u,c)
+    elif d.startswith("adm:db_page:"):
+        clear_index_wizard(c)
+        page=d.rsplit(":",1)[-1]
+        if page.isascii() and page.isdigit() and len(page)<=8:await database_page(u,c,int(page))
+    elif d=="adm:db_toggle":
+        state=await work(mf.settings,STORE)
+        await work(mf.set_pref,STORE,{"auto_index":not state.get("auto_index",True)})
+        await database_page(u,c)
+    elif d in ("adm:db_add","adm:db_remove"):
+        clear_index_wizard(c)
+        c.user_data["index_wizard"]={"stage":"dbadd" if d.endswith("add") else "dbremove","expires":time.monotonic()+600}
+        await panel(u,c,"Send channel ID (-100...) or forward a channel post. Bot must be admin." if d.endswith("add") else "Send channel ID to disable. Already indexed files will be kept.",[[btn("Cancel","adm:db_page:0")]])
+    elif d.startswith("adm:toggle:"):
+        key=d.rsplit(":",1)[-1]
+        defaults={"verify_enabled":False,"fsub_enabled":True,"private_search":True,"protect_files":False,"stream_enabled":True,"private_cleanup":False}
+        if key not in defaults:return
+        state=await work(mf.settings,STORE)
+        enabled=not state.get(key,defaults[key])
+        if key=="verify_enabled" and enabled and not os.getenv("SOFTURL_API","").strip():
+            await u.effective_message.reply_text("Configure the verification provider first.");return
+        if key in ("stream_enabled","protect_files"):await work(mf.stream_switch,STORE,key,enabled)
+        else:await work(mf.set_pref,STORE,{key:enabled})
+        if key=="private_cleanup" and not enabled:await work(STORE.deletes.delete_many,{"kind":"private"})
+        await admin_panel(u,c)
 
 async def menu_action(u,c,d):
     if u.effective_chat.type!="private":return
@@ -778,7 +850,7 @@ async def menu_action(u,c,d):
                     [[btn("💎 GET VIP","plans",style="success"),btn("💬 CONTACT SUPPORT","support")],back_panel()]);return
     if d=="features":
         rows=[]
-        if admin(u):rows.append([btn("🛡️ ADMIN PANEL","ui:admin",style="success")])
+        if admin(u):rows.extend([[btn("🛡️ ADMIN PANEL","adm:refresh",style="success")],[btn("🛠 BOT ADMIN COMMANDS","ui:admin")]])
         rows.extend([[btn("👤 MEMBER COMMANDS","ui:member")],[btn("👥 GROUP COMMANDS","ui:group")],back_panel()])
         await panel(u,c,"⚙️ JK • COMMAND CENTER\n\nChoose a command category.",rows);return
     if d=="advanced":
@@ -811,7 +883,7 @@ async def menu_action(u,c,d):
     if d=="ui:group":
         await panel(u,c,"👥 GROUP COMMANDS\n\nSend a movie or series name to search.\n/search TITLE — Search files\n\nGROUP ADMIN\n/groupguard on|off — Moderation\n/groupguard activity on|off\n/groupbad add|remove WORD\n/grouptop • /groupinactive\n/groupmod warn|mute|unmute|ban|unban",[back_panel("features")]);return
     if d=="ui:admin" and admin(u):
-        await panel(u,c,"🛡️ BOT ADMIN COMMANDS\n\n/deploy • /logs • /load • /commands\n/index — Index files\n/indexstatus — Index status\n/indexpause — Pause\n/indexresume — Resume\n/indexstop — Stop\n/channels — List channels\n/channelremove ID — Disable source\n/addvip UID DAYS — Grant VIP\n/removevip UID — Remove VIP\n/verifyon HOURS • /verifyoff\n/setstars PLAN AMOUNT • /setwebprice PLAN AMOUNT\n/payments • /ban UID • /unban UID\n/maintenanceon • /maintenanceoff\n/fsubadd ID • /fsubremove ID\n/coupon CODE DAYS • /requestdone ID\n/setwelcome TEXT • /setcaption TEXT\n/resetwelcome • /resetcaption\n/ownerpasscode — Generate new website owner code\n/commands — Full updated command list\n/streamstatus • /protecton • /fsublist • /webfree",[[btn("👑 WEBSITE OWNER",url=website_url()+"/cinema/owner",style="success")],back_panel("features")]);return
+        await panel(u,c,ADMIN_COMMAND_TEXT,[[btn("👑 WEBSITE OWNER",url=website_url()+"/cinema/owner",style="success")],back_panel("features")]);return
     if d=="ui:search":
         await panel(u,c,"🔎 Send a movie or series name to search.",[back_panel("advanced")]);return
     if d=="ui:myid":
@@ -837,7 +909,7 @@ def page_controls(token,offset,total,selections,username=None):
     if offset:nav.append(btn("≪ PREV",f"pg:{token}:prev"))
     nav.append(btn(f"PAGE {offset//8+1}/{max(1,(total+7)//8)}",f"sj:{token}:0",style="success"))
     if offset+8<total:nav.append(btn("NEXT ≫",f"pg:{token}:next"))
-    rows.extend([nav,[btn("🎬 MOVIE APP LINK",url=website_url()+"/cinema",style="success")]])
+    rows.extend([nav,[btn("🎬 MOVIE APP LINK",url=f"https://t.me/{username}?start=movieapp" if username else website_url()+"/cinema",style="success")]])
     return rows
 
 async def search_results(m,c,query,offset=0,edit=False,selections=None):
@@ -939,41 +1011,99 @@ async def search(u,c):
     query=" ".join(c.args or []) if m.text and m.text.startswith("/") else (m.text or "")
     if query.strip():await search_results(m,c,query)
 
-async def index_prepare(u,c,ref,first,last,access="free"):
-    if not admin(u):return
-    if access not in ("free","vip") or first>last:raise ValueError("Invalid range or access.")
-    chat=await authorized(c.bot,ref)
-    nonce=secrets.token_hex(8)
-    c.user_data["confirm_index"]=(nonce,chat.id,chat.title,first,last,access,time.monotonic()+600)
-    await u.effective_message.reply_text(f"Index channel: {chat.title}\nMessages: {first}–{last}\nAccess: {access.upper()}\nConfirm you have permission to distribute these files.",
-        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("✅ Start index",callback_data="ix:"+nonce,style="success"),InlineKeyboardButton("Cancel",callback_data="ixcancel")]]))
+def clear_index_wizard(c):
+    for key in ("index_wizard","await_index","confirm_index"):c.user_data.pop(key,None)
 
-async def index_command(u,c):
+async def index_prepare(u,c,ref,first,last,access=None):
     if not admin(u):return
-    args=list(c.args or [])
-    if not args:
-        c.user_data["await_index"]=time.monotonic()+600
-        await u.message.reply_text("Forward the last file from your authorized channel, or send its post link.\nOr use /index -100CHANNEL LAST_ID [FIRST_ID] [free|vip].")
-        return
+    if not 1<=first<=last:raise ValueError("Invalid range")
+    chat=await authorized(c.bot,ref)
+    if access is None:
+        current=await work(STORE.channels.find_one,{"_id":chat.id})
+        access=(current or {}).get("access","free")
+    if access not in ("free","vip"):raise ValueError("Invalid access")
+    previous=await work(STORE.job)
+    warning="\nThis replaces the unfinished checkpoint, not saved files." if previous and previous["next_id"]<=previous["last_id"] else ""
+    nonce=secrets.token_hex(8)
+    c.user_data["index_wizard"]={"stage":"confirm","expires":time.monotonic()+600}
+    c.user_data["confirm_index"]=(nonce,chat.id,chat.title,first,last,access,time.monotonic()+600)
+    mode="MTProto • fast batch scan" if transport()=="mtproto" else "Bot API • temporary forwards in your private chat; slower"
+    await u.effective_message.reply_text(f"Index this channel in MongoDB?\n\nChannel: {chat.title or chat.id}\nLast message ID: {last}\nSkip: {first-1}\nMessages to check: {last-first+1}\nAccess: {access.upper()}{warning}\nMode: {mode}\n\nConfirm you have permission to distribute these files.",
+        reply_markup=markup([[btn("✅ YES","ix:"+nonce,style="success")],[btn("❌ CLOSE","ixclose:"+nonce)]]))
+
+async def index_reference(u,c,ref,last):
+    chat=await authorized(c.bot,ref)
+    c.user_data["index_wizard"]={"stage":"skip","channel":chat.id,"last":last,"expires":time.monotonic()+600}
+    await u.effective_message.reply_text(f"Channel: {chat.title or chat.id}\nLast message ID: {last}\n\nSend skip message number.\nExample: 0 starts from the first message. To skip 100 messages, send 100.")
+
+async def index_command(u,c,menu=False):
+    if not admin(u):return
+    if c.bot_data.get("index_running"):
+        await u.effective_message.reply_text("Index already running. Wait or use /indexpause.");return
+    clear_index_wizard(c)
+    args=[] if menu else list(c.args or [])
     try:
-        if len(args) not in (2,3,4):raise ValueError("Use /index -100CHANNEL LAST_ID [FIRST_ID] [free|vip]")
-        await index_prepare(u,c,int(args[0]),message_id(args[2]) if len(args)>=3 else 1,message_id(args[1]),args[3].lower() if len(args)==4 else "free")
+        if args:
+            if len(args) in (1,2) and os.getenv("INDEX_CHANNEL") and not args[0].startswith("-"):
+                first,last=(1,message_id(args[0])) if len(args)==1 else tuple(message_id(x) for x in args)
+                await index_prepare(u,c,int(os.environ["INDEX_CHANNEL"]),first,last)
+            elif len(args) in (2,3,4):
+                await index_prepare(u,c,int(args[0]),message_id(args[2]) if len(args)>=3 else 1,message_id(args[1]),args[3].lower() if len(args)==4 else None)
+            else:raise ValueError()
+            return
+        reply=getattr(u.effective_message,"reply_to_message",None)
+        if reply and not menu:
+            try:ref,last=parse_reference(reply)
+            except ValueError:pass
+            else:
+                await index_reference(u,c,ref,last);return
+        c.user_data["index_wizard"]={"stage":"reference","expires":time.monotonic()+600}
+        await u.effective_message.reply_text("Forward the last message of your authorized channel, or send its Telegram message link.\nExample: https://t.me/c/1234567890/120 (use your own link).\n\nSend /indexcancel to close.")
     except (ValueError,BadRequest,Forbidden):
-        await u.message.reply_text("Invalid channel or range. Add the bot as channel admin, then forward the last post.")
+        await u.effective_message.reply_text("Invalid channel or range. Add bot as channel admin and forward the last post.\n/index -100CHANNEL LAST_ID [FIRST_ID] [free|vip]")
+
+async def index_input(u,c,state):
+    if not admin(u):return
+    m=u.effective_message
+    if state["expires"]<time.monotonic():
+        clear_index_wizard(c);await m.reply_text("Request expired. Start again with /index.");return
+    stage=state["stage"]
+    try:
+        if stage=="dbadd":
+            try:cid=int((m.text or "").strip())
+            except ValueError:cid,_=parse_reference(m)
+            chat=await authorized(c.bot,cid)
+            current=await work(STORE.channels.find_one,{"_id":chat.id})
+            await work(STORE.add_channel,chat.id,chat.title,(current or {}).get("access","free"))
+            clear_index_wizard(c)
+            await m.reply_text("✅ Channel added. Auto Index handles new files. Use /index for older posts.",reply_markup=markup([[btn("🗄 DATABASE MANAGEMENT","adm:db_page:0")]]))
+        elif stage=="dbremove":
+            cid=int((m.text or "").strip())
+            async with INDEX_LOCK:
+                if c.bot_data.get("index_running"):
+                    await m.reply_text("Pause or finish the history index first.");return
+                await work(STORE.remove_channel,cid)
+            clear_index_wizard(c)
+            await m.reply_text("✅ Channel disabled. Saved files kept.",reply_markup=markup([[btn("🗄 DATABASE MANAGEMENT","adm:db_page:0")]]))
+        elif c.bot_data.get("index_running"):
+            clear_index_wizard(c);await m.reply_text("Index already running.");return
+        elif stage=="reference":
+            ref,last=parse_reference(m)
+            await index_reference(u,c,ref,last)
+        elif stage=="skip":
+            first=first_after_skip(m.text or "",state["last"])
+            await index_prepare(u,c,state["channel"],first,state["last"])
+        else:await m.reply_text("Tap YES or CLOSE, or use /indexcancel.")
+    except (ValueError,BadRequest,Forbidden):
+        await m.reply_text(f"Send a whole number from 0 to {state['last']-1}." if stage=="skip" else "Invalid reference. Use an authorized channel post or ID. Bot must be admin.")
 
 async def group_command(u,c):
     await mongo_group.command(STORE,u,c)
 
 async def incoming(u,c):
     if u.effective_chat.type in ("group","supergroup") and await mongo_group.inspect(STORE,u,c):return
-    if admin(u) and c.user_data.get("await_index",0)>time.monotonic():
-        try:
-            ref,last=parse_reference(u.effective_message)
-            c.user_data.pop("await_index",None)
-            await index_prepare(u,c,ref,1,last)
-        except (ValueError,BadRequest,Forbidden):
-            await u.effective_message.reply_text("Forward an authorized channel post or use /indexcancel.")
-        return
+    if admin(u) and c.user_data.get("index_wizard"):
+        await index_input(u,c,c.user_data["index_wizard"]);return
     if u.effective_message.text:
         text=u.effective_message.text.strip()
         if u.effective_chat.type=="private" and re.fullmatch(r"[0-9]{12}",text):
@@ -991,7 +1121,7 @@ async def launch(c,record,message=None):
     c.bot_data["resume_task"]=asyncio.create_task(history_worker(c,record["next_id"],record["last_id"],STORE.history_state,
         record["channel"],os.getenv("LOG_CHANNEL_ID",""),record["access"],ADMIN,ignored,job,message,record["transport"],save_catalogue=STORE.write))
 
-async def resume(c,m=None):
+async def resume(c,m=None,expected_job=None):
     async with INDEX_LOCK:
         if c.bot_data.get("index_running"):
             if m:await m.reply_text("Index already running.")
@@ -1000,6 +1130,7 @@ async def resume(c,m=None):
         if not old or old["next_id"]>old["last_id"]:
             if m:await m.reply_text("No unfinished index.")
             return
+        if expected_job is not None and (old["job_key"]!=expected_job or not old.get("paused")):return
         if not m and (old.get("paused") or not old.get("resume_enabled")):return
         await authorized(c.bot,int(old["channel"]))
         old["job_key"]=secrets.token_hex(8)
@@ -1013,7 +1144,9 @@ async def callback(u,c):
     except BadRequest:return
     d=q.data or ""
     legacy_pay={"starplans":"pay:plans","payplan:month":"pay:stars","payhelp":"pay:help","oldpayment":"pay:receipt","bharatpe":"pay:rupees","utrplan:month":"pay:receipt30","bharatplan:month":"pay:rupees"}
-    if d.startswith(koyeb_deploy.PREFIX):await redeploy_callback(u,c)
+    if d in ("movieapp:open","movieapp:refresh"):await movie_app_page(u,c)
+    elif d.startswith("adm:"):await admin_action(u,c,d)
+    elif d.startswith(koyeb_deploy.PREFIX):await redeploy_callback(u,c)
     elif d.startswith("payplan:"):await payments_callback(u,c,"pay:stars:"+d.split(":")[-1])
     elif d.startswith("utrplan:"):await payments_callback(u,c,"pay:receipt:"+d.split(":")[-1])
     elif d.startswith("bharatplan:"):await payments_callback(u,c,"pay:qr:"+d.split(":")[-1])
@@ -1025,58 +1158,63 @@ async def callback(u,c):
     elif d.startswith(("pg:","sf:","sv:","sj:","sp:")):
         await search_callback(q,c,d)
     elif admin(u):
-        if d=="ixcancel":
-            c.user_data.pop("confirm_index",None)
-            c.user_data.pop("await_index",None)
-            await q.message.reply_text("Index request cancelled.")
+        if d.startswith("ixclose:") or d=="ixcancel":
+            record=c.user_data.get("confirm_index")
+            if record and d!="ixcancel" and record[0]==d.split(":",1)[1]:
+                clear_index_wizard(c)
+                await q.edit_message_text("Index request closed.")
         elif d.startswith("ix:"):
             record=c.user_data.get("confirm_index")
-            if not record or record[0]!=d[3:] or record[6]<time.monotonic():return
+            if not record or record[0]!=d[3:] or record[6]<time.monotonic():
+                await q.message.reply_text("Index request expired. Use /index again.");return
             async with INDEX_LOCK:
                 if c.bot_data.get("index_running"):
-                    await q.message.reply_text("Index already running.")
-                    return
+                    await q.message.reply_text("Index already running.");return
                 _,cid,title,first,last,access,_=record
                 await authorized(c.bot,cid)
                 job=secrets.token_hex(8)
                 await work(STORE.add_channel,cid,title,access)
                 await work(STORE.new_job,cid,first,last,job,transport(),access)
-                c.user_data.pop("confirm_index",None)
+                clear_index_wizard(c)
                 await launch(c,await work(STORE.job),q.message)
         elif d.startswith("ixctl:"):
             _,action,job=d.split(":",2)
-            old=await work(STORE.job)
-            if not old or old["job_key"]!=job:return
-            if action=="resume":await resume(c,q.message)
-            elif action in ("pause","cancel"):
-                c.bot_data["index_stop"]=True
-                await work(STORE.set_job_control,job,action=="pause")
+            await index_button(c,q.message,action,job)
+    elif u.effective_user and u.effective_user.id==ADMIN and str(u.effective_chat.id)==os.getenv("LOG_CHANNEL_ID","") and d.startswith("ixctl:"):
+        _,action,job=d.split(":",2)
+        await index_button(c,q.message,action,job)
+
+async def index_button(c,m,action,job):
+    if action=="resume":
+        await resume(c,m,expected_job=job);return
+    if action not in ("pause","cancel"):return
+    async with INDEX_LOCK:
+        old=await work(STORE.job)
+        if not old or old["job_key"]!=job or old["next_id"]>old["last_id"]:return
+        if c.bot_data.get("index_running") and c.bot_data.get("index_job")==job:
+            c.bot_data["index_stop"]=True
+            await work(STORE.set_job_control,job,action=="pause")
+            await m.reply_text(("Pausing" if action=="pause" else "Cancelling")+" after current batch. Saved files kept.")
+        elif action=="cancel" and old.get("paused"):
+            await work(STORE.set_job_control,job,False)
+            await m.reply_text("Index cancelled. Saved files kept.")
 
 async def index_control(u,c):
     if not admin(u):return
     cmd=u.message.text.split()[0].split("@")[0]
     if cmd=="/indexresume":
         await resume(c,u.message);return
-    old=await work(STORE.job)
-    c.user_data.pop("await_index",None)
-    c.user_data.pop("confirm_index",None)
-    if old:
-        c.bot_data["index_stop"]=True
-        await work(STORE.set_job_control,old["job_key"],cmd=="/indexpause")
-    await u.message.reply_text("Index stopped. Saved files remain in MongoDB.")
-
-def memory_snapshot():
-    from pathlib import Path
-    def read_int(path):
-        try:return int(Path(path).read_text().strip())
-        except (OSError,ValueError):return None
-    try:rss=int(next(line.split()[1] for line in Path("/proc/self/status").read_text().splitlines() if line.startswith("VmRSS:")))*1024
-    except (OSError,StopIteration,ValueError):rss=None
-    used=read_int("/sys/fs/cgroup/memory.current")
-    limit=read_int("/sys/fs/cgroup/memory.max")
-    if used is None:used=read_int("/sys/fs/cgroup/memory/memory.usage_in_bytes")
-    if limit is None:limit=read_int("/sys/fs/cgroup/memory/memory.limit_in_bytes")
-    return rss,used,limit if limit and limit<2**60 else None
+    if cmd=="/indexcancel" and c.user_data.get("index_wizard"):
+        clear_index_wizard(c)
+        await u.message.reply_text("Index request closed. Saved files kept.");return
+    clear_index_wizard(c)
+    async with INDEX_LOCK:
+        old=await work(STORE.job)
+        if old and old["next_id"]<=old["last_id"]:
+            c.bot_data["index_stop"]=True
+            await work(STORE.set_job_control,old["job_key"],cmd=="/indexpause")
+            await u.message.reply_text(("Index pausing. Use /indexresume." if cmd=="/indexpause" else "Index stopped.")+" Saved files remain in MongoDB.")
+        else:await u.message.reply_text("No unfinished index.")
 
 async def load_command(u,c):
     if not admin(u):return
@@ -1175,7 +1313,13 @@ async def members_command(u,c):
     await u.effective_message.reply_text(f"👥 Registered bot users: {users:,}\n💎 Active VIP: {active:,}")
 async def website_command(u,c):
     if u.effective_chat.type!="private":return
-    await u.effective_message.reply_text("🎬 JK CINEMA CLUB",reply_markup=markup([[btn("▶ OPEN WEBSITE",url=website_url()+"/cinema",style="success")],[btn("↓ ANDROID APP",url="https://github.com/sunil143786/vip-movie-bot/releases/download/jk-cinema-android-v1.0/JK-Cinema.apk")]]))
+    cmd=u.effective_message.text.split()[0].split("@")[0].lower()
+    if cmd=="/app":
+        await movie_app_page(u,c);return
+    rows=[[btn("🌐 PUBLIC WEBSITE",url=website_url()+"/cinema",style="success")],[btn("📲 ANDROID APP",url=APK_URL)]]
+    if admin(u):rows.insert(0,[btn("👑 OWNER WEBSITE",url=website_url()+"/cinema/owner",style="success")])
+    await panel(u,c,"🎬 JK CINEMA CLUB",rows)
+
 async def auto_index_command(u,c):
     if not admin(u):return
     cmd=u.effective_message.text.split()[0].split("@")[0].lower()
@@ -1183,7 +1327,7 @@ async def auto_index_command(u,c):
     await work(mf.set_pref,STORE,{"auto_index":value})
     await u.effective_message.reply_text("✅ Auto-index for new channel posts: "+("ON" if value else "OFF")+". Existing files unchanged.")
 async def admin_command(u,c):
-    if admin(u):await menu_action(u,c,"ui:admin")
+    if admin(u):await admin_panel(u,c)
 async def register_commands(app):
     scope_sets=[(BotCommandScopeAllPrivateChats(),MEMBER_COMMANDS),(BotCommandScopeAllGroupChats(),GROUP_COMMANDS),(BotCommandScopeChat(ADMIN),MEMBER_COMMANDS+ADMIN_COMMANDS)]
     for scope,commands in scope_sets:
@@ -1210,8 +1354,7 @@ async def myid(u,c):
 
 async def channels(u,c):
     if not admin(u):return
-    rows=await work(lambda:list(STORE.channels.find({"active":True}).limit(40)))
-    await u.message.reply_text("Active channels:\n"+("\n".join(f"{r['_id']} • {r['title'][:60]} • {r.get('access','free')}" for r in rows) or "None. Use /index to add one."))
+    await database_page(u,c)
 
 async def channel_remove(u,c):
     if not admin(u):return
@@ -1392,7 +1535,7 @@ def main():
     STORE=Store()
     app=Application.builder().token(os.environ["BOT_TOKEN"]).updater(None).update_queue(asyncio.Queue(maxsize=256)).concurrent_updates(8).build()
     app.add_error_handler(error)
-    for names,handler in [("start",start),(["help","commands","allcommands"],help_command),("myid",myid),(["vip","plans","features","advanced","about","support"],direct_menu),("channels",channels),("channelremove",channel_remove),(["search","movies"],search),("index",index_command),(["indexpause","indexstop","indexcancel","indexresume"],index_control),("load",load_command),(["status","indexstatus","mongostatus","mongovipstatus"],status),(["deploy","redeploy"],redeploy_command),("logs",logs_command),("logtest",logtest_command),(["speed","dbhealth"],speed_command),(["members","users"],members_command),(["website","cinema","app"],website_command),(["autoindexon","autoindexoff"],auto_index_command),("admin",admin_command),(["addvip","removevip"],vip_admin)]:
+    for names,handler in [("start",start),(["help","commands","allcommands"],help_command),("myid",myid),(["vip","plans","features","advanced","about","support"],direct_menu),(["channels","database","db"],channels),("channelremove",channel_remove),(["search","movies"],search),("index",index_command),(["indexpause","indexstop","indexcancel","indexresume"],index_control),("load",load_command),(["status","indexstatus","mongostatus","mongovipstatus"],status),(["deploy","redeploy"],redeploy_command),("logs",logs_command),("logtest",logtest_command),(["speed","dbhealth"],speed_command),(["members","users"],members_command),(["website","cinema","app"],website_command),(["autoindexon","autoindexoff"],auto_index_command),("admin",admin_command),(["addvip","removevip"],vip_admin)]:
         app.add_handler(CommandHandler(names,handler))
     app.add_handler(CallbackQueryHandler(callback))
     app.add_handler(ChatMemberHandler(joined_channel,ChatMemberHandler.CHAT_MEMBER))
