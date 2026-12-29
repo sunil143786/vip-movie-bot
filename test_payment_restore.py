@@ -25,15 +25,18 @@ class PaymentsRestore(unittest.IsolatedAsyncioTestCase):
         ctx=NS(user_data={})
         await env["pay_menu"](NS(),ctx)
         rows=env["panel"].await_args.args[3]
-        self.assertIn(("⭐ TELEGRAM STARS","pay:plans"),rows[0])
-        self.assertIn(("🧾 Previous BharatPe receipt / UTR","pay:receipt"),rows[1])
+        self.assertIn(("🧾 BHARATPE RECEIPT / UTR","pay:receipt"),rows[0])
+        self.assertIn(("⭐ TELEGRAM STARS","pay:plans"),rows[1])
+        self.assertEqual(rows[2],[("🎟️ Redeem Code","extra:coupon"),("👑 My VIP","vipstatus")])
+        self.assertIn("previous receipt review only",env["panel"].await_args.args[2])
         self.assertNotIn("Discount Coupon",str(rows))
         self.assertNotIn("pay:botpreview",str(rows))
         await env["stars_menu"](NS(),ctx)
         self.assertNotIn("Discount Coupon",str(env["panel"].await_args.args[3]))
         env["admin"]=lambda _:True
         await env["pay_menu"](NS(),ctx)
-        self.assertIn("pay:botpreview",str(env["panel"].await_args.args[3]))
+        self.assertEqual(env["panel"].await_args.args[3],rows)
+        self.assertNotIn("pay:admin",str(rows))
         env["admin"]=lambda _:False
         await env["rupee_menu"](NS(),ctx)
         self.assertIn("OFF",env["panel"].await_args.args[2])
