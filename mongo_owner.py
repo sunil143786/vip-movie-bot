@@ -66,7 +66,7 @@ def register(server,store,base,response,db):
             if not hmac.compare_digest(str(data.get("csrf","")),csrf):raise web.HTTPForbidden()
             action=str(data.get("action",""));name=str(data.get("name",""));receipt=str(data.get("receipt",""))
             if action in ("approve","reject") and re.fullmatch(r"utr:[a-f0-9]{24}",receipt):
-                await db(mf.approve_utr if action=="approve" else mf.reject_utr,store,receipt)
+                await db(mf.approve_utr if action=="approve" else mf.reject_utr,store,receipt,True)
             elif action=="vip" and re.fullmatch(r"[a-z0-9_]{3,32}",name):
                 try:days=int(data.get("days",0))
                 except ValueError:raise web.HTTPBadRequest() from None
@@ -88,7 +88,7 @@ def register(server,store,base,response,db):
         files=await db(store.files.estimated_document_count)
         count=await db(accounts.estimated_document_count)
         premium=await db(accounts.count_documents,{"vip_expiry":{"$gt":mf.now()}},maxTimeMS=5000)
-        pending=await db(lambda:list(store.state.find({"_id":{"$regex":"^utr:"},"status":"pending"}).sort("created",-1).limit(20)))
+        pending=await db(lambda:list(store.state.find({"_id":{"$regex":"^utr:"},"status":"pending",**mf.receipt_scope(True)}).sort("created",-1).limit(20)))
         rows=await db(lambda:list(accounts.find(query,{"_id":1,"vip_expiry":1,"banned":1}).sort("_id",1).skip((p-1)*30).limit(31).max_time_ms(5000)))
         def form(action,fields,label):
             return f'<form method="post" style="display:inline-flex;gap:6px"><input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="action" value="{action}">{fields}<button>{label}</button></form>'
