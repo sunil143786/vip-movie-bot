@@ -108,4 +108,38 @@ class RestoreTests(unittest.IsolatedAsyncioTestCase):
         for commands in assignments.values():
             for name,_ in commands:self.assertIn(name,strings)
 
+
+    async def test_web_details_watchlist_trial_and_free_mode(self):
+        import hashlib
+        app=web.Application();store=test_store()
+        ident=file_id("test")
+        store.get_file=Mock(return_value={"_id":ident,"name":"Demo.mp4","kind":"video","access":"free","file_size":100})
+        accounts=store.db["web_accounts_123"]
+        accounts.update_one.return_value.modified_count=1
+        with patch.dict(sys.modules,fake_pymongo()):
+            register_routes(app,store,NS(username="example_bot"),"https://example.test")
+            async with TestClient(TestServer(app)) as client:
+                raw="a"*64
+                csrf=hashlib.sha256(("member-action:"+raw).encode()).hexdigest()
+                headers={"Cookie":"jk_cinema_new_session="+raw}
+                path="/cinema/details/"+str(ident)
+                r=await client.get(path,headers=headers)
+                self.assertEqual(r.status,200)
+                self.assertIn("Save to watchlist",await r.text())
+                r=await client.post(path,headers=headers,data={"action":"save"},allow_redirects=False)
+                self.assertEqual(r.status,403)
+                accounts.update_one.assert_not_called()
+                r=await client.post(path,headers={**headers,"Origin":"https://wrong.test"},data={"action":"save","csrf":csrf},allow_redirects=False)
+                self.assertEqual(r.status,403)
+                r=await client.post(path,headers=headers,data={"action":"save","csrf":csrf},allow_redirects=False)
+                self.assertEqual(r.status,303)
+                self.assertIn("watchlist",accounts.update_one.call_args.args[1][0]["$set"])
+                r=await client.post("/cinema/trial",headers=headers,data={"csrf":csrf})
+                self.assertIn("5-minute VIP trial activated",await r.text())
+                store.state.find_one.return_value={"web_free_mode":True,"web_qr_enabled":True,"web_qr_file_id":"abc"}
+                r=await client.get("/cinema/vip?plan=month",headers=headers)
+                self.assertIn("Website access is free",await r.text())
+                r=await client.get("/cinema?mode=watchlist",headers=headers)
+                self.assertEqual(r.status,200)
+
 if __name__=="__main__":unittest.main()
