@@ -192,18 +192,21 @@ async def gate(u,c,reason,target=""):
         await verification(u,c,target);return
     if reason=="vip":
         await panel(u,c,"💎 This file requires VIP.",[[btn("💎 GET VIP","plans",style="success")],back_panel()]);return
-    if reason=="join":
+    if reason in ("join","join_config"):
         policy=await work(mf.settings,STORE)
         if target:await work(mf.pending_join,STORE,u.effective_user.id,target)
         keys=[]
-        for cid in policy.get("fsub",[])[:5]:
+        for cid in mf.fsub_channels(policy):
+            link=mf.fsub_link(policy,cid)
+            title="CHANNEL"
             try:
                 chat=await c.bot.get_chat(cid)
-                link="https://t.me/"+chat.username if chat.username else chat.invite_link
-                if link:keys.append([btn("👥 JOIN "+str(chat.title or "CHANNEL")[:35],url=link,style="success")])
+                title=str(chat.title or "CHANNEL")[:35]
+                link=link or ("https://t.me/"+chat.username if chat.username else chat.invite_link)
             except Exception:pass
+            if link and mf.valid_fsub_link(link):keys.append([btn("👥 JOIN "+title,url=link,style="success")])
         if target:keys.append([btn("✅ CHECK MEMBERSHIP",url=f"https://t.me/{c.bot.username}?start={target}")])
-        await panel(u,c,"Join the required channels to continue.",keys+[back_panel()]);return
+        await panel(u,c,"Join the required channels to continue." if reason=="join" else "Membership check is unavailable. Please try again or contact support.",keys+[back_panel()]);return
     await u.effective_message.reply_text("Service temporarily unavailable." if reason=="maintenance" else "Access is restricted.")
 
 async def fsub_join_request(u,c):
@@ -244,7 +247,7 @@ async def joined_channel(u,c):
     uid=member.user.id
     if member.user.is_bot:return
     policy=await work(mf.settings,STORE)
-    if event.chat.id not in policy.get("fsub",[]):return
+    if event.chat.id not in mf.fsub_channels(policy):return
     try:await work(mf.clear_joined_request,STORE,event.chat.id,uid,int(event.date.timestamp()))
     except Exception:LOG.warning("Join request record cleanup delayed")
     if not policy.get("fsub_enabled",True):return
@@ -253,7 +256,7 @@ async def joined_channel(u,c):
     target=pending["target"]
     doc=await work(STORE.get_file,int(target[2:])) if re.fullmatch(r"f_[0-9]{18}",target) else None
     reason=await mf.access_reason(STORE,c.bot,uid,doc)
-    if reason in ("join","maintenance","banned"):return
+    if reason in ("join","join_config","maintenance","banned"):return
     if not await work(mf.claim_join,STORE,uid,target):return
     if doc and not reason:
         try:await deliver_file(c,uid,doc);return
@@ -660,7 +663,26 @@ async def feature_command(u,c):
             await work(mf.set_pref,STORE,{"private_search" if command.startswith("pmsearch") else "fsub_enabled":command.endswith("on")})
         elif command=="fsublist":
             policy=await work(mf.settings,STORE)
-            await m.reply_text("Force subscription: "+("ON" if policy.get("fsub_enabled",True) else "OFF")+"\n"+("\n".join(map(str,policy.get("fsub",[]))) or "No required channels."));return
+            env,link,issue=mf.fsub_environment()
+            lines=["Force subscription: "+("ON" if policy.get("fsub_enabled",True) else "OFF")]
+            if issue:lines.append("⚠️ "+issue)
+            for cid in mf.fsub_channels(policy):
+                prefix=f"{cid} • "+("Koyeb variables" if cid==env else "Manual")
+                try:
+                    member=await c.bot.get_chat_member(cid,c.bot.id)
+                    status=member.status
+                    allowed=status=="creator" or (status=="administrator" and member.can_invite_users)
+                    if status not in ("creator","administrator"):prefix+=" • Bot is not admin"
+                    else:prefix+=" • Admin OK"
+                    prefix+=" • Join requests "+("OK" if allowed else "permission missing")
+                    if mf.fsub_link(policy,cid):prefix+=" • Link saved"
+                    else:
+                        chat=await c.bot.get_chat(cid)
+                        prefix+=" • "+("Link available" if chat.username or chat.invite_link else "Invite link missing")
+                except Exception:prefix+=" • Telegram access unavailable"
+                lines.append(prefix)
+            if not mf.fsub_channels(policy):lines.append("No required channels.")
+            await m.reply_text("\n".join(lines));return
         elif command in ("verifystages","verifyresetme"):
             if command=="verifystages" and args not in ([],["1"]):raise ValueError("Verification is fixed to one step.")
             if command=="verifyresetme":
@@ -726,12 +748,16 @@ async def feature_command(u,c):
             await work(mf.set_pref,STORE,{"maintenance":command=="maintenanceon"})
         elif command in ("fsubadd","fsubremove"):
             cid=int(args[0]);policy=await work(mf.settings,STORE);ids=list(policy.get("fsub",[]))
+            env,_,_=mf.fsub_environment()
+            if cid==env:raise ValueError("This channel uses Koyeb AUTH_CHANNEL variables. Edit those variables and redeploy.")
+            links=dict(policy.get("fsub_links") or {})
             if command=="fsubadd":
-                await authorized(c.bot,cid)
                 if cid not in ids:ids.append(cid)
-                if len(ids)>5:raise ValueError("Maximum 5 channels")
-            else:ids=[i for i in ids if i!=cid]
-            await work(mf.set_pref,STORE,{"fsub":ids})
+                if len(ids)>5:raise ValueError("Maximum 5 manual channels")
+                links[str(cid)]=await mf.resolve_fsub(c.bot,cid,args[1] if len(args)>1 else links.get(str(cid)))
+            else:
+                ids=[i for i in ids if i!=cid];links.pop(str(cid),None)
+            await work(mf.set_pref,STORE,{"fsub":ids,"fsub_links":links})
         elif command=="coupon":
             if not await work(mf.coupon_create,STORE,args[0].upper(),int(args[1])):raise ValueError("Invalid or duplicate code")
         elif command=="requestdone":
@@ -1511,6 +1537,16 @@ async def startup(app):
     await work(STORE.recover_reported_checkpoint)
     app.bot_data["recover_task"]=asyncio.create_task(mc.recover_index(resume,SimpleNamespace(bot=app.bot,bot_data=app.bot_data),continuous=True))
     await register_commands(app)
+    env,link,issue=mf.fsub_environment()
+    if issue:LOG.warning("Force Subscribe environment configuration invalid")
+    if env is not None:
+        try:
+            config=await work(mf.settings,STORE)
+            resolved=await asyncio.wait_for(mf.resolve_fsub(app.bot,env,link or mf.fsub_link(config,env)),timeout=10)
+            if not link:
+                await work(mf.set_pref,STORE,{"fsub_links":{**(config.get("fsub_links") or {}),str(env):resolved}})
+            LOG.info("Force Subscribe environment channel ready")
+        except Exception:LOG.warning("Force Subscribe channel setup unavailable; check admin rights and invite link")
     LOG.info("Mongo-only startup ready")
 
 async def shutdown(app):
