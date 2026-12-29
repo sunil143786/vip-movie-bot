@@ -1,3 +1,9 @@
+"""Compatibility launcher for Koyeb custom python bot.py start commands."""
+if __name__ == "__main__":
+    from mongo_bot import main as mongo_main
+    mongo_main()
+    raise SystemExit(0)
+
 import os
 import time
 import secrets
