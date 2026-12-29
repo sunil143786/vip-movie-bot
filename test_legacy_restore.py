@@ -145,14 +145,16 @@ class RestoreTests(unittest.IsolatedAsyncioTestCase):
             r=await client.get("/cinema",headers=headers)
             body=await r.text()
             self.assertEqual(r.status,200)
-            for label in ("WELCOME BACK, OWNER","Music Zone","Movies","Continue Watching","Download History","Owner • Full access","/cinema/profile"):
+            for label in ("WELCOME BACK, OWNER","Music Zone","Movies","Continue Watching","Download History","Watchlist","Owner • Full access","/cinema/profile",'href="/cinema/owner?view=support"'):
                 self.assertIn(label,body)
             self.assertNotIn("PAYMENT APPROVALS",body)
             self.assertNotIn("MANAGE MEMBERS",body)
             r=await client.get("/cinema/profile",headers=headers)
             body=await r.text()
-            for label in ("PRIVATE OWNER","Manage members","Payment approvals","Live chat inbox","DOWNLOAD ANDROID APP","owner-csrf"):
+            for label in ("PRIVATE OWNER","Manage members","Payment approvals","DOWNLOAD ANDROID APP","owner-csrf"):
                 self.assertIn(label,body)
+            for label in ("Live chat inbox","Continue Watching","Download History","Watchlist","Music Zone"):
+                self.assertNotIn(label,body)
             r=await client.get("/cinema/music",headers=headers)
             self.assertEqual(r.status,200)
             r=await client.get("/cinema/vip",headers=headers,allow_redirects=False)
