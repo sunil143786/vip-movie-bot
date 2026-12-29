@@ -67,7 +67,7 @@ def thumbnail_file_id(media):
     return None
 
 
-async def history_worker(c, first, last, sql, channel, log_channel, access, admin_id, send_log, job, progress_message=None, transport=None):
+async def history_worker(c, first, last, sql, channel, log_channel, access, admin_id, send_log, job, progress_message=None, transport=None, save_catalogue=None):
     counts = dict(fetched=0, saved=0, duplicates=0, missing=0, nonmedia=0, unsupported=0, errors=0)
     cursor = first
     started = time.monotonic()
@@ -181,6 +181,15 @@ async def history_worker(c, first, last, sql, channel, log_channel, access, admi
     def save_rows(values):
         if not values:
             return
+        if save_catalogue is not None:
+            # A separate catalogue backend owns the data. Check job ownership
+            # first, and only advance the cursor after an acknowledged save.
+            if not sql("SELECT id FROM index_checkpoint WHERE id=1 AND job_key=%s", (job,)):
+                raise RuntimeError("Index checkpoint no longer active")
+            saved=len(save_catalogue(values,int(channel)))
+            counts["saved"]+=saved
+            counts["duplicates"]+=len(values)-saved
+            return
         columns=[[row[i] for row in values] for i in range(8)]
         results=sql(
             "WITH checkpoint AS (SELECT id FROM index_checkpoint WHERE id=1 AND job_key=%s), "
@@ -190,6 +199,16 @@ async def history_worker(c, first, last, sql, channel, log_channel, access, admi
         counts["duplicates"]+=len(values)-len(results)
 
     async def save_mtproto_batch(values,next_id):
+        # The Mongo writer is idempotent across a crash between databases.
+        # Checkpoint advances only after Mongo acknowledges every document.
+        if save_catalogue is not None:
+            await asyncio.to_thread(save_rows,values)
+            result=await asyncio.to_thread(sql,
+                "UPDATE index_checkpoint SET next_id=%s WHERE id=1 AND job_key=%s RETURNING id",
+                (next_id,job))
+            if not result:
+                raise RuntimeError("Index checkpoint no longer active")
+            return
         # One transaction for inserts, source observations and checkpoint.
         # An old/replaced job must not write data or advance a newer checkpoint.
         columns=[[row[i] for row in values] for i in range(8)]
@@ -283,8 +302,11 @@ async def history_worker(c, first, last, sql, channel, log_channel, access, admi
                 finally:
                     await remove_temporary(temporary)
             # Complete or definitive skip: checkpoint is advanced only after DB save.
-            cursor+=1
-            await asyncio.to_thread(sql,"UPDATE index_checkpoint SET next_id=%s WHERE id=1 AND job_key=%s",(cursor,job))
+            next_cursor=cursor+1
+            result=await asyncio.to_thread(sql,"UPDATE index_checkpoint SET next_id=%s WHERE id=1 AND job_key=%s RETURNING id",(next_cursor,job))
+            if not result:
+                raise RuntimeError("Index checkpoint no longer active")
+            cursor=next_cursor
             failure=""
             await progress_update()
             await wait_interruptibly(1.15)

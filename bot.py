@@ -14,6 +14,7 @@ from functools import partial
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 import media_stream
+import mongo_catalog
 import mini_app
 import web_portal
 import daily_quota
@@ -135,7 +136,7 @@ async def redeploy_callback(u,c):
 
 async def capture_error(u,c):
     err=c.error
-    if isinstance(err, DatabaseUnavailable):
+    if isinstance(err, (DatabaseUnavailable,mongo_catalog.MongoUnavailable)):
         # Stop subsequent handlers too: access checks must never fail open.
         try:
             chat=getattr(u,"effective_chat",None)
@@ -161,8 +162,11 @@ INDEX_CHANNEL = os.getenv("INDEX_CHANNEL_ID","").strip()
 INDEX_ACCESS = "free"
 # Old catalogue is retained for search. New writes stay disabled until
 # an explicitly configured and tested catalogue backend is ready.
-NEON_INDEX_ENABLED = os.getenv("NEON_INDEX_ENABLED","off").strip().lower() in ("on","true","1")
-NEON_INDEX_PAUSED = "⏸️ Neon catalogue indexing is paused. Previously indexed files are kept. MongoDB indexing is not active yet."
+MONGO_INDEX_ENABLED = mongo_catalog.configured()
+NEON_INDEX_ENABLED = not MONGO_INDEX_ENABLED and os.getenv("NEON_INDEX_ENABLED","off").strip().lower() in ("on","true","1")
+INDEX_ENABLED = MONGO_INDEX_ENABLED or NEON_INDEX_ENABLED
+NEON_INDEX_PAUSED = "⏸️ Catalogue indexing is paused. Previously indexed files are kept."
+INDEX_BACKEND = "MongoDB" if MONGO_INDEX_ENABLED else "Neon" if NEON_INDEX_ENABLED else "PAUSED"
 LOG_CHANNEL = os.getenv("LOG_CHANNEL_ID","").strip()
 CLEANUP_EXCLUDED = chat_cleanup.excluded_chats(INDEX_CHANNEL, LOG_CHANNEL, os.getenv("INDEX_STORAGE_ID"))
 
@@ -343,6 +347,24 @@ async def db_query(query,args=()):
     return await asyncio.to_thread(sql,query,args)
 
 
+def index_sql(query,args=()):
+    # The old Neon index checkpoint is preserved and never resumed by Mongo.
+    if MONGO_INDEX_ENABLED:
+        query=query.replace("index_checkpoint","mongo_index_checkpoint")
+    return sql(query,args)
+
+
+async def index_db_query(query,args=()):
+    return await asyncio.to_thread(index_sql,query,args)
+
+
+def mongo_save(values,channel=None):
+    ids=mongo_catalog.write_batch(sql,values,channel)
+    if ids:
+        SEARCH_CACHE.invalidate()
+    return [(value,) for value in ids]
+
+
 # Telegram clears chat actions when a reply arrives; a single action lasts
 # at most five seconds. Refresh only while a real private request is running.
 TYPING_DELAY=0.25
@@ -484,6 +506,8 @@ def setup():
     sql("ALTER TABLE index_checkpoint ADD COLUMN IF NOT EXISTS paused BOOLEAN NOT NULL DEFAULT FALSE")
     sql("ALTER TABLE index_checkpoint ADD COLUMN IF NOT EXISTS job_key TEXT")
     sql("ALTER TABLE index_checkpoint ADD COLUMN IF NOT EXISTS transport TEXT NOT NULL DEFAULT 'mtproto'")
+    if MONGO_INDEX_ENABLED:
+        sql("CREATE TABLE IF NOT EXISTS mongo_index_checkpoint (LIKE index_checkpoint INCLUDING ALL)")
     sql("CREATE TABLE IF NOT EXISTS index_channels (id BIGINT PRIMARY KEY, title TEXT NOT NULL)")
     database_channels.setup(sql,INDEX_CHANNEL)
     sql("CREATE TABLE IF NOT EXISTS vip_reminders (uid BIGINT, expiry BIGINT, PRIMARY KEY(uid,expiry))")
@@ -1187,7 +1211,8 @@ def search_result_data(mode,name,page,selections,strict=False,suggest=True):
     key=(mode,name.casefold(),page,tuple(sorted(selections.items())),strict,suggest)
     generation,cached=SEARCH_CACHE.lookup(key) if name.strip() else (None,None)
     if cached is None:
-        cached=_uncached_search_result(mode,name,page,selections,strict,suggest)
+        cached=(mongo_catalog.hybrid_search(sql,mode,name,page,selections,strict,suggest)
+                if MONGO_INDEX_ENABLED else _uncached_search_result(mode,name,page,selections,strict,suggest))
         if generation is not None:
             SEARCH_CACHE.save(key,generation,cached)
     links_mode=sql("SELECT result_links FROM search_preferences WHERE id=1")[0][0]
@@ -2967,6 +2992,14 @@ async def recover_callback_size(u,movie_id,row):
 
 
 async def file_action_keys(c,uid,movie_id,name,fid,kind,size,protected,enabled,minutes,is_premium):
+    if mongo_catalog.is_mongo_id(movie_id):
+        keys=[]
+        if not protected:
+            from urllib.parse import urlencode
+            share_url="https://t.me/share/url?"+urlencode({"url":f"https://t.me/{c.bot.username}?start=file_{movie_id}","text":"📂 "+(name or "File")[:120]})
+            keys.append([InlineKeyboardButton("🔗 Share File",url=share_url)])
+        keys.append([InlineKeyboardButton("💎 Premium",callback_data="plans"),InlineKeyboardButton("💬 Support",callback_data="support")])
+        return keys
     keys=await browser_buttons(c,uid,movie_id,name,fid,kind,size,protected,enabled,minutes)
     if not keys and media_stream.video_candidate(name,kind):
         # Always render recognizable video actions. Protected media gets locked
@@ -2992,6 +3025,9 @@ async def browser_request(u,c,movie_id,action):
         return
     uid=u.effective_user.id
     m=u.effective_message
+    if mongo_catalog.is_mongo_id(movie_id):
+        await m.reply_text("This MongoDB file is available through Telegram delivery. Browser playback is not connected yet.")
+        return
     if not await subscription_ok(u,c,movie_id):
         return
     access_state=await verification_access(uid)
@@ -3065,7 +3101,15 @@ async def deliver_file(u,c,movie_id,batch_key=None):
     if u.effective_chat.type!="private":
         return
     uid=u.effective_user.id
-    rows=(await db_query("SELECT name,description,file_id,kind,access,file_size FROM catalogue WHERE id=%s",(movie_id,)))
+    mongo_file=mongo_catalog.is_mongo_id(movie_id)
+    if mongo_file:
+        if not MONGO_INDEX_ENABLED:
+            await u.effective_message.reply_text("MongoDB catalogue is not configured.")
+            return False
+        record=await asyncio.to_thread(mongo_catalog.lookup,movie_id)
+        rows=[tuple(record.get(key) for key in ("name","description","file_id","kind","access","file_size"))] if record else []
+    else:
+        rows=(await db_query("SELECT name,description,file_id,kind,access,file_size FROM catalogue WHERE id=%s",(movie_id,)))
     if not rows:
         await u.effective_message.reply_text("Movie not found")
         vip_reactions.for_update(u,c,"missing",db_query)
@@ -3112,11 +3156,11 @@ async def deliver_file(u,c,movie_id,batch_key=None):
                         except Exception:
                             logging.warning("Daily file allowance refund unavailable")
                     raise
-            if not protected and media_stream.video_candidate(n,kind):
+            if not mongo_file and not protected and media_stream.video_candidate(n,kind):
                 await remember_stream_reference(movie_id,fid,sent,kind)
             if not batch_key:
                 vip_reactions.for_update(u,c,"delivery",db_query,is_premium,confirmation=sent)
-            if media_stream.video_candidate(n,kind) and not media_stream.eligible(n,kind,file_size):
+            if not mongo_file and media_stream.video_candidate(n,kind) and not media_stream.eligible(n,kind,file_size):
                 # Old catalogue entries may have been indexed without file_size.
                 # Telegram's successful delivery contains the actual size, even
                 # for large videos. Repair this row without re-indexing.
@@ -3127,9 +3171,10 @@ async def deliver_file(u,c,movie_id,batch_key=None):
                         await sent.edit_reply_markup(reply_markup=InlineKeyboardMarkup(refreshed))
                     except Exception:
                         logging.warning("Media action keyboard refresh failed")
-            try: await vip_features.record_delivery(db_query,uid,movie_id)
-            except Exception: logging.warning("File history unavailable")
-            if not is_admin(uid):
+            if not mongo_file:
+                try: await vip_features.record_delivery(db_query,uid,movie_id)
+                except Exception: logging.warning("File history unavailable")
+            if not mongo_file and not is_admin(uid):
                 try:
                     await operations.record_delivery(db_query,uid,movie_id,int(time.time())//86400)
                 except Exception:
@@ -4270,11 +4315,11 @@ async def index_confirm(m,c,chat,first,last):
     transport=preferred_index_transport()
     c.user_data["index_wizard"]={"stage":"confirm","channel":str(chat.id),"title":chat.title or str(chat.id),
                                  "first":first,"last":last,"nonce":nonce,"at":time.time(),"transport":transport}
-    old=sql("SELECT channel,next_id,last_id FROM index_checkpoint WHERE id=1 AND next_id<=last_id")
+    old=index_sql("SELECT channel,next_id,last_id FROM index_checkpoint WHERE id=1 AND next_id<=last_id")
     warning="\nThis will replace the unfinished checkpoint, not any saved files." if old else ""
     mode="MTProto • fast scan (100 messages per batch)" if transport=="mtproto" else "Bot API • no API_ID/API_HASH required. Temporary silent forwards appear in your private admin chat and are deleted after reading. Slower than MTProto."
     await m.reply_text(
-        f"Index this channel?\n\nChannel: {chat.title or chat.id}\nLast message ID: {last}\n"
+        f"Index this channel in {INDEX_BACKEND}?\n\nChannel: {chat.title or chat.id}\nLast message ID: {last}\n"
         f"Skip: {first-1}\nMessages to check: {last-first+1}{warning}\nMode: {mode}\n\nConfirm you have permission to distribute these files.",
         reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("✅ YES",callback_data=f"ixconfirm:{nonce}")],
                                           [InlineKeyboardButton("❌ CLOSE",callback_data=f"ixclose:{nonce}")]]))
@@ -4285,7 +4330,7 @@ async def index_command(u,c):
     m=u.effective_message
     if not is_admin(u.effective_user.id) or m.chat.type!="private":
         return
-    if not NEON_INDEX_ENABLED:
+    if not INDEX_ENABLED:
         index_wizard_clear(c)
         await m.reply_text(NEON_INDEX_PAUSED)
         return
@@ -4388,7 +4433,7 @@ async def index_wizard_input(u,c):
 
 
 async def launch_index(c,channel,first,last,progress_message=None,register=False,title=None,transport=None):
-    if not NEON_INDEX_ENABLED:
+    if not INDEX_ENABLED:
         if progress_message:
             await progress_message.reply_text(NEON_INDEX_PAUSED)
         return False
@@ -4399,7 +4444,7 @@ async def launch_index(c,channel,first,last,progress_message=None,register=False
     # Save the checkpoint before scheduling the background job.
     if register:
         sql(database_channels.REGISTER_SQL,(int(channel),title or channel))
-    sql("INSERT INTO index_checkpoint(id,channel,next_id,last_id,resume_enabled,paused,job_key,transport) "
+    index_sql("INSERT INTO index_checkpoint(id,channel,next_id,last_id,resume_enabled,paused,job_key,transport) "
         "VALUES (1,%s,%s,%s,TRUE,FALSE,%s,%s) ON CONFLICT(id) DO UPDATE SET channel=EXCLUDED.channel,"
         "next_id=EXCLUDED.next_id,last_id=EXCLUDED.last_id,resume_enabled=TRUE,paused=FALSE,job_key=EXCLUDED.job_key,transport=EXCLUDED.transport",
         (str(channel),first,last,job,transport))
@@ -4437,13 +4482,13 @@ async def index_confirmation(u,c,d):
 
 
 async def resume_index(c,m,job=None):
-    if not NEON_INDEX_ENABLED:
+    if not INDEX_ENABLED:
         await m.reply_text(NEON_INDEX_PAUSED)
         return
     if c.bot_data.get("index_running"):
         await m.reply_text("Index already running.")
         return
-    rows=sql("SELECT channel,next_id,last_id,job_key,paused,transport FROM index_checkpoint WHERE id=1 AND next_id<=last_id")
+    rows=index_sql("SELECT channel,next_id,last_id,job_key,paused,transport FROM index_checkpoint WHERE id=1 AND next_id<=last_id")
     if not rows:
         await m.reply_text("No unfinished index.")
         return
@@ -4481,30 +4526,34 @@ async def index_control(u,c,d):
         return
     if c.bot_data.get("index_running") and c.bot_data.get("index_job")==job:
         c.bot_data["index_stop"]=True
-        sql("UPDATE index_checkpoint SET resume_enabled=FALSE,paused=%s WHERE id=1 AND job_key=%s",(action=="pause",job))
+        index_sql("UPDATE index_checkpoint SET resume_enabled=FALSE,paused=%s WHERE id=1 AND job_key=%s",(action=="pause",job))
         await q.message.reply_text(("Pausing" if action=="pause" else "Cancelling")+" indexing after the current batch.")
     elif action=="cancel":
-        rows=sql("UPDATE index_checkpoint SET resume_enabled=FALSE,paused=FALSE WHERE id=1 AND job_key=%s AND paused RETURNING id",(job,))
+        rows=index_sql("UPDATE index_checkpoint SET resume_enabled=FALSE,paused=FALSE WHERE id=1 AND job_key=%s AND paused RETURNING id",(job,))
         if rows:
             await q.edit_message_reply_markup(reply_markup=None)
             await q.message.reply_text("Index cancelled. Already saved files were kept.")
 
 
 async def range_worker(c,first,last,channel,job,progress_message=None,transport=None):
-    if not NEON_INDEX_ENABLED:
+    if not INDEX_ENABLED:
         c.bot_data["index_running"]=False
         return
     from history_index import history_worker
     recipient=getattr(progress_message,"chat_id",None)
-    await history_worker(c,first,last,sql,channel,LOG_CHANNEL,INDEX_ACCESS,recipient if is_admin(recipient) else ADMIN,send_log,job,progress_message,transport)
+    await history_worker(c,first,last,index_sql,channel,LOG_CHANNEL,INDEX_ACCESS,recipient if is_admin(recipient) else ADMIN,send_log,job,progress_message,transport,
+                         save_catalogue=mongo_save if MONGO_INDEX_ENABLED else None)
 
 
 async def database_page(m,c,page=0):
     rows,total,auto,files,page,pages=await database_channels.page(db_query,page)
-    auto=bool(auto and NEON_INDEX_ENABLED)
-    lines=["🗄️ DATABASE MANAGEMENT",f"Active channels: {total} | Catalogue files: {files}",
+    auto=bool(auto and INDEX_ENABLED)
+    mongo_count=await asyncio.to_thread(mongo_catalog.count) if MONGO_INDEX_ENABLED else 0
+    lines=["🗄️ DATABASE MANAGEMENT",f"Active channels: {total} | Catalogue files: {files+mongo_count}",
+           f"Neon files: {files} | MongoDB files: {mongo_count}",
            "Auto Index: "+("ON" if auto else "OFF"),"",
-           "Channel counts include tracked files; older untracked entries remain searchable.",
+           "Per-channel counts below are from the old Neon catalogue.",
+           "Index backend: "+INDEX_BACKEND,
            "Neon indexing: "+("ENABLED" if NEON_INDEX_ENABLED else "PAUSED • existing files preserved")]
     for channel,title,count in rows:
         lines.append(f"{str(title)[:60]} | {channel} | {count} files")
@@ -4536,7 +4585,7 @@ async def database_action(u,c,action):
         return
     index_wizard_clear(c)
     if action=="toggle":
-        if not NEON_INDEX_ENABLED:
+        if not INDEX_ENABLED:
             await m.reply_text(NEON_INDEX_PAUSED)
             return
         await db_query("UPDATE database_channel_settings SET auto_index=NOT auto_index WHERE id=1")
@@ -4559,7 +4608,7 @@ async def database_input(u,c,stage):
                 await m.reply_text("Stop or finish the current history index first.")
                 return
             cid=database_channels.numeric_id(m.text or "")
-            rows=await database_channels.remove(db_query,cid)
+            rows=await database_channels.remove(index_db_query,cid)
             message="✅ Channel removed. Saved files kept." if rows else "Channel is not active."
     except (ValueError,IndexChannelError) as exc:
         await m.reply_text(str(exc) or "Invalid channel. Send its ID or forward its post.")
@@ -4883,14 +4932,14 @@ async def admin(u,c):
                         return
                 if c.bot_data.get("index_running"):
                     c.bot_data["index_stop"]=True
-                sql("UPDATE index_checkpoint SET resume_enabled=FALSE,paused=FALSE WHERE id=1")
+                index_sql("UPDATE index_checkpoint SET resume_enabled=FALSE,paused=FALSE WHERE id=1")
                 await m.reply_text("Index cancellation requested. Already saved files are kept.")
             elif cmd=="/indexpause":
                 if not c.bot_data.get("index_running"):
                     await m.reply_text("No active index.")
                     return
                 c.bot_data["index_stop"]=True
-                sql("UPDATE index_checkpoint SET resume_enabled=FALSE,paused=TRUE WHERE id=1")
+                index_sql("UPDATE index_checkpoint SET resume_enabled=FALSE,paused=TRUE WHERE id=1")
                 await m.reply_text("Index will pause after the current batch.")
             return
         if cmd=="/logtest":
@@ -4904,10 +4953,11 @@ async def admin(u,c):
             return
         if cmd=="/indexstatus":
             count=sql("SELECT COUNT(*) FROM catalogue WHERE unique_file_id IS NOT NULL")[0][0]
-            checkpoint=sql("SELECT channel,next_id,last_id,paused,resume_enabled,transport FROM index_checkpoint WHERE id=1")
+            checkpoint=index_sql("SELECT channel,next_id,last_id,paused,resume_enabled,transport FROM index_checkpoint WHERE id=1")
             state=("none" if not checkpoint else f"Channel {checkpoint[0][0]}: {checkpoint[0][1]} / {checkpoint[0][2]} (paused={checkpoint[0][3]}, auto_resume={checkpoint[0][4]}, mode={checkpoint[0][5]})")
             configured=index_credentials_ready()
-            await m.reply_text(f"Index channel configured: {bool(INDEX_CHANNEL)}\nMTProto credentials configured: {configured}\nNew index mode: {preferred_index_transport()}\nIndexed files: {count}\nCheckpoint: {state}\nRunning: {bool(c.bot_data.get('index_running'))}\nDefault access: {INDEX_ACCESS}")
+            mongo_count=await asyncio.to_thread(mongo_catalog.count) if MONGO_INDEX_ENABLED else 0
+            await m.reply_text(f"Backend: {INDEX_BACKEND}\nMongoDB files: {mongo_count}\nIndex channel configured: {bool(INDEX_CHANNEL)}\nMTProto credentials configured: {configured}\nNew index mode: {preferred_index_transport()}\nIndexed files: {count}\nCheckpoint: {state}\nRunning: {bool(c.bot_data.get('index_running'))}\nDefault access: {INDEX_ACCESS}")
             return
         if cmd=="/verifyon":
             if not os.getenv("SOFTURL_API","").strip():
@@ -4940,7 +4990,10 @@ async def admin(u,c):
                 await admin_panel(m)
             return
         if cmd=="/addmovie":
-            if not NEON_INDEX_ENABLED:
+            if MONGO_INDEX_ENABLED:
+                await m.reply_text("New catalogue uses MongoDB. Send an authorized media file to index it; text-only catalogue entries are not supported yet.")
+                return
+            if not INDEX_ENABLED:
                 await m.reply_text(NEON_INDEX_PAUSED)
                 return
             n,d,v=map(str.strip," ".join(a).split("|",2))
@@ -4949,7 +5002,15 @@ async def admin(u,c):
             i=sql("INSERT INTO catalogue(name,description,file_id,kind,access) VALUES (%s,%s,'','text',%s) RETURNING id",(n,d,v))[0][0]
             await m.reply_text(f"Movie added: {i}")
         elif cmd=="/deletemovie":
-            sql("DELETE FROM catalogue WHERE id=%s",(int(a[0]),))
+            movie_id=int(a[0])
+            if mongo_catalog.is_mongo_id(movie_id):
+                if MONGO_INDEX_ENABLED and await asyncio.to_thread(mongo_catalog.remove,movie_id):
+                    SEARCH_CACHE.invalidate()
+                    await m.reply_text("Deleted MongoDB catalogue record.")
+                else:
+                    await m.reply_text("MongoDB record unavailable.")
+                return
+            sql("DELETE FROM catalogue WHERE id=%s",(movie_id,))
             await m.reply_text("Deleted")
         elif cmd=="/addvip":
             uid=int(a[0])
@@ -4985,7 +5046,7 @@ async def admin(u,c):
         await m.reply_text(usage_examples.usage(cmd))
 
 def index_media(m):
-    if not NEON_INDEX_ENABLED:
+    if not INDEX_ENABLED:
         return []
     from history_index import thumbnail_file_id
     status,media,kind=classify_message(m)
@@ -4997,6 +5058,10 @@ def index_media(m):
     if not name or not media.file_unique_id or not media.file_id:
         return []
     thumb=thumbnail_file_id(media)
+    if MONGO_INDEX_ENABLED:
+        if not sql(database_channels.ACTIVE_SQL,(m.chat_id,)):
+            return []
+        return mongo_save([(name,caption,media.file_id,kind,INDEX_ACCESS,media.file_unique_id,media.file_size,thumb)],m.chat_id)
     return sql(
         "WITH allowed AS ("+database_channels.ACTIVE_SQL+"), "
         "inserted AS (INSERT INTO catalogue(name,description,file_id,kind,access,unique_file_id,file_size,thumbnail_file_id) "
@@ -5010,7 +5075,7 @@ def index_media(m):
 
 
 async def channel_index(u,c):
-    if not NEON_INDEX_ENABLED:
+    if not INDEX_ENABLED:
         return
     m=u.channel_post
     if not m or classify_message(m)[0]!="supported":
@@ -5023,7 +5088,7 @@ async def channel_index(u,c):
         return
     try:
         rows=await asyncio.to_thread(index_media,m)
-        if rows:
+        if rows and not MONGO_INDEX_ENABLED:
             try: await vip_features.record_release(db_query,rows[0][0])
             except Exception: logging.warning("Release alert event unavailable")
         await send_log(c, f"Indexed file ID: {rows[0][0]}" if rows else "Duplicate or unnamed file skipped",routine=True)
@@ -5050,7 +5115,7 @@ async def upload(u,c):
     if m.photo and (m.caption or "").strip()=="/paymentqr":
         await m.reply_text("BHARATPE_QR_FILE_ID:\n"+m.photo[-1].file_id+"\nSet this in your deployment; /paymentqr checks the photo. Telegram requires Stars for digital purchases; QR checkout is disabled by default.")
         return
-    if not NEON_INDEX_ENABLED:
+    if not INDEX_ENABLED:
         await m.reply_text(NEON_INDEX_PAUSED)
         return
     origin=m.forward_origin
@@ -5075,6 +5140,10 @@ async def upload(u,c):
     media=m.video or m.document or m.photo[-1]
     from history_index import thumbnail_file_id
     thumb=thumbnail_file_id(media)
+    if MONGO_INDEX_ENABLED:
+        rows=await asyncio.to_thread(mongo_save,[(n,d,fid,kind,a,media.file_unique_id,media.file_size,thumb)])
+        await m.reply_text(f"MongoDB file saved: {rows[0][0]} | {n}" if rows else "Already indexed (MongoDB or Neon).")
+        return
     rows=sql("WITH inserted AS (INSERT INTO catalogue(name,description,file_id,kind,access,file_size,unique_file_id,thumbnail_file_id) VALUES (%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(unique_file_id) DO NOTHING RETURNING id), repaired AS (UPDATE catalogue SET thumbnail_file_id=%s WHERE unique_file_id=%s AND thumbnail_file_id IS NULL AND %s::text IS NOT NULL) SELECT id FROM inserted",(n,d,fid,kind,a,media.file_size,media.file_unique_id,thumb,thumb,media.file_unique_id,thumb))
     if rows and kind in ("video","document"):
         try: await vip_features.record_release(db_query,rows[0][0])
@@ -5108,6 +5177,8 @@ async def delete_worker(app):
 def backup_payload():
     import json,gzip
     tables=("support_rate","users","members","plans","catalogue","stars_orders","sponsor_ads","studio_orders","payment_requests","fsub_channels","fsub_settings","fsub_env_state","delete_settings","pending_deletes","verification_settings","verified_users","filter_groups","search_preferences","selected_payment_plan","index_checkpoint","index_channels","database_channel_settings","catalogue_channel_files","vip_reminders","bot_preferences","banned_users","movie_requests","movie_popularity","ai_photo_usage","stream_settings","clone_assignments")+vip_features.BACKUP_TABLES+movie_posts.BACKUP_TABLES+extras.BACKUP_TABLES+operations.BACKUP_TABLES+member_plus.BACKUP_TABLES+group_guard.BACKUP_TABLES+("daily_file_quota",)
+    if MONGO_INDEX_ENABLED:
+        tables+=("mongo_index_checkpoint",)
     with psycopg.connect(os.environ["DATABASE_URL"],sslmode="require") as db:
         with db.cursor() as cur:
             cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
@@ -5354,7 +5425,7 @@ async def shutdown_delete(app):
 
 async def auto_resume_index(app):
     """Recover from deploy/restart without resetting a durable checkpoint."""
-    if not NEON_INDEX_ENABLED:
+    if not INDEX_ENABLED:
         return
     from types import SimpleNamespace
     ctx=SimpleNamespace(bot=app.bot,bot_data=app.bot_data)
@@ -5362,7 +5433,7 @@ async def auto_resume_index(app):
     await asyncio.sleep(20)
     while True:
         try:
-            rows=await db_query("SELECT channel,transport,job_key FROM index_checkpoint WHERE id=1 AND resume_enabled AND NOT paused AND next_id<=last_id")
+            rows=await index_db_query("SELECT channel,transport,job_key FROM index_checkpoint WHERE id=1 AND resume_enabled AND NOT paused AND next_id<=last_id")
             if not rows or app.bot_data.get("index_running"):
                 return
             channel,transport,previous_job=rows[0]
@@ -5378,7 +5449,7 @@ async def auto_resume_index(app):
             try:
                 # Compare-and-swap ownership and use the latest committed cursor.
                 # Never overwrite a manual pause/cancel or a newer index job.
-                claimed=await db_query(
+                claimed=await index_db_query(
                     "UPDATE index_checkpoint SET job_key=%s,transport=%s WHERE id=1 AND channel=%s "
                     "AND job_key IS NOT DISTINCT FROM %s AND resume_enabled AND NOT paused "
                     "AND next_id<=last_id RETURNING next_id,last_id",
@@ -5697,11 +5768,26 @@ async def load_command(u,c):
         f"Browser transfers: {streams}\n"
         f"Reel jobs: {len(c.bot_data.get('_reel_jobs',{}).get('active',()))}\n"
         f"Index running: {'YES' if c.bot_data.get('index_running') else 'NO'}\n"
+        f"Index backend: {INDEX_BACKEND}\n"
         f"Neon catalogue indexing: {'ON' if NEON_INDEX_ENABLED else 'PAUSED'}\n"
         f"Search cache: {entries} entries • {hits} hits / {misses} misses\n"
         f"Routine index logs skipped during channel errors: {_routine_log_skipped}\n\n"
         "Snapshot only; CPU is sampled over 0.3 seconds."
     )
+
+
+async def mongo_status_command(u,c):
+    if not u.effective_user or not is_admin(u.effective_user.id) or u.effective_chat.type!="private":
+        return
+    if not MONGO_INDEX_ENABLED:
+        await u.effective_message.reply_text("MongoDB is not configured. Set MONGODB_URI as a private Koyeb variable.")
+        return
+    try:
+        count=await asyncio.to_thread(mongo_catalog.count)
+    except mongo_catalog.MongoUnavailable:
+        await u.effective_message.reply_text("MongoDB could not be reached. Check the URI, Atlas database user and network access. No Neon indexing fallback was enabled.")
+        return
+    await u.effective_message.reply_text(f"✅ MongoDB catalogue reachable\nFiles: {count}\nNeon indexing: PAUSED\nExisting Neon files are retained.")
 
 
 async def retired_reply(u):
@@ -5795,6 +5881,7 @@ def run_bot():
     app.add_handler(CommandHandler(["deploy","redeploy"],redeploy_command))
     app.add_handler(CommandHandler("speed",speed_command))
     app.add_handler(CommandHandler("load",load_command))
+    app.add_handler(CommandHandler("mongostatus",mongo_status_command))
     app.add_handler(CommandHandler(["trial","refer","status"],extra_command))
     app.add_handler(CommandHandler(["continue","recommend","leaderboard","feedback","tickets","announcements","analytics","duplicates","dbhealth","ticketsadmin","schedules","schedule","schedulecancel","custombroadcast","makecoupon","comingadd","comingremove"],ops_command))
     app.add_handler(CommandHandler("backup",backup_command))
