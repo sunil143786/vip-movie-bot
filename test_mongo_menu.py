@@ -40,6 +40,9 @@ class MenuTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("720p HDRip Hindi · MKV · 500.0 MB",text)
         self.assertIn("https://t.me/test_bot?start=f_123",text)
         self.assertNotIn("━",text)
+        self.assertIn("<blockquote>",text)
+        self.assertIn("</blockquote>",text)
+        self.assertNotIn("\n\n",text)
         self.assertEqual(env["result_parts"]("720p Intro.mp4"),("720p Intro","","MP4"))
         self.assertEqual(env["result_parts"]("Series S02E04.mkv"),("Series S02E04","","MKV"))
 
