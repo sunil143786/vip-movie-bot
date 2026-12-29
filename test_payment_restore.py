@@ -145,6 +145,14 @@ class PaymentsRestore(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(accounts.update_one.call_args.args[1][0]["$set"]["vip_expiry"]["$add"][1],7*86400)
             store.members.update_one.assert_not_called()
             accounts.update_one.reset_mock()
+            from mongo_owner import OWNER_ID
+            store.state.find_one_and_update.return_value={"web_user":OWNER_ID,"days":7}
+            store.state.update_one.return_value.matched_count=0
+            store.state.update_one.return_value.upserted_id=OWNER_ID
+            self.assertTrue(mf.approve_utr(store,"utr:owner",True))
+            self.assertEqual(store.state.update_one.call_args.args[0],{"_id":OWNER_ID})
+            self.assertTrue(store.state.update_one.call_args.kwargs["upsert"])
+            accounts.update_one.assert_not_called()
             store.state.find_one_and_update.return_value={"uid":123,"days":30}
             self.assertTrue(mf.approve_utr(store,"utr:test2",False))
             self.assertEqual(store.state.find_one_and_update.call_args.args[0]["web_user"],{"$exists":False})

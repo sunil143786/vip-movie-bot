@@ -386,9 +386,11 @@ def grant_transaction(store,order_id,query,extra=None):
         row=store.state.find_one_and_update({"_id":order_id,"status":"pending",**query},{"$set":{"status":"approved","approved_at":now(),**(extra or {})}},session=session,return_document=ReturnDocument.BEFORE)
         if not row:return False
         if "web_user" in row:
-            accounts=store.db["web_accounts_"+store.files.name.removeprefix("files_")]
-            result=accounts.update_one({"_id":row["web_user"]},[{"$set":{"vip_expiry":{"$add":[{"$max":[{"$ifNull":["$vip_expiry",0]},now()]},row["days"]*86400]}}}],session=session)
-            if not result.matched_count:raise RuntimeError("Website account missing")
+            from mongo_owner import OWNER_ID
+            is_owner=row["web_user"]==OWNER_ID
+            accounts=store.state if is_owner else store.db["web_accounts_"+store.files.name.removeprefix("files_")]
+            result=accounts.update_one({"_id":row["web_user"]},[{"$set":{"vip_expiry":{"$add":[{"$max":[{"$ifNull":["$vip_expiry",0]},now()]},row["days"]*86400]}}}],upsert=is_owner,session=session)
+            if not result.matched_count and not (is_owner and result.upserted_id==OWNER_ID):raise RuntimeError("Website account missing")
         else:
             store.members.update_one({"_id":row["uid"]},[{"$set":{"expiry":{"$add":[{"$max":[{"$ifNull":["$expiry",0]},now()]},row["days"]*86400]}}}],upsert=True,session=session)
         return True
