@@ -89,7 +89,7 @@ async def start(u,c):
         else:
             target,expiry=verified
             keys=[[btn("📂 GET FILE" if target.startswith("f_") else "♻️ GET ALL",url=f"https://t.me/{c.bot.username}?start={target}",style="success")]] if target else []
-            await u.message.reply_text("✅ Verification successful! Your free access is active.",reply_markup=markup(keys+[back_panel()]))
+            await u.message.reply_text("✅ Verification successful! Your free access is active.\nValid until: "+datetime.fromtimestamp(expiry,ZoneInfo("Asia/Kolkata")).strftime("%d %b %Y, %I:%M %p IST"),reply_markup=markup(keys+[back_panel()]))
             c.application.create_task(mf.event_log(c.bot,mf.member_log_text(u.effective_user,c.bot.username,"verify",expiry=expiry)))
         return
     if c.args and c.args[0].startswith("batch_"):
@@ -224,12 +224,23 @@ async def joined_channel(u,c):
 async def verification(u,c,target=""):
     try:link,hours=await mf.verify_link(STORE,c.bot,u.effective_user.id,target)
     except Exception:
-        await panel(u,c,"🔐 Verification link unavailable. Try /verify again or contact support.",[[btn("💎 GET VIP","plans")],back_panel()]);return
+        await panel(u,c,"🔐 Verification link unavailable. Try /verify again or contact support.",[[btn("❓ HOW TO VERIFY","extra:verifyhelp")],[btn("💎 GET VIP","plans")],back_panel()]);return
     if not link:
         keys=[[btn("📂 CONTINUE",url=f"https://t.me/{c.bot.username}?start={target}",style="success")]] if target else []
         await panel(u,c,"✅ Verification is not required or is already valid.",keys+[back_panel()]);return
     await panel(u,c,f"🔐 JK CINEMA • VERIFICATION\n\nFree access: {hours} hours. Complete the link and return to the bot. Never install unknown apps or share OTPs.",
-        [[btn("♻️ VERIFY NOW",url=link,style="success")],[btn("💎 GET VIP","plans"),btn("🎁 FREE TRIAL","extra:trial")],back_panel()])
+        [[btn("♻️ VERIFY NOW",url=link,style="success")],[btn("❓ HOW TO VERIFY","extra:verifyhelp")],[btn("💎 GET VIP","plans"),btn("🎁 FREE TRIAL","extra:trial")],back_panel()])
+
+async def verification_help(u,c):
+    if u.effective_chat.type!="private":return
+    from pathlib import Path
+    m=u.effective_message
+    caption="🎬 JK • HOW TO VERIFY\nWatch the guide, then use the original Verify Now button. Return to your bot/account after verification. Never click ads, install unknown apps or share passwords or OTPs."
+    try:
+        with Path(__file__).with_name("verification_guide.mp4").open("rb") as video:
+            await m.reply_video(video=video,caption=caption,supports_streaming=True)
+    except Exception:
+        await m.reply_text(caption+"\nVideo unavailable. Contact support.")
 
 async def pay_menu(u,c):
     c.user_data.pop("receipt_until",None)
@@ -472,6 +483,8 @@ async def extra_menu(u,c,d):
         await panel(u,c,"📮 Movie request: /request TITLE\nYour requests: /requests",[back_panel("advanced")])
     elif d=="extra:verify":
         await verification(u,c)
+    elif d=="extra:verifyhelp":
+        await verification_help(u,c)
     elif d=="extra:request":
         await panel(u,c,"📮 MOVIE REQUEST\n\nSend /request TITLE to request an authorized catalogue title.",[back_panel("advanced")])
     elif d=="extra:coupon":
