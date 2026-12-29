@@ -87,4 +87,94 @@ class FeaturesTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(f"/cinema/watch/{ident}",value)
         self.assertNotIn("file_id",value)
 
+
+    def test_web_access_modes_do_not_override_maintenance_or_ban(self):
+        account={"vip_expiry":0,"verified_until":0}
+        premium_doc={"access":"vip"}
+        policy={"verify_enabled":True}
+        self.assertEqual(mf.web_access_reason(policy,account,premium_doc,100),"vip")
+        self.assertEqual(mf.web_access_reason(policy,account,{"access":"free"},100),"verify")
+        self.assertIsNone(mf.web_access_reason(policy,{**account,"vip_expiry":101},premium_doc,100))
+        self.assertIsNone(mf.web_access_reason({**policy,"web_free_mode":True},account,premium_doc,100))
+        self.assertEqual(mf.web_access_reason({**policy,"web_free_mode":True,"maintenance":True},account,premium_doc,100),"maintenance")
+        self.assertEqual(mf.web_access_reason({**policy,"web_free_mode":True},{**account,"banned":True},premium_doc,100),"banned")
+    async def test_stream_switch_revokes_existing_token(self):
+        from mongo_stream import StreamService,digest
+        from aiohttp import web
+        doc={"_id":123,"name":"test.mp4","kind":"video","file_size":5000,"file_id":"abc"}
+        store=NS(state=Mock(),get_file=Mock(return_value=doc))
+        service=StreamService(None,store,999)
+        store.state.find_one.return_value={"stream_enabled":False,"stream_epoch":2}
+        self.assertIsNone(await service.issue(123,doc))
+        store.state.insert_one.assert_not_called()
+        store.state.find_one.return_value={"stream_enabled":True,"stream_epoch":3}
+        token=await service.issue(123,doc)
+        self.assertEqual(store.state.insert_one.call_args.args[0]["stream_epoch"],3)
+        store.state.find_one.side_effect=[{"uid":123,"file":123,"file_digest":digest("abc"),"stream_epoch":3},{"stream_enabled":True,"stream_epoch":4}]
+        with self.assertRaises(web.HTTPForbidden):await service.authorize(token)
+        store.get_file.assert_not_called()
+        mf.stream_switch(store,"protect_files",True)
+        self.assertEqual(store.state.update_one.call_args.args[1]["$inc"],{"stream_epoch":1})
+    def test_website_trial_one_time_filter_and_separate_storage(self):
+        accounts=Mock()
+        store=NS(db={"web_accounts_123":accounts},files=NS(name="files_123"),members=Mock())
+        accounts.update_one.return_value.modified_count=1
+        self.assertTrue(mf.web_trial(store,"demo"))
+        self.assertEqual(accounts.update_one.call_args.args[0],{"_id":"demo","trial_used":{"$ne":True},"banned":{"$ne":True}})
+        self.assertEqual(accounts.update_one.call_args.args[1][0]["$set"]["vip_expiry"]["$add"][1],300)
+        accounts.update_one.return_value.modified_count=0
+        self.assertFalse(mf.web_trial(store,"demo"))
+        store.members.update_one.assert_not_called()
+    def test_join_claim_safely_bound_to_user_and_target(self):
+        store=NS(state=Mock())
+        mf.pending_join(store,123,"not-a-target")
+        store.state.replace_one.assert_not_called()
+        target="f_"+"9"*18
+        mf.pending_join(store,123,target)
+        self.assertEqual(store.state.replace_one.call_args.args[1]["target"],target)
+        mf.claim_join(store,123,target)
+        filt=store.state.find_one_and_delete.call_args.args[0]
+        self.assertEqual((filt["_id"],filt["target"]),("join:123",target))
+        self.assertIn("$gt",filt["expire_at"])
+    def test_settings_and_reminder_claim_and_coming_validation(self):
+        store=NS(state=Mock(),members=Mock())
+        self.assertEqual(mf.cleanup_policy({}),(False,10))
+        self.assertEqual(mf.cleanup_policy({"private_cleanup":True,"cleanup_minutes":30}),(True,30))
+        with self.assertRaises(ValueError):mf.coming_add(store,"invalid","Title")
+        with self.assertRaises(ValueError):mf.coming_remove(store,"settings")
+        store.members.update_one.return_value.modified_count=1
+        self.assertTrue(mf.claim_reminder(store,123,1000))
+        self.assertEqual(store.members.update_one.call_args.args[0],{"_id":123,"expiry":1000,"reminded_expiry":{"$ne":1000}})
+        store.members.update_one.return_value.modified_count=0
+        self.assertFalse(mf.claim_reminder(store,123,1000))
+    async def test_fsub_off_preserves_list_without_calling_telegram(self):
+        s=NS(state=Mock(),users=Mock(),active_vip=Mock(return_value=False))
+        s.state.find_one.return_value={"fsub":[-1001234],"fsub_enabled":False}
+        s.users.find_one.return_value=None
+        bot=NS(get_chat_member=AsyncMock())
+        with patch.dict(os.environ,{"ADMIN_ID":"999"}):
+            self.assertIsNone(await mf.access_reason(s,bot,123))
+        bot.get_chat_member.assert_not_awaited()
+
+    def test_quality_and_episode_identity(self):
+        from fresh_web import media_variant_key,media_labels,related_media
+        a={"_id":1,"name":"Demo 2024 Hindi 720p.mkv"}
+        b={"_id":2,"name":"Demo 2024 Hindi 1080p.mkv"}
+        c={"_id":3,"name":"Demo 2023 Hindi 720p.mkv"}
+        self.assertEqual(media_variant_key(a["name"]),media_variant_key(b["name"]))
+        self.assertNotEqual(media_variant_key(a["name"]),media_variant_key(c["name"]))
+        self.assertEqual(media_labels(b["name"]),("1080p",["Hindi"]))
+        from test_legacy_restore import Cursor
+        store=NS(files=Mock())
+        store.files.find.return_value=Cursor([a,b,c])
+        variants,episodes=related_media(store,a)
+        self.assertEqual(variants,[b])
+        self.assertEqual(episodes,[])
+        a={"_id":1,"name":"Demo S01E01 720p.mkv"}
+        b={"_id":2,"name":"Demo S01E02 1080p.mkv"}
+        c={"_id":3,"name":"Demo S02E02 720p.mkv"}
+        store.files.find.return_value=Cursor([a,b,c])
+        self.assertEqual(related_media(store,a),([],[b]))
+        self.assertIsNone(media_variant_key("Demo S01E01-E02 720p"))
+
 if __name__=="__main__":unittest.main()
