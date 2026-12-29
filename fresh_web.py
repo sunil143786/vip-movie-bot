@@ -31,7 +31,7 @@ def image_type(data):
 CSS="""
 a{color:inherit;text-decoration:none}.header-tools{display:flex;gap:8px;align-items:center}.header-link{font-size:12px;color:var(--gold);font-weight:750}.notice{border:1px solid #63502e;background:#171923;padding:13px;border-radius:12px;margin:12px 0;color:#e8ddc5;font-size:13px;line-height:1.5}.auth-notice{font-size:11px;margin:10px 0}.primary,.secondary,.button,.vip-button{display:inline-block;text-align:center;cursor:pointer}.button{border:0;background:linear-gradient(120deg,#f9d77c,#e7b54f);color:#17130c;border-radius:10px;padding:11px 14px;font-size:13px;font-weight:750}.button:hover{filter:brightness(1.05)}.auth{max-width:470px;margin:20px auto;border:1px solid #62502e;background:#101722;border-radius:16px;padding:20px}.auth input:not([type=hidden]),main form:not(.search):not(#auth) input:not([type=hidden]){min-width:0;max-width:100%;border:1px solid #455065;border-radius:9px;background:#151d2b;color:white;padding:11px;font:inherit}.auth form{display:grid;gap:12px}.auth label{font-weight:650;font-size:13px}.error{color:#ffadb0;font-size:13px}.small{font-size:12px;color:#aab6ca}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:12px;margin:18px 0}.details.item{padding:15px;border-radius:10px;background:#151c2b;border:1px solid #343a45}.nav{display:flex;justify-content:space-between;gap:10px;margin-top:20px}.file-actions a{display:block;text-align:center;min-height:34px;border-radius:7px;font-weight:750;padding:8px 3px;font-size:11px}.tile img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;z-index:1}.tile img[hidden]{display:none}.brand{text-decoration:none}.auth-switch{display:block;text-align:center}.profile-actions{display:grid;gap:10px}.profile-actions>a,.profile-actions>form>button{width:100%}.profile-actions button{font-weight:750}.catalog-empty{padding:30px 12px;text-align:center;color:#9faac1}.royal-access .secondary{color:#f4d58c;text-decoration:none}.royal-home .tile{display:grid;place-items:center}.royal-home .item h3{margin:0 0 5px}.royal-home .file-actions a{overflow-wrap:anywhere}.live-status.static{color:#f2d18e}.live-status.static:before{background:#f2d18e;animation:none}.royal-nav{grid-template-columns:repeat(3,minmax(0,1fr))}@media(min-width:650px){.royal-nav{grid-template-columns:repeat(6,minmax(0,1fr))}}.track{padding:12px;background:#101722;border:1px solid #343a45;border-radius:10px;margin:12px 0}.track audio{width:100%;margin-top:12px}.music-hero{background-image:url("/cinema/cover-music.webp")}.auth-title em{font-style:normal;color:var(--gold)}
 """
-NOTICE="Database update: old website accounts are not connected to this version. Please create a new account with a new username. Your old records have not been deleted. New website accounts do not transfer old VIP access."
+NOTICE="Database update: Old Neon website accounts are no longer active on this website. Purane users: Create New Account par jaakar new username aur password banayein. Old VIP access is not transferred automatically. Old records have not been deleted; contact support for previous VIP."
 def page(body,user=None,owner=False):
     from mongo_owner import OWNER_ID
     right='<a class="header-link" href="/cinema/login">LOGIN</a><a class="vip-button" href="/cinema/signup">CREATE ACCOUNT</a>' if not user else '<a class="vip-button" href="/cinema/vip">◆ VIP MEMBERSHIP</a><a class="account-icon" href="/cinema/profile" aria-label="My account" title="My account"></a>'
@@ -169,7 +169,7 @@ def register_routes(server,store,bot,base,stream=None):
         return data
     def cookie(res,key,value,age):
         res.set_cookie(key,value,max_age=age,httponly=True,secure=True,samesite="Lax",path="/cinema")
-    def form(signup,error="",token=None):
+    def form(signup,error="",token=None,status=None):
         token=token or secrets.token_hex(32)
         mode="signup" if signup else "login"
         title="Create new account" if signup else "Login"
@@ -181,7 +181,7 @@ def register_routes(server,store,bot,base,stream=None):
         submit="CREATE NEW ACCOUNT →" if signup else "LOGIN →"
         description="Create your own cinema account. Telegram is not required." if signup else "Sign in with your existing MongoDB website account."
         body=f'<section id="login" class="login-panel cinema-entry"><header class="cinema-entry-banner"><span class="brand-mark">JK</span><div class="cinema-entry-name">JK CINEMA CLUB</div></header><div class="cinema-entry-body"><p id="login-kicker" class="eyebrow">YOUR CINEMA ACCOUNT</p><h1 id="login-title">{title}</h1><p id="login-description">{description}</p><div class="notice auth-notice">{esc(NOTICE)}</div><form id="auth" method="post" action="/cinema/{mode}">{alternative}<input type="hidden" name="csrf" value="{token}"><label for="username">{label}<input id="username" name="username" autocomplete="username" required minlength="3" maxlength="32" pattern="[A-Za-z0-9_]{{3,32}}" placeholder="e.g. rahul_2026"><small class="auth-help">3–32 letters, numbers or underscores</small></label><label for="password">{passlabel}<input id="password" name="password" type="password" autocomplete="{"new-password" if signup else "current-password"}" required minlength="10" maxlength="128" placeholder="Your password"><small class="auth-help">At least 10 characters.</small></label><button class="primary" type="submit">{submit}</button></form><p role="status" class="error">{esc(error)}</p><a class="secondary apk-download" href="https://github.com/sunil143786/vip-movie-bot/releases/download/jk-cinema-android-v1.0/JK-Cinema.apk" rel="noopener">↓ DOWNLOAD ANDROID APP</a><details class="owner-login"><summary>◆ Owner Login</summary><a class="secondary" href="/cinema/owner">PRIVATE OWNER LOGIN →</a></details></div></section>'
-        res=response(body,status=400 if error else 200)
+        res=response(body,status=status if status is not None else (400 if error else 200))
         cookie(res,csrf,token,1800)
         return res
     def permit(key,maximum=8):
@@ -196,13 +196,12 @@ def register_routes(server,store,bot,base,stream=None):
     async def auth(req):
         signup=req.path.endswith("signup")
         if req.method=="GET":return form(signup)
-        if req.content_length is None or req.content_length>4096:raise web.HTTPBadRequest()
+        if req.content_length is None or req.content_length>4096:return form(signup,"Invalid request. Please open a fresh login or signup page.",status=400)
+        if not check_origin(req,base):return form(signup,"Request blocked. Open the website directly and try again.",status=403)
         data=await req.post()
         token=req.cookies.get(csrf,"")
         supplied=data.get("csrf","")
-        if not isinstance(supplied,str) or not re.fullmatch(r"[a-f0-9]{64}",token) or not hmac.compare_digest(token,supplied):raise web.HTTPForbidden()
-        origin=req.headers.get("Origin")
-        if origin and origin.rstrip("/")!=base.rstrip("/"):raise web.HTTPForbidden()
+        if not isinstance(supplied,str) or not re.fullmatch(r"[a-f0-9]{64}",token) or not hmac.compare_digest(token,supplied):return form(signup,"Login form expired or cookies disabled. Please try again, or open in Chrome. Old account? Choose Create New Account.",status=403)
         name=str(data.get("username","")).strip().lower()
         password=str(data.get("password",""))
         if not USERNAME.fullmatch(name) or not 10<=len(password)<=128:return form(signup,"Use 3–32 letters/numbers/underscores and a password of 10–128 characters.")
@@ -217,7 +216,7 @@ def register_routes(server,store,bot,base,stream=None):
                 row=await db(accounts.find_one,{"_id":name},max_time_ms=3000)
                 salt=row["salt"] if row else "0"*32
                 ph=await asyncio.to_thread(password_hash,password,salt)
-                if not row or not hmac.compare_digest(ph,row["password_hash"]):return form(signup,"Incorrect username or password.")
+                if not row or not hmac.compare_digest(ph,row["password_hash"]):return form(signup,"Incorrect username or password. Old Neon account? Create a new account with a new username. Already using the new website? Check your password.")
         raw=secrets.token_hex(32)
         old=req.cookies.get(sid,"")
         if re.fullmatch(r"[a-f0-9]{64}",old):await db(sessions.delete_one,{"_id":digest(old)})
@@ -352,7 +351,10 @@ def register_routes(server,store,bot,base,stream=None):
         user=await user_of(req)
         if not user:raise web.HTTPSeeOther("/cinema/login")
         row=await db(accounts.find_one,{"_id":user},{"vip_expiry":1,"verified_until":1,"banned":1,"watch_history":1,"download_history":1,"watchlist":1,"trial_used":1},max_time_ms=3000)
-        if not row:raise web.HTTPUnauthorized()
+        if not row:
+            res=web.HTTPSeeOther("/cinema/login")
+            res.del_cookie(sid,path="/cinema")
+            raise res
         if row.get("banned"):raise web.HTTPForbidden()
         return user,row
     async def website_media(req,screen=False):

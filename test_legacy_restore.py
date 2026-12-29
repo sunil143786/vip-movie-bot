@@ -51,6 +51,42 @@ class RestoreTests(unittest.IsolatedAsyncioTestCase):
                 response=await client.get(path,headers=headers)
                 self.assertEqual(response.status,200,path)
                 self.assertIn(expected,await response.text())
+    async def test_member_login_migration_and_form_recovery(self):
+        from fresh_web import password_hash
+        app=web.Application();store=test_store()
+        accounts=store.db["web_accounts_123"]
+        accounts.find_one.return_value=None
+        salt="0"*32
+        with patch.dict(sys.modules,fake_pymongo()):
+            register_routes(app,store,NS(username="example_bot"),"https://example.test/webhook")
+        async with TestClient(TestServer(app)) as client:
+            r=await client.get("/cinema/login")
+            self.assertIn("Old Neon website accounts",await r.text())
+            token=r.cookies["jk_cinema_new_csrf"].value
+            headers={"Cookie":"jk_cinema_new_csrf="+token}
+            payload={"username":"oldmember","password":"password1234","csrf":token}
+            r=await client.post("/cinema/login",data=payload,headers={**headers,"Origin":"https://example.test"},allow_redirects=False)
+            self.assertEqual(r.status,400)
+            body=await r.text()
+            self.assertIn("Old Neon account?",body)
+            self.assertIn("/cinema/signup",body)
+            self.assertFalse(accounts.insert_one.called)
+            for h,d in (({**headers,"Origin":"https://evil.example"},payload),(headers,{"username":"oldmember","password":"password1234"})):
+                r=await client.post("/cinema/login",data=d,headers=h,allow_redirects=False)
+                self.assertEqual(r.status,403)
+                self.assertIn("/cinema/signup",await r.text())
+                self.assertIn("jk_cinema_new_csrf",r.cookies)
+            accounts.find_one.return_value={"salt":salt,"password_hash":password_hash("password1234",salt)}
+            r=await client.post("/cinema/login",data=payload,headers={**headers,"Origin":"null"},allow_redirects=False)
+            self.assertEqual(r.status,303)
+            self.assertEqual(r.headers["Location"],"/cinema")
+            self.assertIn("jk_cinema_new_session",r.cookies)
+            accounts.find_one.return_value=None
+            r=await client.get("/cinema",headers={"Cookie":"jk_cinema_new_session="+"a"*64},allow_redirects=False)
+            self.assertEqual(r.status,303)
+            self.assertEqual(r.headers["Location"],"/cinema/login")
+            self.assertFalse(accounts.delete_one.called)
+
     async def test_payment_plan_and_owner_login(self):
         app=web.Application();store=test_store()
         store.state.find_one.return_value={"web_qr_file_id":"abc","web_qr_enabled":True}
