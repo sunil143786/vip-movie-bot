@@ -970,7 +970,7 @@ def page_controls(token,offset,total,selections,username=None):
           [filt("sn","🍿 Season"),filt("ep","🎬 Episode")]]
     nav=[]
     if offset:nav.append(btn("« Prev",f"pg:{token}:prev"))
-    nav.append(btn(f"{offset//8+1}/{max(1,(total+7)//8)}",f"sj:{token}:0",style="success"))
+    nav.append(btn(f"↪ {offset//8+1}/{max(1,(total+7)//8)}",f"sj:{token}:{(offset//8)//18}",style="success"))
     if offset+8<total:nav.append(btn("Next »",f"pg:{token}:next"))
     rows.append(nav)
     actions=[]
@@ -993,14 +993,14 @@ def result_parts(filename):
     return shorten(title or clean,130),shorten(meta,100),fmt
 
 def result_text(query,rows,total,offset,username):
-    text=f"<b>🎬 JK CINEMA</b>\n🔎 <b>{escape(query)}</b> · {total:,} files\n\n"
+    text=f"<b>🔎 SEARCH RESULTS</b>\n<b>{escape(query)}</b>  •  {total:,} files\n\n"
     blocks=[]
     for i,r in enumerate(rows,offset+1):
         title,meta,fmt=result_parts(r["name"])
         size=size_label(r.get("file_size")).strip().strip("[]") or "Size unavailable"
         details=" · ".join(v for v in (meta,fmt,size) if v)
         flag="💎 " if r.get("access")=="vip" else ""
-        blocks.append(f'<b>{i:02d}.</b> {flag}<a href="https://t.me/{username}?start=f_{r["_id"]}"><b>{escape(title)}</b></a>\n<i>{escape(details)}</i>')
+        blocks.append(f'<b>{i:02d}.</b> {flag}<a href="https://t.me/{username}?start=f_{r["_id"]}"><b>{escape(title)}</b></a>\n└ <i>{escape(details)}</i>')
     return text+("\n\n".join(blocks) if blocks else "No matching files. Change or reset the filters.")
 
 async def search_results(m,c,query,offset=0,edit=False,selections=None):
@@ -1070,6 +1070,7 @@ async def search_callback(q,c,d):
         if p:nav.append(btn("≪ PREV",f"sj:{token}:{p-1}"))
         if (p+1)*18<pages:nav.append(btn("NEXT ≫",f"sj:{token}:{p+1}"))
         if nav:rows.append(nav)
+        rows.append([btn("« First",f"sp:{token}:0"),btn(f"Last » {pages}",f"sp:{token}:{pages-1}")])
         rows.append([btn("🔙 BACK",f"pg:{token}:same",style="success")])
         await q.message.edit_reply_markup(reply_markup=markup(rows))
     elif action=="sp" and len(bits)==3 and bits[2].isdigit():
