@@ -1,5 +1,5 @@
 import unittest
-from fresh_web import card,image_type,password_hash,MAX_THUMB,NOTICE,catalogue_selections,catalogue_filter_form,versions_panel
+from fresh_web import card,image_type,password_hash,MAX_THUMB,NOTICE,catalogue_selections,catalogue_filter_form,versions_panel,access_popup
 from mongo_catalog import file_id
 
 class WebTests(unittest.TestCase):
@@ -34,6 +34,18 @@ class WebTests(unittest.TestCase):
         html=versions_panel(doc,variants)
         for label in ("Language","Quality","720p","1080p","Hindi","English","/cinema/details/123","/cinema/details/124"):
             self.assertIn(label,html)
+
+    def test_access_popup_only_for_active_grants(self):
+        self.assertEqual(access_popup("member",{"vip_expiry":99,"verified_until":100},at=100),"")
+        verified=access_popup("member",{"verified_until":500},at=100)
+        self.assertIn("Verification Successful",verified)
+        self.assertIn('data-expiry="500"',verified)
+        self.assertIn("6000",verified)
+        vip=access_popup("member",{"vip_expiry":600,"verified_until":500},at=100)
+        self.assertIn("VIP Activated Successfully",vip)
+        self.assertNotIn("Verification Successful",vip)
+        self.assertNotIn("member",vip.replace("membership",""))
+        self.assertNotEqual(vip,access_popup("another",{"vip_expiry":600},at=100))
 
     def test_notice(self):
         self.assertIn("new username",NOTICE)
