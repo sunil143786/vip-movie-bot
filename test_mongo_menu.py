@@ -1,5 +1,7 @@
 """Exercise menu/filter logic without a live Telegram token or database."""
 import ast
+import re
+from html import escape
 import secrets
 import asyncio
 import unittest
@@ -10,9 +12,9 @@ from search_filters import FILTERS,filter_label
 from mongo_catalog import mongo_filter
 
 tree=ast.parse(Path("mongo_bot.py").read_text())
-names={"btn","markup","home_menu","back_panel","page_controls","search_callback","filter_page","index_prepare","index_input","clear_index_wizard","index_reference","admin_action","database_page"}
+names={"btn","markup","home_menu","back_panel","page_controls","result_parts","result_text","size_label","search_callback","filter_page","index_prepare","index_input","clear_index_wizard","index_reference","admin_action","database_page"}
 subset=ast.Module(body=[n for n in tree.body if isinstance(n,(ast.FunctionDef,ast.AsyncFunctionDef)) and n.name in names],type_ignores=[])
-env={"InlineKeyboardButton":lambda text,**kwargs:NS(text=text,**kwargs),"InlineKeyboardMarkup":lambda rows:NS(inline_keyboard=rows),"website_url":lambda:"https://example.org","FILTERS":FILTERS,"filter_label":filter_label,"time":NS(monotonic=lambda:1)}
+env={"InlineKeyboardButton":lambda text,**kwargs:NS(text=text,**kwargs),"InlineKeyboardMarkup":lambda rows:NS(inline_keyboard=rows),"website_url":lambda:"https://example.org","FILTERS":FILTERS,"re":re,"escape":escape,"filter_label":filter_label,"time":NS(monotonic=lambda:1)}
 exec(compile(subset,"mongo_bot.py","exec"),env)
 
 class MenuTests(unittest.IsolatedAsyncioTestCase):
@@ -24,10 +26,23 @@ class MenuTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(rows[2][0].url,"https://example.org/cinema")
     def test_search_controls(self):
         rows=env["page_controls"]("abcdef",8,44,{"language":"hindi"},"test_bot")
-        self.assertIn("Hindi",rows[0][0].text)
+        self.assertEqual(rows[0][0].text,"Hindi")
+        self.assertEqual([len(r) for r in rows],[3,2,3,2])
         self.assertTrue(any(b.url and "batch_abcdef" in b.url for r in rows for b in r))
         self.assertTrue(all(len(b.callback_data.encode())<=64 for r in rows for b in r if b.callback_data))
-        self.assertEqual(rows[-1][0].url,"https://t.me/test_bot?start=movieapp")
+        self.assertEqual(rows[-1][-1].url,"https://t.me/test_bot?start=movieapp")
+    def test_compact_search_text(self):
+        rows=[{"_id":123,"name":"Demo_Film_2025_720p_HDRip_Hindi.mkv","access":"vip","file_size":1024**2*500}]
+        text=env["result_text"]("Demo & <test>",rows,1,0,"test_bot")
+        self.assertIn("Demo &amp; &lt;test&gt;",text)
+        self.assertIn("💎",text)
+        self.assertIn("Demo Film 2025</b></a>",text)
+        self.assertIn("720p HDRip Hindi · MKV · 500.0 MB",text)
+        self.assertIn("https://t.me/test_bot?start=f_123",text)
+        self.assertNotIn("━",text)
+        self.assertEqual(env["result_parts"]("720p Intro.mp4"),("720p Intro","","MP4"))
+        self.assertEqual(env["result_parts"]("Series S02E04.mkv"),("Series S02E04","","MKV"))
+
     async def test_index_confirmation_keeps_access_and_checkpoint_warning(self):
         env.update(admin=lambda u:True,authorized=AsyncMock(return_value=NS(id=-1001,title="My channel")),secrets=secrets,transport=lambda:"mtproto")
         store=NS(channels=NS(find_one=Mock(return_value={"access":"vip"})),job=Mock(return_value={"next_id":3,"last_id":20}))
