@@ -18,22 +18,25 @@ class PaymentsRestore(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(mf.website_qr(store),("",False))
     async def test_menu_always_shows_payment_methods(self):
         tree=ast.parse(Path("mongo_bot.py").read_text())
-        names={"pay_menu","receipt_menu","stars_menu","rupee_menu"}
-        env={"btn":lambda *args,**kw:args,"back_panel":lambda *args:["Back"],"admin":lambda _:False,"panel":AsyncMock(),"work":AsyncMock(return_value=0),"mf":mf,"STORE":None,"time":time,"website_url":lambda:"https://example.test"}
-        exec(compile(ast.Module(body=[n for n in tree.body if isinstance(n,ast.AsyncFunctionDef) and n.name in names],type_ignores=[]),"mongo_bot.py","exec"),env)
+        names={"pay_menu","receipt_menu","stars_menu","rupee_menu","plan_rows"}
+        env={"btn":lambda *args,**kw:args,"back_panel":lambda *args:["Back"],"admin":lambda _:False,"panel":AsyncMock(),"work":AsyncMock(side_effect=lambda fn,*args:fn(*args)),"mf":mf,"STORE":NS(state=Mock()),"time":time,"website_url":lambda:"https://example.test"}
+        exec(compile(ast.Module(body=[n for n in tree.body if isinstance(n,(ast.FunctionDef,ast.AsyncFunctionDef)) and n.name in names],type_ignores=[]),"mongo_bot.py","exec"),env)
+        env["STORE"].state.find_one.return_value={}
         ctx=NS(user_data={})
         await env["pay_menu"](NS(),ctx)
         rows=env["panel"].await_args.args[3]
         self.assertIn(("📲 BHARATPE QR • MANUAL APPROVAL","pay:rupees"),rows[0])
-        self.assertIn(("💎 30D · ₹99 • WEBSITE VIP","pay:rupees"),rows[1])
-        self.assertIn(("⭐ TELEGRAM STARS","pay:plans"),rows[2])
+        self.assertIn(("⭐ TELEGRAM STARS","pay:plans"),rows[1])
         await env["rupee_menu"](NS(),ctx)
-        self.assertIn(("💎 30D · ₹99",),env["panel"].await_args.args[3][0])
-        self.assertIn("separate website membership",env["panel"].await_args.args[2])
-        await env["receipt_menu"](NS(),ctx,True)
+        rows=env["panel"].await_args.args[3]
+        self.assertEqual(rows[0],[("💎 7D · ₹9",),("💎 30D · ₹29",)])
+        self.assertEqual(rows[2],[("💎 180D · ₹149",),("💎 365D · ₹299",)])
+        await env["receipt_menu"](NS(),ctx,"quarter")
+        self.assertEqual(ctx.user_data["receipt_quote"]["days"],90)
         self.assertGreater(ctx.user_data["receipt_until"],time.monotonic())
         await env["stars_menu"](NS(),ctx)
         self.assertNotIn("receipt_until",ctx.user_data)
+        self.assertEqual(len(env["panel"].await_args.args[3][2]),2)
     def test_qr_handler_is_owner_only(self):
         tree=ast.parse(Path("mongo_bot.py").read_text())
         method=next(n for n in tree.body if isinstance(n,ast.AsyncFunctionDef) and n.name=="set_payment_qr")
