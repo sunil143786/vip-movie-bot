@@ -46,7 +46,7 @@ ADMIN_COMMANDS=[
     ("indexresume","Resume index"),("indexstop","Stop index"),("channels","Index channels"),
     ("channelremove","Disable index source"),("autoindexon","Enable new file indexing"),("autoindexoff","Pause new file indexing"),
     ("addvip","Grant VIP: user ID and days"),("removevip","Remove VIP"),("members","Membership counts"),
-    ("payments","Pending payment approvals"),("setstars","Configure monthly Stars price"),("paymentqr","Preview website QR"),
+    ("payments","Pending payment approvals"),("setstars","Configure Stars plans"),("setprice","Configure old receipt plans"),("setwebprice","Configure website plans"),("paymentqr","Preview website QR"),
     ("webcheckout","Website QR checkout on/off"),("ownerpasscode","Set website owner passcode"),
     ("webmembers","Website members"),("webvip","Grant website VIP"),("webremovevip","Remove website VIP"),
     ("verifyon","Enable verification"),("verifyoff","Disable verification"),("verifystatus","Verification status"),
@@ -211,7 +211,6 @@ async def verification(u,c,target=""):
 async def pay_menu(u,c):
     c.user_data.pop("receipt_until",None)
     rows=[[btn("📲 BHARATPE QR • MANUAL APPROVAL","pay:rupees",style="success")],
-          [btn("💎 30D · ₹99 • WEBSITE VIP","pay:rupees",style="success")],
           [btn("⭐ TELEGRAM STARS","pay:plans")],
           [btn("🎟️ Redeem Code","extra:coupon")],
           [btn("🏷️ Discount Coupon","extra:coupon"),btn("👑 My VIP","vipstatus",style="success")],
@@ -219,46 +218,61 @@ async def pay_menu(u,c):
           [btn("🧾 Previous BharatPe receipt / UTR","pay:receipt")],
           [btn("💬 Payment Help","pay:help"),btn("‹ Back","home",style="success")]]
     if admin(u):rows.append([btn("⚙️ PAYMENT ADMIN","pay:admin",style="success")])
-    await panel(u,c,"👑 𝐕𝐈𝐏 • 𝐏𝐀𝐘𝐌𝐄𝐍𝐓 𝐂𝐋𝐔𝐁\n━━━━━━━━━━━━━━━━\n💎 Verification-free access\n⚡ Premium tools\n\n💎 Website VIP: 30 days · ₹99 (BharatPe)\n⭐ New Telegram bot VIP: Telegram Stars\n\n💳 𝐂𝐇𝐎𝐎𝐒𝐄 𝐏𝐀𝐘𝐌𝐄𝐍𝐓 𝐌𝐄𝐓𝐇𝐎𝐃",rows)
+    await panel(u,c,"👑 𝐕𝐈𝐏 • 𝐏𝐀𝐘𝐌𝐄𝐍𝐓 𝐂𝐋𝐔𝐁\n━━━━━━━━━━━━━━━━\n💎 Verification-free access\n⚡ Premium tools\n\n💎 Website VIP: choose 7 days to 12 months (BharatPe)\n⭐ New Telegram bot VIP: Telegram Stars\n\n💳 𝐂𝐇𝐎𝐎𝐒𝐄 𝐏𝐀𝐘𝐌𝐄𝐍𝐓 𝐌𝐄𝐓𝐇𝐎𝐃",rows)
+
+def plan_rows(plans,kind):
+    buttons=[]
+    for key,label,days,price in plans:
+        symbol="⭐ " if kind=="stars" else "₹"
+        caption=f"💎 {days}D · {symbol}{price}"
+        style="success" if key=="month" else "primary"
+        if kind=="web":buttons.append(btn(caption,url=website_url()+"/cinema/vip?plan="+key,style=style))
+        else:buttons.append(btn(caption,("pay:stars:" if kind=="stars" else "pay:receipt:")+key,style=style))
+    return [buttons[i:i+2] for i in range(0,len(buttons),2)]
 
 async def rupee_menu(u,c):
     c.user_data.pop("receipt_until",None)
-    await panel(u,c,"👑 𝐁𝐇𝐀𝐑𝐀𝐓𝐏𝐄 • 𝐕𝐈𝐏\n━━━━━━━━━━━━━━━━\n💎 30 Days · ₹99\n📲 Website VIP • QR & manual approval\n\nChoose the plan to open the JK Cinema website. Sign in to your website account, pay only using the displayed merchant QR, and submit the actual UTR for owner approval. This is a separate website membership, not a new Telegram bot VIP payment.",
-        [[btn("💎 30D · ₹99",url=website_url()+"/cinema/vip",style="success")],
-         [btn("🧾 Previous BharatPe receipt / UTR","pay:receipt")],
-         [btn("💬 Payment Help","pay:help"),btn("‹ Back","plans",style="success")]])
+    rows=plan_rows(await work(mf.plans,STORE,"web"),"web")
+    await panel(u,c,"👑 𝐁𝐇𝐀𝐑𝐀𝐓𝐏𝐄 • 𝐕𝐈𝐏\n━━━━━━━━━━━━━━━━\nChoose your website VIP duration. D = days.\n📲 QR & manual admin approval on JK Cinema website.\nWebsite membership is separate from Telegram bot VIP.",rows+
+        [[btn("⭐ Telegram Stars","pay:plans"),btn("💬 Payment Help","pay:help")],[btn("‹ Back to Payment Methods","plans",style="success")]])
 
 async def stars_menu(u,c):
     c.user_data.pop("receipt_until",None)
-    amount=await work(mf.stars_price,STORE)
-    rows=[[btn(f"💎 30 DAYS • ⭐ {amount}","pay:stars",style="success")]] if amount else []
-    text="⭐ 𝐓𝐄𝐋𝐄𝐆𝐑𝐀𝐌 𝐒𝐓𝐀𝐑𝐒 • 𝐕𝐈𝐏\n━━━━━━━━━━━━━━━━\nOne-time payment • No automatic renewal.\nVIP activates after confirmed payment."
-    if not amount:text+="\n\nPlan currently unavailable. Contact payment support."+((" Admin: /setstars month AMOUNT") if admin(u) else "")
-    await panel(u,c,text,rows+[[btn("🎟 COUPON","extra:coupon"),btn("💬 PAYMENT HELP","pay:help")],back_panel("plans")])
+    rows=plan_rows(await work(mf.plans,STORE,"stars"),"stars")
+    text="⭐ 𝐓𝐄𝐋𝐄𝐆𝐑𝐀𝐌 𝐒𝐓𝐀𝐑𝐒 • 𝐕𝐈𝐏\n━━━━━━━━━━━━━━━━\nChoose your VIP plan. D = days.\nOne-time payment • No automatic renewal.\nVIP activates after confirmed payment."
+    if not rows:text+="\n\nPlans currently unavailable. Contact payment support."
+    await panel(u,c,text,rows+[[btn("🏷️ Discount Coupon","extra:coupon"),btn("💬 Payment Help","pay:help")],[btn("‹ Back to Payment Methods","plans")]])
 
-async def receipt_menu(u,c,selected=False):
+async def receipt_menu(u,c,selected=None):
+    c.user_data.pop("receipt_until",None)
     if selected:
+        row=await work(mf.plan,STORE,"inr",selected)
+        if not row:await panel(u,c,"Plan unavailable. Contact support.",[back_panel("pay:receipt")]);return
+        key,_,days,price=row
         c.user_data["receipt_until"]=time.monotonic()+600
-        await panel(u,c,"🧾 𝐉𝐊 • 𝐏𝐀𝐘𝐌𝐄𝐍𝐓 𝐑𝐄𝐕𝐈𝐄𝐖\n━━━━━━━━━━━━━━━━\n💎 Previously paid plan: 30 days • ₹99\n\nSend the actual 12-digit UTR/RRN from your previous payment here. No command needed.\nThe owner checks received funds before activating VIP. Do not make a new transfer here or send your UPI PIN/OTP.",[[btn("💬 PAYMENT HELP","pay:help")],back_panel("pay:receipt")])
+        c.user_data["receipt_quote"]={"plan":key,"price":price,"days":days}
+        await panel(u,c,f"🧾 𝐉𝐊 • 𝐏𝐀𝐘𝐌𝐄𝐍𝐓 𝐑𝐄𝐕𝐈𝐄𝐖\n━━━━━━━━━━━━━━━━\n💎 Previously paid plan: {days} days • ₹{price}\n\nSend the actual 12-digit UTR/RRN from your previous payment. If the original amount differs, contact support. Owner verifies actual received funds before activation. Do not make a new transfer here.",[[btn("💬 Payment Help","pay:help")],back_panel("pay:receipt")])
     else:
-        c.user_data.pop("receipt_until",None)
-        await panel(u,c,"🧾 𝐉𝐊 • 𝐏𝐑𝐄𝐕𝐈𝐎𝐔𝐒 𝐏𝐀𝐘𝐌𝐄𝐍𝐓\n━━━━━━━━━━━━━━━━\nAlready paid via BharatPe? Select the amount actually paid, then send your UTR. For old receipt review only.",[[btn("💎 30 DAYS • ₹99 • ALREADY PAID","pay:receipt30",style="success")],[btn("📋 MY RECEIPTS","pay:history"),btn("💬 PAYMENT HELP","pay:help")],back_panel("plans")])
+        rows=plan_rows(await work(mf.plans,STORE,"inr"),"inr")
+        await panel(u,c,"🧾 𝐉𝐊 • 𝐏𝐑𝐄𝐕𝐈𝐎𝐔𝐒 𝐏𝐀𝐘𝐌𝐄𝐍𝐓\n━━━━━━━━━━━━━━━━\nAlready paid via BharatPe? Select the plan actually paid, then send your UTR. For old receipt review only.",rows+[[btn("📋 MY RECEIPTS","pay:history"),btn("💬 Payment Help","pay:help")],back_panel("plans")])
 
 async def submit_receipt(u,c,value):
     uid=u.effective_user.id;m=u.effective_message
     if not re.fullmatch(r"[0-9]{12}",value):
         await m.reply_text("Send the actual 12-digit UTR/RRN (numbers only).");return
-    key=await work(mf.submit_utr,STORE,value,uid)
+    quote=c.user_data.get("receipt_quote") if c.user_data.get("receipt_until",0)>time.monotonic() else None
+    if not quote:await receipt_menu(u,c);return
+    key=await work(mf.submit_utr,STORE,value,uid,None,quote)
     if not key:
         await m.reply_text("This UTR was already submitted or is invalid. Check Payment Status or contact support.",reply_markup=markup([[btn("📋 MY RECEIPTS","pay:history")]]));return
     c.user_data.pop("receipt_until",None)
-    try:await c.bot.send_message(ADMIN,f"🧾 Previous ₹99 receipt • 30 days\nUser: {uid}\nUTR: {value}\nConfirm actual received funds, date and amount before approval.",reply_markup=markup([[btn("✅ APPROVE","pay:approve:"+key,style="success"),btn("❌ REJECT","pay:reject:"+key,style="danger")]]))
+    try:await c.bot.send_message(ADMIN,f"🧾 Previous ₹{quote['price']} receipt • {quote['days']} days\nUser: {uid}\nUTR: {value}\nConfirm actual received funds, date and amount before approval.",reply_markup=markup([[btn("✅ APPROVE","pay:approve:"+key,style="success"),btn("❌ REJECT","pay:reject:"+key,style="danger")]]))
     except Exception:LOG.warning("Receipt saved; owner notification failed")
     await m.reply_text("✅ Receipt submitted • Pending verification. VIP activates only after the owner confirms payment.",reply_markup=markup([[btn("📋 PAYMENT STATUS","pay:history"),btn("💬 PAYMENT HELP","pay:help")],back_panel("plans")]))
 
 async def payment_help(u,c):
     c.user_data.pop("receipt_until",None)
-    await panel(u,c,"💳 𝐉𝐊 • 𝐏𝐀𝐘𝐌𝐄𝐍𝐓 𝐇𝐄𝐋𝐏\n━━━━━━━━━━━━━━━━\n⭐ Choose Stars and complete the invoice for new bot VIP.\n📲 Website VIP: ₹99 for 30 days, via QR and manual approval on the website.\n🧾 Already paid earlier? Submit the real receipt for manual review.\n👑 Check My VIP for activation or expiry.\nIf payment is deducted but activation fails, contact the owner with the receipt. Never share your PIN or OTP.",[[btn("⭐ TELEGRAM STARS","pay:plans",style="success"),btn("👑 MY VIP","vipstatus")],[btn("🧾 PREVIOUS RECEIPT","pay:receipt"),btn("📋 STATUS","pay:history")],[btn("💬 CONTACT OWNER","support",style="success")],back_panel("plans")])
+    await panel(u,c,"💳 𝐉𝐊 • 𝐏𝐀𝐘𝐌𝐄𝐍𝐓 𝐇𝐄𝐋𝐏\n━━━━━━━━━━━━━━━━\n⭐ Choose Stars and complete the invoice for new bot VIP.\n📲 Website VIP: choose your duration, via QR and manual approval on the website.\n🧾 Already paid earlier? Submit the real receipt for manual review.\n👑 Check My VIP for activation or expiry.\nIf payment is deducted but activation fails, contact the owner with the receipt. Never share your PIN or OTP.",[[btn("⭐ TELEGRAM STARS","pay:plans",style="success"),btn("👑 MY VIP","vipstatus")],[btn("🧾 PREVIOUS RECEIPT","pay:receipt"),btn("📋 STATUS","pay:history")],[btn("💬 CONTACT OWNER","support",style="success")],back_panel("plans")])
 
 async def payments_callback(u,c,d):
     if u.effective_chat.type!="private":return
@@ -266,7 +280,8 @@ async def payments_callback(u,c,d):
     if d=="pay:plans":await stars_menu(u,c)
     elif d=="pay:rupees":await rupee_menu(u,c)
     elif d=="pay:receipt":await receipt_menu(u,c)
-    elif d=="pay:receipt30":await receipt_menu(u,c,True)
+    elif d=="pay:receipt30":await receipt_menu(u,c,"month")
+    elif d.startswith("pay:receipt:"):await receipt_menu(u,c,d.split(":")[-1])
     elif d=="pay:help":await payment_help(u,c)
     elif d=="pay:history":
         c.user_data.pop("receipt_until",None)
@@ -276,14 +291,14 @@ async def payments_callback(u,c,d):
     elif d=="pay:pending" and admin(u):await pending_receipts(u,c)
     elif d=="pay:admin" and admin(u):
         await payment_admin(u,c)
-    elif d=="pay:stars":
+    elif d=="pay:stars" or d.startswith("pay:stars:"):
         c.user_data.pop("receipt_until",None)
         if await mf.access_reason(STORE,c.bot,uid) in ("banned","maintenance"):
             await u.effective_message.reply_text("Checkout is unavailable.");return
-        order=await work(mf.create_order,STORE,uid)
+        order=await work(mf.create_order,STORE,uid,d.split(":")[-1] if d.count(":")==2 else "month")
         if not order:await u.effective_message.reply_text("Plan unavailable. Contact Payment Help.");return
-        payload,price=order
-        await c.bot.send_invoice(chat_id=uid,title="JK VIP • 30 days",description="One-time VIP purchase. No automatic renewal.",payload=payload,currency="XTR",prices=[LabeledPrice("30-day VIP",price)],provider_token="",start_parameter="vip")
+        payload,price,days=order
+        await c.bot.send_invoice(chat_id=uid,title=f"JK VIP • {days} days",description="One-time VIP purchase. No automatic renewal.",payload=payload,currency="XTR",prices=[LabeledPrice(f"{days}-day VIP",price)],provider_token="",start_parameter="vip")
     elif d.startswith(("pay:approve:","pay:reject:")) and admin(u):
         action,key=d.split(":",2)[1:]
         if not re.fullmatch(r"utr:[a-f0-9]{24}",key):return
@@ -298,7 +313,7 @@ async def payment_admin(u,c):
     if not admin(u):return
     amount=await work(mf.stars_price,STORE)
     fid,enabled=await work(mf.website_qr,STORE)
-    await panel(u,c,f"⚙️ PAYMENT ADMIN\n\nBot Stars price: {amount or 'Not configured'}\nWebsite QR: {'Configured' if fid else 'Missing'}\nWebsite checkout: {'ON' if enabled else 'OFF'}\n\n/setstars month AMOUNT — Bot Stars price\n/payments — Review pending receipts\n/paymentqr — Preview website QR\nSend the QR photo with caption /setpaymentqr\n/webcheckout on|off — Website checkout only",[[btn("📋 PENDING RECEIPTS","pay:pending",style="success")],back_panel("plans")])
+    await panel(u,c,f"⚙️ PAYMENT ADMIN\n\nMonthly Stars price: {amount or 'Not configured'}\nWebsite QR: {'Configured' if fid else 'Missing'}\nWebsite checkout: {'ON' if enabled else 'OFF'}\n\n/setstars PLAN AMOUNT — Bot Stars prices\n/setwebprice PLAN AMOUNT — Website prices\n/setprice PLAN AMOUNT — Previous payment prices\n/payments — Review pending receipts\n/paymentqr — Preview website QR\nSend the QR photo with caption /setpaymentqr\n/webcheckout on|off — Website checkout only",[[btn("📋 PENDING RECEIPTS","pay:pending",style="success")],back_panel("plans")])
 
 async def payment_qr(u,c):
     if not admin(u):return
@@ -334,7 +349,7 @@ async def pending_receipts(u,c):
     if not admin(u):return
     rows=await work(lambda:list(STORE.state.find({"_id":{"$regex":"^utr:"},"status":"pending"}).sort("created",-1).limit(15)))
     for row in rows:
-        await u.effective_message.reply_text(f"🧾 ₹{row['price']} • {row.get('uid',row.get('web_user'))}\nUTR: {row['utr']}\nVerify actual received funds first.",reply_markup=markup([[btn("✅ APPROVE","pay:approve:"+row["_id"],style="success"),btn("❌ REJECT","pay:reject:"+row["_id"],style="danger")]]))
+        await u.effective_message.reply_text(f"🧾 ₹{row['price']} • {row['days']} days • {row.get('uid',row.get('web_user'))}\nUTR: {row['utr']}\nVerify actual received funds first.",reply_markup=markup([[btn("✅ APPROVE","pay:approve:"+row["_id"],style="success"),btn("❌ REJECT","pay:reject:"+row["_id"],style="danger")]]))
     if not rows:await u.effective_message.reply_text("No pending receipts.")
 
 async def precheckout(u,c):
@@ -351,7 +366,7 @@ async def successful_payment(u,c):
         LOG.error("Payment settlement failed (no payment secrets logged)")
         await u.effective_message.reply_text("Payment received but activation is pending. Contact /support with your receipt.")
         return
-    await u.effective_message.reply_text("✅ VIP activated for 30 days!" if ok else "Payment already processed or order unavailable. Check /vipstatus, or contact support with receipt.",reply_markup=markup([[btn("👑 MY VIP","vipstatus",style="success"),btn("💬 PAYMENT HELP","pay:help")]]))
+    await u.effective_message.reply_text("✅ VIP activated!" if ok else "Payment already processed or order unavailable. Check /vipstatus, or contact support with receipt.",reply_markup=markup([[btn("👑 MY VIP","vipstatus",style="success"),btn("💬 PAYMENT HELP","pay:help")]]))
 
 async def extra_menu(u,c,d):
     if u.effective_chat.type!="private":return
@@ -447,10 +462,12 @@ async def feature_command(u,c):
                 file=await c.bot.get_file(fid)
                 if not file.file_size or file.file_size>512*1024:raise ValueError("QR unavailable or larger than 512 KiB.")
             await work(mf.set_pref,STORE,{"web_qr_enabled":args[0].lower()=="on"})
-        elif command=="setstars":
-            value=int(args[-1])
-            if not 1<=value<=10000:raise ValueError("Stars 1–10000")
-            await work(mf.set_pref,STORE,{"stars_month":value})
+        elif command in ("setstars","setprice","setplans","setwebprice","setwebplans","webprice"):
+            kind="stars" if command=="setstars" else "web" if "web" in command else "inr"
+            if args:await work(mf.change_prices,STORE,kind,args if len(args)!=1 or kind!="stars" else ["month",args[0]])
+            rows=await work(mf.plans,STORE,kind)
+            unit="⭐ " if kind=="stars" else "₹"
+            await m.reply_text("VIP prices • "+kind+"\n"+"\n".join(f"{key}: {days} days • {unit}{price}" for key,_,days,price in rows)+"\nUse /"+command+" PLAN PRICE or six prices in order.");return
         elif command in ("ban","unban"):
             target=int(args[0])
             if target==ADMIN:raise ValueError("Cannot ban owner")
@@ -582,7 +599,7 @@ async def menu_action(u,c,d):
     if d=="ui:group":
         await panel(u,c,"👥 GROUP COMMANDS\n\nSend a movie or series name to search.\n/search TITLE — Search files\n\nGROUP ADMIN\n/groupguard on|off — Moderation\n/groupguard activity on|off\n/groupbad add|remove WORD\n/grouptop • /groupinactive\n/groupmod warn|mute|unmute|ban|unban",[back_panel("features")]);return
     if d=="ui:admin" and admin(u):
-        await panel(u,c,"🛡️ BOT ADMIN COMMANDS\n\n/deploy • /logs • /load • /commands\n/index — Index files\n/indexstatus — Index status\n/indexpause — Pause\n/indexresume — Resume\n/indexstop — Stop\n/channels — List channels\n/channelremove ID — Disable source\n/addvip UID DAYS — Grant VIP\n/removevip UID — Remove VIP\n/verifyon HOURS • /verifyoff\n/setstars month AMOUNT\n/payments • /ban UID • /unban UID\n/maintenanceon • /maintenanceoff\n/fsubadd ID • /fsubremove ID\n/coupon CODE DAYS • /requestdone ID\n/setwelcome TEXT • /setcaption TEXT\n/resetwelcome • /resetcaption\n/ownerpasscode — Generate new website owner code",[[btn("👑 WEBSITE OWNER",url=website_url()+"/cinema/owner",style="success")],back_panel("features")]);return
+        await panel(u,c,"🛡️ BOT ADMIN COMMANDS\n\n/deploy • /logs • /load • /commands\n/index — Index files\n/indexstatus — Index status\n/indexpause — Pause\n/indexresume — Resume\n/indexstop — Stop\n/channels — List channels\n/channelremove ID — Disable source\n/addvip UID DAYS — Grant VIP\n/removevip UID — Remove VIP\n/verifyon HOURS • /verifyoff\n/setstars PLAN AMOUNT • /setwebprice PLAN AMOUNT\n/payments • /ban UID • /unban UID\n/maintenanceon • /maintenanceoff\n/fsubadd ID • /fsubremove ID\n/coupon CODE DAYS • /requestdone ID\n/setwelcome TEXT • /setcaption TEXT\n/resetwelcome • /resetcaption\n/ownerpasscode — Generate new website owner code",[[btn("👑 WEBSITE OWNER",url=website_url()+"/cinema/owner",style="success")],back_panel("features")]);return
     if d=="ui:search":
         await panel(u,c,"🔎 Send a movie or series name to search.",[back_panel("advanced")]);return
     if d=="ui:myid":
@@ -779,6 +796,9 @@ async def callback(u,c):
     d=q.data or ""
     legacy_pay={"starplans":"pay:plans","payplan:month":"pay:stars","payhelp":"pay:help","oldpayment":"pay:receipt","bharatpe":"pay:rupees","utrplan:month":"pay:receipt30","bharatplan:month":"pay:rupees"}
     if d.startswith(koyeb_deploy.PREFIX):await redeploy_callback(u,c)
+    elif d.startswith("payplan:"):await payments_callback(u,c,"pay:stars:"+d.split(":")[-1])
+    elif d.startswith("utrplan:"):await payments_callback(u,c,"pay:receipt:"+d.split(":")[-1])
+    elif d.startswith("bharatplan:"):await rupee_menu(u,c)
     elif d in legacy_pay:await payments_callback(u,c,legacy_pay[d])
     elif d.startswith("pay:"):await payments_callback(u,c,d)
     elif d.startswith("extra:"):await extra_menu(u,c,d)
@@ -1137,7 +1157,7 @@ def main():
     app.add_handler(CommandHandler("reel",guarded_reel))
     app.add_handler(MessageHandler(filters.StatusUpdate.NEW_CHAT_MEMBERS,remove_join_notice))
     app.add_handler(MessageHandler(filters.SUCCESSFUL_PAYMENT,successful_payment))
-    app.add_handler(CommandHandler(["verify","verifyon","verifyoff","verifystatus","vipstatus","trial","refer","setstars","ban","unban","maintenanceon","maintenanceoff","fsubadd","fsubremove","coupon","redeem","request","requests","myrequests","requestdone","utr","payments","webpayments","paysupport","paymenthelp","starplans","oldpayment","paymentstatus","paymentqr","webcheckout","webvip","webremovevip","webmembers","ownerpasscode","setownerpasscode","setownercode","webownercode","setwelcome","setcaption","resetwelcome","resetcaption"],feature_command))
+    app.add_handler(CommandHandler(["verify","verifyon","verifyoff","verifystatus","vipstatus","trial","refer","setstars","setprice","setplans","setwebprice","setwebplans","webprice","ban","unban","maintenanceon","maintenanceoff","fsubadd","fsubremove","coupon","redeem","request","requests","myrequests","requestdone","utr","payments","webpayments","paysupport","paymenthelp","starplans","oldpayment","paymentstatus","paymentqr","webcheckout","webvip","webremovevip","webmembers","ownerpasscode","setownerpasscode","setownercode","webownercode","setwelcome","setcaption","resetwelcome","resetcaption"],feature_command))
     app.add_handler(CommandHandler(["groupguard","groupbad","grouptop","groupinactive","groupmod"],group_command))
     app.add_handler(MessageHandler(filters.UpdateType.MESSAGE & filters.AUDIO & filters.CaptionRegex(r"^/musicadd(?:@\w+)?$"),add_music))
     app.add_handler(MessageHandler(filters.UpdateType.MESSAGE & filters.PHOTO & filters.CaptionRegex(r"^/setpaymentqr(?:@\w+)?$"),set_payment_qr))
