@@ -1,5 +1,5 @@
 import unittest
-from fresh_web import card,image_type,password_hash,MAX_THUMB,NOTICE,catalogue_selections,catalogue_filter_form,versions_panel,access_popup
+from fresh_web import card,image_type,password_hash,MAX_THUMB,NOTICE,catalogue_selections,catalogue_filter_form,versions_panel,access_popup,youtube_cards,YoutubeMusic
 from mongo_catalog import file_id
 
 class WebTests(unittest.TestCase):
@@ -46,6 +46,15 @@ class WebTests(unittest.TestCase):
         self.assertNotIn("Verification Successful",vip)
         self.assertNotIn("member",vip.replace("membership",""))
         self.assertNotEqual(vip,access_popup("another",{"vip_expiry":600},at=100))
+
+    def test_youtube_metadata_cards_escape_and_validate(self):
+        payload={"items":[{"id":{"videoId":"aBcDeFg1234"},"snippet":{"title":"Song &amp; &lt;demo&gt;","channelTitle":"Artist"}},{"id":{"videoId":"invalid/id"},"snippet":{"title":"invalid","channelTitle":"Artist"}}]}
+        result=youtube_cards(payload,True)
+        self.assertIn("https://www.youtube.com/watch?v=aBcDeFg1234",result)
+        self.assertIn("Song &amp; &lt;demo&gt;",result)
+        self.assertNotIn("invalid/id",result)
+        self.assertNotIn("<audio",result)
+        self.assertNotIn("<iframe",result)
 
     def test_notice(self):
         self.assertIn("new username",NOTICE)
