@@ -85,3 +85,22 @@ in the same Mongo database and disables website checkout until reviewed.
 Use /paymentqr to preview and /webcheckout on to enable website-only checkout.
 The website lists the member's own receipt statuses, and /payments lists pending
 receipts for private owner approval. No catalogue or existing VIP records are reset.
+
+## Legacy website and command menu
+The original JK Cinema gold/navy CSS and existing artwork are reused on the
+Mongo-only website, with the original login/banner and catalogue layout.
+No old SQL web backend or JavaScript calling obsolete APIs is started.
+The account menu exposes VIP, watch and requested-download history, and support.
+History is bounded to 30 items per account; trending is based on website watch-page
+opens, not completed views. Music accepts only authorized owner-supplied Telegram
+audio (caption /musicadd). The previous external music library is not imported.
+The Android link uses the existing release URL; the APK itself is not rebuilt.
+Existing MongoDB records, sessions and VIP data remain intact.
+
+The Telegram command lists (member, owner and group) are registered at startup.
+Use /commands for the implemented command catalogue. /deploy or /redeploy
+restores the existing owner-only Koyeb confirmation flow with idempotent
+confirmation and cooldown; the deployment's KOYEB_API_TOKEN secret and
+KOYEB_SERVICE_ID must already be configured. /logs shows sanitized warnings,
+not credentials; /speed shows DB ping latency. Older unsupported commands are
+not registered as working commands until their Mongo implementations exist.
