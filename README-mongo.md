@@ -69,3 +69,19 @@ Instagram or browser media validation was performed.
 - /setwelcome TEXT, /resetwelcome, /setcaption TEXT, /resetcaption (private owner).
   Captions support {name} and {size}.
 - Existing Mongo collections and indexed documents are kept. No reset required.
+
+## Payment menus restored
+GET VIP now opens payment options with Telegram Stars, previous BharatPe receipt
+review, payment status/help, trial, and coupon. /starplans, /oldpayment,
+/paymentstatus and /paysupport open individual screens. The existing paid
+₹99 receipt flow accepts a twelve-digit UTR without a command after selecting
+the previous receipt plan; /utr still works. Admin must check actual funds
+before approval. New Telegram digital VIP payments use Stars, with the owner's
+price configured by /setstars month AMOUNT. No unconfirmed Star/INR conversion.
+
+Website payment is independent. Existing Koyeb QR variables remain supported.
+Owner can upload a photo with caption /setpaymentqr; this stores its file ID
+in the same Mongo database and disables website checkout until reviewed.
+Use /paymentqr to preview and /webcheckout on to enable website-only checkout.
+The website lists the member's own receipt statuses, and /payments lists pending
+receipts for private owner approval. No catalogue or existing VIP records are reset.
