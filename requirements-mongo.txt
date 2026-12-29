@@ -1,0 +1,4 @@
+python-telegram-bot[webhooks]==22.8
+pyrofork==2.3.45
+TgCrypto-pyrofork==1.2.8
+pymongo>=4.10,<5
