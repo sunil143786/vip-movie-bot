@@ -115,3 +115,11 @@ not registered as working commands until their Mongo implementations exist.
 - /webfree on|off or the authenticated website owner panel: website-only free mode, existing memberships unchanged. Website profile has a one-time 5-minute trial. Details pages group matching filename quality variants and episodes conservatively; watchlist and payment accounts remain separate from bot VIP.
 - VIP reminder is best-effort once per entitlement expiry and uses a bounded batch. Log channel must be private and accessible to the bot.
 - Existing payment, DB and deployment configuration are not overwritten. Test the current build on Koyeb before enabling new settings.
+
+
+## Force Subscribe (Koyeb)
+- `AUTH_CHANNEL` (or `AUTH_CHANNEL_ID` if the former is absent): negative numeric Telegram channel/group ID.
+- `AUTH_CHANNEL_LINK`: optional matching HTTPS t.me public or private invite link. The bot resolves or creates a link when no link is supplied and it has permission.
+- Environment-managed channels and manually added channels are checked together. Changing the environment ID does not modify the manual list. An explicit OFF setting remains OFF.
+- The owner is exempt; test with a regular account. The bot must be administrator; Invite Users permission enables tracked join request handling.
+- /fsublist reports effective channels and admin/invite permission status. /delreq declines only pending requests recorded by this bot, not existing members. Membership is checked through Telegram, not inferred from a pending request.
