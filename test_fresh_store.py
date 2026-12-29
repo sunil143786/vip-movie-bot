@@ -39,7 +39,7 @@ class FreshTests(unittest.TestCase):
     def test_checkpoint_ownership(self):
         self.s.state.update_one.return_value=SimpleNamespace(matched_count=0)
         self.assertEqual(self.s.history_state("UPDATE index_checkpoint SET next_id=%s WHERE id=1 AND job_key=%s RETURNING id",(12,"old")),[])
-        self.s.state.update_one.assert_called_once_with({"_id":"index","job_key":"old"},{"$max":{"next_id":12}})
+        self.s.state.update_one.assert_called_once_with({"_id":"index","job_key":"old"},{"$max":{"next_id":12},"$unset":{"last_error":""}})
     def test_neon_sql_never_runs(self):
         with self.assertRaises(ValueError):self.s.history_state("SELECT * FROM catalogue")
     def test_vip_grant_and_revoke(self):
