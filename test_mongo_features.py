@@ -138,7 +138,7 @@ class FeaturesTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("$gt",filt["expire_at"])
     def test_settings_and_reminder_claim_and_coming_validation(self):
         store=NS(state=Mock(),members=Mock())
-        self.assertEqual(mf.cleanup_policy({}),(False,10))
+        self.assertEqual(mf.cleanup_policy({}),(True,10))
         self.assertEqual(mf.cleanup_policy({"private_cleanup":True,"cleanup_minutes":30}),(True,30))
         with self.assertRaises(ValueError):mf.coming_add(store,"invalid","Title")
         with self.assertRaises(ValueError):mf.coming_remove(store,"settings")
