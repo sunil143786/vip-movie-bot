@@ -395,6 +395,9 @@ class StreamService:
         if not TOKEN_RE.fullmatch(token):raise web.HTTPNotFound()
         grant=await asyncio.to_thread(self.store.state.find_one,{"_id":"stream:"+digest(token),"expiry":{"$gt":int(time.time())}})
         if not grant:raise web.HTTPNotFound(text="Link expired. Request the file again.")
+        from mongo_features import settings,stream_policy
+        enabled,epoch=stream_policy(await asyncio.to_thread(settings,self.store))
+        if not enabled or grant.get("stream_epoch",0)!=epoch:raise web.HTTPForbidden(text="Browser link revoked. Return to the bot.")
         doc=await asyncio.to_thread(self.store.get_file,grant["file"])
         if not doc or digest(doc["file_id"])!=grant["file_digest"]:raise web.HTTPNotFound()
         from mongo_features import access_reason
@@ -404,10 +407,13 @@ class StreamService:
 
     async def issue(self,uid,doc):
         if not eligible(doc["name"],doc["kind"],doc.get("file_size")):return None
+        from mongo_features import settings,stream_policy
+        enabled,epoch=stream_policy(await asyncio.to_thread(settings,self.store))
+        if not enabled:return None
         import secrets
         from datetime import datetime,timezone,timedelta
         token=secrets.token_urlsafe(32)
-        await asyncio.to_thread(self.store.state.insert_one,{"_id":"stream:"+digest(token),"uid":uid,"file":doc["_id"],"file_digest":digest(doc["file_id"]),"expiry":int(time.time())+LINK_TTL,"expire_at":datetime.now(timezone.utc)+timedelta(seconds=LINK_TTL)})
+        await asyncio.to_thread(self.store.state.insert_one,{"_id":"stream:"+digest(token),"uid":uid,"file":doc["_id"],"file_digest":digest(doc["file_id"]),"stream_epoch":epoch,"expiry":int(time.time())+LINK_TTL,"expire_at":datetime.now(timezone.utc)+timedelta(seconds=LINK_TTL)})
         return token
 
     async def watch(self,request):
