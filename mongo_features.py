@@ -128,7 +128,7 @@ def member_feedback(store,uid,text,kind):
     store.state.insert_one({"_id":key,"uid":uid,"text":text,"created":now(),"status":"open"})
     return key
 def cleanup_policy(config):
-    return bool(config.get("private_cleanup",False)),max(1,min(1440,int(config.get("cleanup_minutes",10))))
+    return bool(config.get("private_cleanup",True)),max(1,min(1440,int(config.get("cleanup_minutes",10))))
 def pending_join(store,uid,target):
     if not re.fullmatch(r"(?:f_[0-9]{18}|batch_[0-9a-f]{12})",target):return
     store.state.replace_one({"_id":"join:"+str(uid)},{"_id":"join:"+str(uid),"target":target,"expire_at":datetime.now(timezone.utc)+timedelta(minutes=30)},upsert=True)
