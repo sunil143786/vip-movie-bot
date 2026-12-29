@@ -1,5 +1,7 @@
 """Exercise menu/filter logic without a live Telegram token or database."""
 import ast
+import secrets
+import asyncio
 import unittest
 from pathlib import Path
 from types import SimpleNamespace as NS
@@ -8,7 +10,7 @@ from search_filters import FILTERS,filter_label
 from mongo_catalog import mongo_filter
 
 tree=ast.parse(Path("mongo_bot.py").read_text())
-names={"btn","markup","home_menu","back_panel","page_controls","search_callback","filter_page"}
+names={"btn","markup","home_menu","back_panel","page_controls","search_callback","filter_page","index_prepare","index_input","clear_index_wizard","index_reference","admin_action","database_page"}
 subset=ast.Module(body=[n for n in tree.body if isinstance(n,(ast.FunctionDef,ast.AsyncFunctionDef)) and n.name in names],type_ignores=[])
 env={"InlineKeyboardButton":lambda text,**kwargs:NS(text=text,**kwargs),"InlineKeyboardMarkup":lambda rows:NS(inline_keyboard=rows),"website_url":lambda:"https://example.org","FILTERS":FILTERS,"filter_label":filter_label,"time":NS(monotonic=lambda:1)}
 exec(compile(subset,"mongo_bot.py","exec"),env)
@@ -25,6 +27,30 @@ class MenuTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Hindi",rows[0][0].text)
         self.assertTrue(any(b.url and "batch_abcdef" in b.url for r in rows for b in r))
         self.assertTrue(all(len(b.callback_data.encode())<=64 for r in rows for b in r if b.callback_data))
+        self.assertEqual(rows[-1][0].url,"https://t.me/test_bot?start=movieapp")
+    async def test_index_confirmation_keeps_access_and_checkpoint_warning(self):
+        env.update(admin=lambda u:True,authorized=AsyncMock(return_value=NS(id=-1001,title="My channel")),secrets=secrets,transport=lambda:"mtproto")
+        store=NS(channels=NS(find_one=Mock(return_value={"access":"vip"})),job=Mock(return_value={"next_id":3,"last_id":20}))
+        async def work(fn,*args):return fn(*args)
+        env.update(STORE=store,work=work)
+        m=NS(reply_text=AsyncMock())
+        c=NS(user_data={},bot=NS())
+        await env["index_prepare"](NS(effective_message=m),c,-1001,6,20)
+        msg=m.reply_text.await_args.args[0]
+        self.assertIn("Skip: 5",msg)
+        self.assertIn("Messages to check: 15",msg)
+        self.assertIn("Access: VIP",msg)
+        self.assertIn("not saved files",msg)
+        self.assertEqual(c.user_data["confirm_index"][5],"vip")
+        self.assertEqual(m.reply_text.await_args.kwargs["reply_markup"].inline_keyboard[0][0].text,"✅ YES")
+
+    async def test_admin_buttons_reject_non_owner(self):
+        env["admin"]=lambda u:False
+        env["work"]=AsyncMock()
+        await env["admin_action"](NS(),NS(),"adm:db_toggle")
+        await env["database_page"](NS(),NS(),0)
+        env["work"].assert_not_awaited()
+
     async def test_filter_uses_mongo_selection(self):
         env["search_results"]=AsyncMock()
         q=NS(message=NS(chat_id=1,message_id=2))
