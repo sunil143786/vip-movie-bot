@@ -159,6 +159,10 @@ async def capture_error(u,c):
 
 INDEX_CHANNEL = os.getenv("INDEX_CHANNEL_ID","").strip()
 INDEX_ACCESS = "free"
+# Old catalogue is retained for search. New writes stay disabled until
+# an explicitly configured and tested catalogue backend is ready.
+NEON_INDEX_ENABLED = os.getenv("NEON_INDEX_ENABLED","off").strip().lower() in ("on","true","1")
+NEON_INDEX_PAUSED = "⏸️ Neon catalogue indexing is paused. Previously indexed files are kept. MongoDB indexing is not active yet."
 LOG_CHANNEL = os.getenv("LOG_CHANNEL_ID","").strip()
 CLEANUP_EXCLUDED = chat_cleanup.excluded_chats(INDEX_CHANNEL, LOG_CHANNEL, os.getenv("INDEX_STORAGE_ID"))
 
@@ -4281,6 +4285,10 @@ async def index_command(u,c):
     m=u.effective_message
     if not is_admin(u.effective_user.id) or m.chat.type!="private":
         return
+    if not NEON_INDEX_ENABLED:
+        index_wizard_clear(c)
+        await m.reply_text(NEON_INDEX_PAUSED)
+        return
     if c.bot_data.get("index_running"):
         await m.reply_text("Wait until the current indexing process completes, or use /indexstop.")
         return
@@ -4380,6 +4388,10 @@ async def index_wizard_input(u,c):
 
 
 async def launch_index(c,channel,first,last,progress_message=None,register=False,title=None,transport=None):
+    if not NEON_INDEX_ENABLED:
+        if progress_message:
+            await progress_message.reply_text(NEON_INDEX_PAUSED)
+        return False
     if c.bot_data.get("index_running"):
         return False
     transport=transport or preferred_index_transport()
@@ -4425,6 +4437,9 @@ async def index_confirmation(u,c,d):
 
 
 async def resume_index(c,m,job=None):
+    if not NEON_INDEX_ENABLED:
+        await m.reply_text(NEON_INDEX_PAUSED)
+        return
     if c.bot_data.get("index_running"):
         await m.reply_text("Index already running.")
         return
@@ -4476,6 +4491,9 @@ async def index_control(u,c,d):
 
 
 async def range_worker(c,first,last,channel,job,progress_message=None,transport=None):
+    if not NEON_INDEX_ENABLED:
+        c.bot_data["index_running"]=False
+        return
     from history_index import history_worker
     recipient=getattr(progress_message,"chat_id",None)
     await history_worker(c,first,last,sql,channel,LOG_CHANNEL,INDEX_ACCESS,recipient if is_admin(recipient) else ADMIN,send_log,job,progress_message,transport)
@@ -4483,9 +4501,11 @@ async def range_worker(c,first,last,channel,job,progress_message=None,transport=
 
 async def database_page(m,c,page=0):
     rows,total,auto,files,page,pages=await database_channels.page(db_query,page)
+    auto=bool(auto and NEON_INDEX_ENABLED)
     lines=["🗄️ DATABASE MANAGEMENT",f"Active channels: {total} | Catalogue files: {files}",
            "Auto Index: "+("ON" if auto else "OFF"),"",
-           "Channel counts include tracked files; older untracked entries remain searchable."]
+           "Channel counts include tracked files; older untracked entries remain searchable.",
+           "Neon indexing: "+("ENABLED" if NEON_INDEX_ENABLED else "PAUSED • existing files preserved")]
     for channel,title,count in rows:
         lines.append(f"{str(title)[:60]} | {channel} | {count} files")
     keys=[[InlineKeyboardButton("➕ Add Channel",callback_data="adm:db_add"),InlineKeyboardButton("➖ Remove Channel",callback_data="adm:db_remove")],
@@ -4516,6 +4536,9 @@ async def database_action(u,c,action):
         return
     index_wizard_clear(c)
     if action=="toggle":
+        if not NEON_INDEX_ENABLED:
+            await m.reply_text(NEON_INDEX_PAUSED)
+            return
         await db_query("UPDATE database_channel_settings SET auto_index=NOT auto_index WHERE id=1")
         await database_page(m,c)
     elif action.startswith("page:") and action[5:].isascii() and action[5:].isdigit() and len(action[5:])<=8:
@@ -4917,6 +4940,9 @@ async def admin(u,c):
                 await admin_panel(m)
             return
         if cmd=="/addmovie":
+            if not NEON_INDEX_ENABLED:
+                await m.reply_text(NEON_INDEX_PAUSED)
+                return
             n,d,v=map(str.strip," ".join(a).split("|",2))
             if not n or v not in ("free","vip"):
                 raise ValueError()
@@ -4959,6 +4985,8 @@ async def admin(u,c):
         await m.reply_text(usage_examples.usage(cmd))
 
 def index_media(m):
+    if not NEON_INDEX_ENABLED:
+        return []
     from history_index import thumbnail_file_id
     status,media,kind=classify_message(m)
     if status!="supported":
@@ -4982,6 +5010,8 @@ def index_media(m):
 
 
 async def channel_index(u,c):
+    if not NEON_INDEX_ENABLED:
+        return
     m=u.channel_post
     if not m or classify_message(m)[0]!="supported":
         return
@@ -5019,6 +5049,9 @@ async def upload(u,c):
         return
     if m.photo and (m.caption or "").strip()=="/paymentqr":
         await m.reply_text("BHARATPE_QR_FILE_ID:\n"+m.photo[-1].file_id+"\nSet this in your deployment; /paymentqr checks the photo. Telegram requires Stars for digital purchases; QR checkout is disabled by default.")
+        return
+    if not NEON_INDEX_ENABLED:
+        await m.reply_text(NEON_INDEX_PAUSED)
         return
     origin=m.forward_origin
     if origin and getattr(getattr(origin,"chat",None),"type",None)=="channel":
@@ -5321,6 +5354,8 @@ async def shutdown_delete(app):
 
 async def auto_resume_index(app):
     """Recover from deploy/restart without resetting a durable checkpoint."""
+    if not NEON_INDEX_ENABLED:
+        return
     from types import SimpleNamespace
     ctx=SimpleNamespace(bot=app.bot,bot_data=app.bot_data)
     # Let HTTP health checks and Telegram webhook startup settle first.
@@ -5662,6 +5697,7 @@ async def load_command(u,c):
         f"Browser transfers: {streams}\n"
         f"Reel jobs: {len(c.bot_data.get('_reel_jobs',{}).get('active',()))}\n"
         f"Index running: {'YES' if c.bot_data.get('index_running') else 'NO'}\n"
+        f"Neon catalogue indexing: {'ON' if NEON_INDEX_ENABLED else 'PAUSED'}\n"
         f"Search cache: {entries} entries • {hits} hits / {misses} misses\n"
         f"Routine index logs skipped during channel errors: {_routine_log_skipped}\n\n"
         "Snapshot only; CPU is sampled over 0.3 seconds."
