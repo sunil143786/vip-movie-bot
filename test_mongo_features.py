@@ -8,6 +8,57 @@ from fresh_web import card
 from mongo_catalog import file_id
 
 class FeaturesTests(unittest.IsolatedAsyncioTestCase):
+    async def test_koyeb_fsub_gate_and_owner_exemption(self):
+        s=NS(state=Mock(),users=Mock(),active_vip=Mock(return_value=False))
+        s.state.find_one.return_value={"fsub":[-1002,-1001]}
+        s.users.find_one.return_value=None
+        bot=NS(get_chat_member=AsyncMock(return_value=NS(status="left")))
+        with patch.dict(os.environ,{"ADMIN_ID":"999","AUTH_CHANNEL":"-1001","AUTH_CHANNEL_ID":"","AUTH_CHANNEL_LINK":"https://t.me/+demoInvite"}):
+            self.assertEqual(mf.fsub_channels({"fsub":[-1002,-1001]}),[-1001,-1002])
+            self.assertEqual(mf.fsub_link({},-1001),"https://t.me/+demoInvite")
+            self.assertEqual(await mf.access_reason(s,bot,123),"join")
+            bot.get_chat_member.assert_awaited_with(-1001,123)
+            bot.get_chat_member.return_value=NS(status="member")
+            self.assertIsNone(await mf.access_reason(s,bot,123))
+            bot.get_chat_member.assert_awaited_with(-1002,123)
+            bot.get_chat_member.reset_mock()
+            self.assertIsNone(await mf.access_reason(s,bot,999))
+            bot.get_chat_member.assert_not_awaited()
+            self.assertTrue(mf.track_fsub_request(s,-1001,123,100))
+            bot.get_chat_member.side_effect=RuntimeError("Unavailable")
+            self.assertEqual(await mf.access_reason(s,bot,123),"join_config")
+
+    async def test_env_delreq_uses_same_channels(self):
+        s=NS(state=Mock())
+        s.state.find_one.return_value={}
+        s.state.find.return_value=Mock(sort=lambda *a:NS(limit=lambda *a:[]))
+        bot=NS(id=99,get_chat_member=AsyncMock(return_value=NS(status="administrator",can_invite_users=True)))
+        with patch.dict(os.environ,{"AUTH_CHANNEL":"-1001","AUTH_CHANNEL_LINK":"https://t.me/+example"}),patch.dict(__import__("sys").modules,{"telegram.error":NS(BadRequest=type("BadRequest",(Exception,),{}),RetryAfter=type("RetryAfter",(Exception,),{}))}):
+            result=await mf.reset_fsub_requests(s,bot,100)
+        bot.get_chat_member.assert_awaited_once_with(-1001,99)
+        self.assertEqual(result["unavailable_channels"],0)
+        self.assertEqual(s.state.find.call_args.args[0]["channel"],{"$in":[-1001]})
+
+    async def test_bad_environment_id_fails_closed_and_off_is_respected(self):
+        s=NS(state=Mock(),users=Mock(),active_vip=Mock(return_value=False))
+        s.state.find_one.return_value={}
+        s.users.find_one.return_value=None
+        bot=NS(get_chat_member=AsyncMock())
+        with patch.dict(os.environ,{"ADMIN_ID":"999","AUTH_CHANNEL":"https://t.me/example","AUTH_CHANNEL_LINK":""}):
+            self.assertEqual(await mf.access_reason(s,bot,123),"join_config")
+            s.state.find_one.return_value={"fsub_enabled":False}
+            self.assertIsNone(await mf.access_reason(s,bot,123))
+        bot.get_chat_member.assert_not_awaited()
+
+    async def test_fsub_resolve_link(self):
+        bot=NS(id=1,get_chat=AsyncMock(return_value=NS(type="channel",username="example",invite_link=None)),get_chat_member=AsyncMock(return_value=NS(status="administrator",can_invite_users=True)))
+        self.assertEqual(await mf.resolve_fsub(bot,-1001),"https://t.me/example")
+        self.assertEqual(await mf.resolve_fsub(bot,-1001,"https://t.me/+invite"),"https://t.me/+invite")
+        with self.assertRaises(ValueError):await mf.resolve_fsub(bot,-1001,"https://t.me/wrong")
+        with self.assertRaises(ValueError):await mf.resolve_fsub(bot,-1001,"https://other.example")
+        bot.get_chat_member.return_value=NS(status="member")
+        with self.assertRaises(ValueError):await mf.resolve_fsub(bot,-1001)
+
     def test_track_only_configured_fsub_channels(self):
         s=NS(state=Mock())
         s.state.find_one.return_value={"fsub":[-1001]}
