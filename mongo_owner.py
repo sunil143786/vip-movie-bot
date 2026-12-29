@@ -96,7 +96,7 @@ def register(server,store,base,response,db):
         for r in pending:
             key=escape(r["_id"],quote=True)
             fields=f'<input type="hidden" name="receipt" value="{key}">'
-            out+=f'<div class="notice">{escape(str(r.get("web_user",r.get("uid"))))} · ₹{r["price"]} · UTR: {escape(r["utr"])}<br>'+form("approve",fields,"Approve")+form("reject",fields,"Reject")+'</div>'
+            out+=f'<div class="notice">{escape(str(r.get("web_user",r.get("uid"))))} · ₹{r["price"]} · {r["days"]} days · UTR: {escape(r["utr"])}<br>'+form("approve",fields,"Approve")+form("reject",fields,"Reject")+'</div>'
         if not pending:out+='<p>No pending receipts.</p>'
         out+='<h2>Website members</h2><form method="get"><input name="q" placeholder="Search username" value="'+escape(q,quote=True)+'"><button>Search</button></form>'
         for r in rows[:30]:
