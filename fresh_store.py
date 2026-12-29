@@ -86,6 +86,13 @@ class Store:
     def new_job(self,channel,first,last,job,transport,access):
         self.state.replace_one({"_id":"index"},{"_id":"index","channel":str(channel),"next_id":first,"last_id":last,"job_key":job,"transport":transport,"access":access,"resume_enabled":True,"paused":False},upsert=True)
 
+    def claim_resume(self,old,job,transport,automatic):
+        from pymongo import ReturnDocument
+        selector={"_id":"index","job_key":old["job_key"],"$expr":{"$lte":["$next_id","$last_id"]}}
+        if automatic:selector.update(resume_enabled=True,paused=False)
+        else:selector.update(resume_enabled=old.get("resume_enabled",False),paused=old.get("paused",False))
+        return self.state.find_one_and_update(selector,{"$set":{"job_key":job,"transport":transport,"resume_enabled":True,"paused":False}},return_document=ReturnDocument.AFTER)
+
     def job(self):
         return self.state.find_one({"_id":"index"})
 
