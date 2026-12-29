@@ -117,7 +117,9 @@ class RestoreTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("video/mp4",r.headers["Content-Type"])
             self.assertEqual(len(await r.read()),32)
             r=await client.get("/cinema",headers=headers)
-            self.assertIn("VERIFY FREE ACCESS",await r.text())
+            body=await r.text()
+            self.assertIn("VERIFY FREE ACCESS",body)
+            self.assertNotIn('class="catalogue-filters"',body)
             store.db["web_accounts_123"].find_one.return_value={"vip_expiry":int(time.time())+600}
             r=await client.get("/cinema/verify",headers=headers)
             self.assertNotIn("HOW TO VERIFY",await r.text())
