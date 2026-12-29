@@ -24,6 +24,10 @@ async def work(fn,*args):
 def admin(u):
     return bool(u.effective_user and u.effective_user.id==ADMIN and u.effective_chat.type=="private")
 
+def website_url():
+    base=os.getenv("WEBHOOK_URL","").strip().rstrip("/") or os.getenv("KOYEB_PUBLIC_DOMAIN","").strip().rstrip("/")
+    return base if base.startswith("https://") else "https://"+base
+
 def transport():
     return "mtproto" if os.getenv("API_ID","").isdigit() and int(os.getenv("API_ID","0"))>0 and os.getenv("API_HASH") else "botapi"
 
@@ -55,8 +59,8 @@ async def start(u,c):
             key="video" if doc["kind"]=="video" else "document"
             await method(chat_id=uid,**{key:doc["file_id"]},caption=doc["name"][:1000])
             return
-    await u.message.reply_text("👑 JK VIP CINEMA\n\nSend a movie or series name to search.\nFresh MongoDB catalogue • authorized files only.\nVIP access is granted by the administrator.",
-        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("👥 Add Group",url=f"https://t.me/{c.bot.username}?startgroup=start")],[InlineKeyboardButton("💎 VIP status",callback_data="vipstatus"),InlineKeyboardButton("ℹ️ About",callback_data="about")]]))
+    await u.message.reply_text("👑 JK VIP CINEMA\n\nSend a movie or series name to search.\nFresh MongoDB catalogue • authorized files only.\nVIP access is granted by the administrator.\nWebsite update: Please create a new account with a new username. Old website accounts are not connected.",
+        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("👥 Add Group",url=f"https://t.me/{c.bot.username}?startgroup=start")],[InlineKeyboardButton("💎 VIP status",callback_data="vipstatus"),InlineKeyboardButton("ℹ️ About",callback_data="about")],[InlineKeyboardButton("🎬 JK Cinema Website",url=website_url()+"/cinema")]]))
 
 async def search_results(m,c,query,offset=0,edit=False):
     query=query.strip()[:150]
@@ -341,6 +345,8 @@ async def serve(app,base,secret):
     for path in ("/","/health","/healthz"):
         server.router.add_get(path,health)
     server.router.add_post("/telegram",hook)
+    from fresh_web import register_routes
+    register_routes(server,STORE,app.bot,base)
     runner=web.AppRunner(server,access_log=None,shutdown_timeout=5)
     loop=asyncio.get_running_loop()
     for sig in (signal.SIGTERM,signal.SIGINT):
