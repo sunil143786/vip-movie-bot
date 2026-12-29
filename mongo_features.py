@@ -1,6 +1,7 @@
 """MongoDB membership, verification, payment, and member tools."""
 import asyncio
 import hashlib
+import logging
 import os
 import re
 import secrets
@@ -200,6 +201,40 @@ def submit_utr(store,utr,uid=None,web_user=None,quote=None):
     try:store.state.insert_one(row)
     except DuplicateKeyError:return None
     return key
+def log_channel_id():
+    raw=os.getenv("LOG_CHANNEL_ID","").strip()
+    if re.fullmatch(r"-100[0-9]{1,16}",raw,re.ASCII) and -(2**63)<int(raw)<0:return int(raw)
+    return None
+def can_approve_payment(uid,chat_type,chat_id,admin_id):
+    # No group admin or ordinary channel member may approve payments.
+    return uid==admin_id and (chat_type=="private" or
+        (chat_type in ("channel","supergroup") and log_channel_id() is not None and chat_id==log_channel_id()))
+async def notify_receipt(bot,admin_id,key,quote,utr,recipient,website=False):
+    """Notify the owner and configured private log channel independently."""
+    from telegram import InlineKeyboardMarkup,InlineKeyboardButton
+    log=logging.getLogger(__name__)
+    prefix="pay:web" if website else "pay:"
+    markup=InlineKeyboardMarkup([[InlineKeyboardButton("✅ APPROVE",callback_data=prefix+"approve:"+key,style="success"),
+        InlineKeyboardButton("❌ REJECT",callback_data=prefix+"reject:"+key,style="danger")]])
+    label="WEBSITE VIP" if website else "BOT VIP"
+    title=f"🧾 {label} • ₹{quote['price']} • {quote['days']} days"
+    results={"owner":False,"channel":False}
+    try:
+        await asyncio.wait_for(bot.send_message(admin_id,title+f"\nAccount: {recipient}\nUTR: {utr}\nVerify actual funds, date and amount before approval.",reply_markup=markup),timeout=10)
+        results["owner"]=True
+    except Exception:log.warning("Payment receipt saved; owner delivery failed")
+    channel=log_channel_id()
+    if channel:
+        try:
+            chat=await asyncio.wait_for(bot.get_chat(channel),timeout=8)
+            # Never post payment records to a publicly discoverable channel.
+            if chat.type not in ("channel","supergroup") or getattr(chat,"username",None) or getattr(chat,"active_usernames",None):
+                log.warning("Payment log destination is not a private channel/group")
+                return results
+            await asyncio.wait_for(bot.send_message(channel,title+f"\nReceipt: {key[-8:]} • UTR ending {utr[-4:]}\nCheck full receipt in owner chat or /{'webpayments' if website else 'payments'} before approving.",reply_markup=markup),timeout=10)
+            results["channel"]=True
+        except Exception:log.warning("Payment receipt saved; log channel delivery failed")
+    return results
 def receipt_scope(website):
     return {"web_user":{"$exists":website}}
 def approve_utr(store,key,website=None):
