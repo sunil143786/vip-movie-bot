@@ -312,12 +312,71 @@ async def error(u,c):
         try:await m.reply_text("Service temporarily unavailable. Please try again shortly.")
         except Exception:pass
 
+async def serve(app,base,secret):
+    # Preserve Koyeb's existing HTTP health-check routes and secret webhook.
+    import hmac
+    import re
+    import signal
+    from aiohttp import web
+    from telegram import Update
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,256}",secret):
+        raise ValueError("Invalid WEBHOOK_SECRET")
+    ready=False
+    stop=asyncio.Event()
+    async def health(request):
+        return web.Response(text="OK" if ready else "Starting",status=200 if ready else 503)
+    async def hook(request):
+        if not hmac.compare_digest(secret,request.headers.get("X-Telegram-Bot-Api-Secret-Token","")):
+            raise web.HTTPForbidden()
+        if not ready:raise web.HTTPServiceUnavailable()
+        try:
+            payload=await request.json()
+            if not isinstance(payload,dict) or "update_id" not in payload:raise ValueError()
+            update=Update.de_json(payload,app.bot)
+        except Exception:raise web.HTTPBadRequest() from None
+        try:app.update_queue.put_nowait(update)
+        except asyncio.QueueFull:raise web.HTTPServiceUnavailable() from None
+        return web.Response(text="OK")
+    server=web.Application(client_max_size=2*1024*1024)
+    for path in ("/","/health","/healthz"):
+        server.router.add_get(path,health)
+    server.router.add_post("/telegram",hook)
+    runner=web.AppRunner(server,access_log=None,shutdown_timeout=5)
+    loop=asyncio.get_running_loop()
+    for sig in (signal.SIGTERM,signal.SIGINT):
+        loop.add_signal_handler(sig,stop.set)
+    initialized=False
+    try:
+        await app.initialize()
+        initialized=True
+        await startup(app)
+        await app.start()
+        await runner.setup()
+        await web.TCPSite(runner,"0.0.0.0",int(os.getenv("PORT","8000"))).start()
+        for attempt in range(5):
+            try:
+                await app.bot.set_webhook(url=base+"/telegram",secret_token=secret,drop_pending_updates=False,
+                    allowed_updates=["message","callback_query","channel_post"])
+                break
+            except Exception:
+                if attempt==4:raise RuntimeError("Webhook registration failed") from None
+                await asyncio.sleep(2**attempt)
+        ready=True
+        LOG.info("Webhook ready")
+        await stop.wait()
+    finally:
+        ready=False
+        await runner.cleanup()
+        if app.running:await app.stop()
+        await shutdown(app)
+        if initialized:await app.shutdown()
+
 def main():
     global STORE
     logging.basicConfig(level=logging.INFO)
     logging.getLogger("httpx").setLevel(logging.WARNING)
     STORE=Store()
-    app=Application.builder().token(os.environ["BOT_TOKEN"]).post_init(startup).post_stop(shutdown).concurrent_updates(8).build()
+    app=Application.builder().token(os.environ["BOT_TOKEN"]).updater(None).update_queue(asyncio.Queue(maxsize=256)).concurrent_updates(8).build()
     app.add_error_handler(error)
     for names,handler in [("start",start),(["help","commands"],help_command),("myid",myid),("channels",channels),("channelremove",channel_remove),(["search","movies"],search),("index",index_command),(["indexpause","indexstop","indexcancel","indexresume"],index_control),(["load","status","indexstatus","mongostatus"],status),(["addvip","removevip"],vip_admin)]:
         app.add_handler(CommandHandler(names,handler))
@@ -327,6 +386,6 @@ def main():
     base=os.getenv("WEBHOOK_URL","").strip().rstrip("/") or os.getenv("KOYEB_PUBLIC_DOMAIN","").strip().rstrip("/")
     if base and not base.startswith("https://"):base="https://"+base
     if not base or urlparse(base).scheme!="https":raise ValueError("Configure HTTPS WEBHOOK_URL")
-    app.run_webhook(listen="0.0.0.0",port=int(os.getenv("PORT","8000")),url_path="telegram",webhook_url=base+"/telegram",secret_token=os.environ["WEBHOOK_SECRET"],bootstrap_retries=5,allowed_updates=["message","callback_query","channel_post"])
+    asyncio.run(serve(app,base,os.environ["WEBHOOK_SECRET"]))
 
 if __name__=="__main__":main()
