@@ -43,7 +43,7 @@ attached Telegram thumbnails when downloadable; otherwise a placeholder. File
 buttons open Telegram, where free/VIP access is checked. Browser playback and downloads are enabled when API_ID and API_HASH are configured and the media file is compatible.
 
 ## Restored Mongo modules
-- /verifyon HOURS, /verifyoff, /verifystatus (SOFTURL_API required; disabled initially).
+- /verifyon HOURS, /verifyoff, /verifystatus (SOFTURL_API required; automatic one-time restore enables both bot and website verification at startup, defaults to 12 hours if not set; later owner changes are preserved).
 - /trial (5 minutes once), /refer (3 qualified invitations = one VIP day), /coupon CODE DAYS and /redeem CODE (one-use gift coupon).
 - /request TITLE, /requests, /requestdone request:ID; maintenance /maintenanceon and /maintenanceoff; /ban UID, /unban UID; /fsubadd ID, /fsubremove ID.
 - /setstars month AMOUNT sets exact one-time Stars price (no automatic price assumption); payment callback verifies currency/amount/order and activates only once via Mongo transaction. Existing actual ₹99 UTR receipt review with /utr and /payments. Website QR checkout requires BHARATPE_CHECKOUT=on and BHARATPE_QR_FILE_ID; site VIP is separate from Telegram VIP. Admin must verify the actual payment first.
