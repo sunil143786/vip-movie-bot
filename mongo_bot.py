@@ -963,17 +963,45 @@ def page_controls(token,offset,total,selections,username=None):
     def filt(k,label):
         field=FILTERS[k][0]
         value=selections.get(field,"all")
-        return btn(label if value=="all" else f"{label}: {filter_label(k,value)}",f"sf:{token}:{k}:0")
-    rows=[[filt("lg","🎭 CHOOSE LANGUAGE")],
-          [filt("ql","✨ QUALITY"),filt("yr","📅 YEAR")],
-          [filt("sn","🍿 SEASON"),filt("ep","🎬 EPISODE")]]
-    if total and username:rows.append([btn("♻️ SEND ALL (PAGE)",url=f"https://t.me/{username}?start=batch_{token}")])
+        if value!="all":
+            label=("S"+value.zfill(2) if k=="sn" else "E"+value.zfill(2) if k=="ep" else filter_label(k,value))
+        return btn(label,f"sf:{token}:{k}:0")
+    rows=[[filt("lg","🌐 Lang"),filt("ql","✨ Quality"),filt("yr","📅 Year")],
+          [filt("sn","🍿 Season"),filt("ep","🎬 Episode")]]
     nav=[]
-    if offset:nav.append(btn("≪ PREV",f"pg:{token}:prev"))
-    nav.append(btn(f"PAGE {offset//8+1}/{max(1,(total+7)//8)}",f"sj:{token}:0",style="success"))
-    if offset+8<total:nav.append(btn("NEXT ≫",f"pg:{token}:next"))
-    rows.extend([nav,[btn("🎬 MOVIE APP LINK",url=f"https://t.me/{username}?start=movieapp" if username else website_url()+"/cinema",style="success")]])
+    if offset:nav.append(btn("« Prev",f"pg:{token}:prev"))
+    nav.append(btn(f"{offset//8+1}/{max(1,(total+7)//8)}",f"sj:{token}:0",style="success"))
+    if offset+8<total:nav.append(btn("Next »",f"pg:{token}:next"))
+    rows.append(nav)
+    actions=[]
+    if total and username:actions.append(btn("📥 Send all",url=f"https://t.me/{username}?start=batch_{token}"))
+    actions.append(btn("📲 Movie App",url=f"https://t.me/{username}?start=movieapp" if username else website_url()+"/cinema",style="success"))
+    rows.append(actions)
     return rows
+
+def result_parts(filename):
+    """Compact visible filename; keep original file ID, title, and technical tags."""
+    raw=str(filename or "Untitled").strip()
+    ext=re.search(r"(?i)\.(mkv|mp4|avi|mov|webm|m4v|ts|rar|zip|pdf)$",raw)
+    fmt=ext.group(1).upper() if ext else ""
+    clean=" ".join((raw[:ext.start()] if ext else raw).replace("_"," ").split()).strip(" ._-") or "Untitled"
+    marker=re.search(r"(?i)(?<![a-z0-9])(?:2160p|1080p|960p|720p|540p|480p|360p|240p|1440p|4k|2k|HDRip|WEB[ .-]?DL|BluRay|CAMRip)(?![a-z0-9])",clean)
+    title=clean[:marker.start()].strip(" ._-") if marker and marker.start()>0 else clean
+    meta=clean[marker.start():].strip(" ._-") if marker and title!=clean else ""
+    def shorten(value,n):
+        return value if len(value)<=n else value[:n-1].rstrip()+"…"
+    return shorten(title or clean,130),shorten(meta,100),fmt
+
+def result_text(query,rows,total,offset,username):
+    text=f"<b>🎬 JK CINEMA</b>\n🔎 <b>{escape(query)}</b> · {total:,} files\n\n"
+    blocks=[]
+    for i,r in enumerate(rows,offset+1):
+        title,meta,fmt=result_parts(r["name"])
+        size=size_label(r.get("file_size")).strip().strip("[]") or "Size unavailable"
+        details=" · ".join(v for v in (meta,fmt,size) if v)
+        flag="💎 " if r.get("access")=="vip" else ""
+        blocks.append(f'<b>{i:02d}.</b> {flag}<a href="https://t.me/{username}?start=f_{r["_id"]}"><b>{escape(title)}</b></a>\n<i>{escape(details)}</i>')
+    return text+("\n\n".join(blocks) if blocks else "No matching files. Change or reset the filters.")
 
 async def search_results(m,c,query,offset=0,edit=False,selections=None):
     query=query.strip()[:150]
@@ -991,12 +1019,7 @@ async def search_results(m,c,query,offset=0,edit=False,selections=None):
         if v[0]<now:pages.pop(k,None)
     while len(pages)>=300:pages.pop(next(iter(pages)))
     token=secrets.token_hex(6)
-    text=f"<b>🎬 JK CINEMA • SEARCH RESULTS</b>\n━━━━━━━━━━━━━━\n🔎 <b>{escape(query)}</b>  •  {total:,} files\n\n"
-    for i,r in enumerate(rows,offset+1):
-        label=escape(" ".join(r["name"].replace("_"," ").split())[:300])
-        size=escape(size_label(r.get("file_size")).strip() or "Size unavailable")
-        text+=f'{i:02d}. {"💎" if r.get("access")=="vip" else "🎞"} <a href="https://t.me/{c.bot.username}?start=f_{r["_id"]}">{label}</a>\n      📦 {size}\n\n'
-    text+=f"━━━━━━━━━━━━━━\n<b>📄 {offset+1 if total else 0}–{min(offset+8,total)} / {total}</b>" if rows else "No matching files. Change or reset the filters."
+    text=result_text(query,rows,total,offset,c.bot.username)
     kwargs={"reply_markup":markup(page_controls(token,offset,total,selections,c.bot.username)),"parse_mode":"HTML","disable_web_page_preview":True}
     if edit:
         await m.edit_text(text,**kwargs)
