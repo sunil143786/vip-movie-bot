@@ -56,3 +56,16 @@ full website owner dashboard/Android integration, music, advanced group moderati
 Original Neon data is untouched, including prior VIP and users. Reindex authorized files only.
 Local tests validate shapes and mocked access checks; no live MongoDB, Telegram invoice, SoftURL,
 Instagram or browser media validation was performed.
+
+## Restored group tools and owner portal
+- /ownerpasscode: generate a new private eight-digit website owner passcode.
+  A new code revokes old owner sessions. Do not share the code.
+- /cinema/owner: list accounts, grant or remove website VIP, ban/unban, and review
+  actual payment receipts. Only approve after independently confirming funds.
+- /groupguard on (group administrators): enables group guard; flags can be
+  configured individually with /groupguard spam|links|badwords|smart|activity on|off.
+  It is OFF by default. Grant the bot the required group moderation permissions.
+- /groupbad add|remove WORD, /grouptop, /groupinactive DAYS, /groupmod.
+- /setwelcome TEXT, /resetwelcome, /setcaption TEXT, /resetcaption (private owner).
+  Captions support {name} and {size}.
+- Existing Mongo collections and indexed documents are kept. No reset required.
