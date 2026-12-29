@@ -42,7 +42,6 @@ import developer_studio
 import group_clone
 from search_filters import FILTERS, PAGE_SIZE, build_where, filter_label, lookup_spelling
 from font_styles import generate_styles, MAX_FONT_TEXT, FONT_TTL
-from voice_generator import synthesize_voice, detect_language, validate_voice, VoiceError, VoiceBusy, MAX_VOICE_TEXT, VOICE_TTL, VOICE_LANGUAGES
 from index_wizard import WIZARD_TTL, message_id, parse_reference, first_after_skip, classify_message
 from telegram import CopyTextButton, InlineKeyboardButton, InlineKeyboardMarkup, Update, LabeledPrice
 from telegram.ext import BaseUpdateProcessor, PreCheckoutQueryHandler, ApplicationHandlerStop, ChatJoinRequestHandler, ChatMemberHandler, Application, CommandHandler, CallbackQueryHandler, MessageHandler, filters
@@ -366,47 +365,6 @@ def mongo_save(values,channel=None):
     return [(value,) for value in ids]
 
 
-# Telegram clears chat actions when a reply arrives; a single action lasts
-# at most five seconds. Refresh only while a real private request is running.
-TYPING_DELAY=0.25
-TYPING_INTERVAL=4.0
-TYPING_TIMEOUT=2.5
-
-
-def private_typing_target(update):
-    chat=getattr(update,"effective_chat",None)
-    user=getattr(update,"effective_user",None)
-    if (getattr(chat,"type",None)!="private" or user is None
-            or getattr(user,"is_bot",False) or chat.id!=user.id):
-        return None
-    message=getattr(update,"message",None)
-    callback=getattr(update,"callback_query",None)
-    if message is None and callback is None:
-        return None
-    if message is not None and (getattr(message,"successful_payment",None)
-                               or getattr(message,"refunded_payment",None)):
-        return None
-    try:
-        return update.get_bot(),chat.id
-    except Exception:
-        return None
-
-
-async def refresh_typing(bot,chat_id):
-    try:
-        # Fast replies need no extra Telegram API call or artificial delay.
-        await asyncio.sleep(TYPING_DELAY)
-        while True:
-            await asyncio.wait_for(bot.send_chat_action(chat_id=chat_id,action="typing"),timeout=TYPING_TIMEOUT)
-            await asyncio.sleep(TYPING_INTERVAL)
-    except asyncio.CancelledError:
-        raise
-    except Exception:
-        # Rate limits, network issues and unsupported chats must never affect
-        # the normal command, search or file delivery.
-        logging.debug("Typing status unavailable")
-
-
 class UserUpdateProcessor(BaseUpdateProcessor):
     """Run different users concurrently; preserve ordering of each user's state."""
     def __init__(self,max_concurrent_updates=12):
@@ -437,14 +395,7 @@ class UserUpdateProcessor(BaseUpdateProcessor):
         entry[1]+=1
         try:
             async with entry[0]:
-                target=private_typing_target(update)
-                typing_task=asyncio.create_task(refresh_typing(*target)) if target else None
-                try:
-                    await coroutine
-                finally:
-                    if typing_task is not None:
-                        typing_task.cancel()
-                        await asyncio.gather(typing_task,return_exceptions=True)
+                await coroutine
         finally:
             entry[1]-=1
             if not entry[1]:
@@ -615,8 +566,7 @@ def advanced_menu(lang="en"):
     """Keep all secondary member actions in a single accessible submenu."""
     t=lambda en,hi:vip_features.tr(lang,en,hi)
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton(t("✍️ STYLISH FONTS","✍️ फ़ॉन्ट"),callback_data="font",style="primary"),
-         InlineKeyboardButton(t("🎙️ VOICE","🎙️ आवाज़"),callback_data="voice",style="primary")],
+        [InlineKeyboardButton(t("✍️ STYLISH FONTS","✍️ फ़ॉन्ट"),callback_data="font",style="primary")],
         [InlineKeyboardButton(t("📮 REQUEST","📮 अनुरोध"),callback_data="requestmovie",style="success"),
          InlineKeyboardButton(t("🔥 TRENDING","🔥 लोकप्रिय"),callback_data="trending",style="primary")],
         *vip_features.menu_labels(lang),
@@ -2804,12 +2754,10 @@ async def buttons(u,c):
         await font_begin(u,c)
     elif d=="fontcancel":
         await font_cancel(u,c)
-    elif d=="voice":
-        await voice_begin(u,c)
-    elif d.startswith("voicelang:"):
-        await voice_choose(u,c,d.split(":",1)[1])
-    elif d=="voicecancel":
-        await voice_cancel(u,c)
+    elif d in ("voice","voicecancel") or d.startswith("voicelang:"):
+        c.user_data.pop("voice_until",None)
+        c.user_data.pop("voice_lang",None)
+        await q.message.reply_text("Voice generator has been removed. Send a movie or series name to search.")
     elif d.startswith("webpay:"):
         if not is_admin(uid) or (q.message.chat.type!="private" and str(q.message.chat_id)!=LOG_CHANNEL):
             return
@@ -4068,9 +4016,6 @@ async def text_search(u,c):
             c.args=old_args
         return
     if getattr(c,"user_data",None) is not None:
-        if c.user_data.get("voice_until",0)>time.time():
-            await voice_result(u,c,value,c.user_data.get("voice_lang") or detect_language(value))
-            return
         c.user_data.pop("voice_until",None)
         c.user_data.pop("voice_lang",None)
         until=c.user_data.get("font_until",0)
@@ -4084,7 +4029,7 @@ async def text_search(u,c):
         await start_reel_download(u,c,value)
         return
     # Direct redemption works without a command or prompt and independently of search.
-    # Existing explicit support/admin/font/voice/other input flows keep priority.
+    # Existing explicit support/admin/font/other input flows keep priority.
     if vip_features.private(u) and vip_features.is_redeem_code(value):
         lang=await vip_features.lang_for(db_query,u.effective_user.id)
         success=await vip_features.redeem(u.effective_message,db_query,u.effective_user.id,value,lang)
@@ -4171,99 +4116,6 @@ async def font_command(u,c):
         await font_result(u,c,value)
     else:
         await font_begin(u,c)
-
-
-async def voice_begin(u,c):
-    reset_support(c)
-    if not await premium_tool_access(u,c,"Voice Generator"):
-        return
-    if c.user_data.get("index_wizard"):
-        await u.effective_message.reply_text("Finish the index request or use /indexcancel first.")
-        return
-    c.user_data.pop("font_until",None)
-    c.user_data.pop("voice_until",None)
-    c.user_data.pop("voice_lang",None)
-    c.user_data.pop("ai_photo",None)
-    await menu_reply(u,c,
-        "🔊 TEXT TO VOICE\n\nChoose your voice language.",
-        reply_markup=InlineKeyboardMarkup([
-            [InlineKeyboardButton("🇮🇳 Hindi",callback_data="voicelang:hi"),InlineKeyboardButton("🇬🇧 English",callback_data="voicelang:en")],
-            [InlineKeyboardButton("🔙 Back",callback_data="voicecancel")]]))
-
-
-async def voice_choose(u,c,language):
-    if language not in VOICE_LANGUAGES or not await premium_tool_access(u,c,"Voice Generator"):
-        return
-    if c.user_data.get("index_wizard"):
-        await u.effective_message.reply_text("Finish the index request or use /indexcancel first.")
-        return
-    c.user_data.pop("font_until",None)
-    c.user_data.pop("ai_photo",None)
-    c.user_data["voice_until"]=time.time()+VOICE_TTL
-    c.user_data["voice_lang"]=language
-    await menu_reply(u,c,
-        f"🔊 {VOICE_LANGUAGES[language]} voice\n\nSend your text (up to {MAX_VOICE_TEXT} characters).\nExample: {'नमस्ते दोस्तों' if language=='hi' else 'Welcome to VIP Cinema'}.\nUse /voicecancel to close.",
-        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Back",callback_data="voicecancel")]]))
-
-
-async def voice_cancel(u,c):
-    if u.effective_chat.type!="private":
-        return
-    c.user_data.pop("voice_until",None)
-    c.user_data.pop("voice_lang",None)
-    if getattr(u,"callback_query",None):
-        await advanced_page(u,c)
-        return
-    await u.effective_message.reply_text("Voice mode closed.")
-
-
-async def voice_result(u,c,value,language):
-    if not await premium_tool_access(u,c,"Voice Generator"):
-        return
-    import io
-    try:
-        value=validate_voice(value,language)
-    except ValueError as exc:
-        await u.effective_message.reply_text(str(exc))
-        return
-    if time.monotonic()-c.user_data.get("voice_last",-1000)<8:
-        await u.effective_message.reply_text("Please wait a few seconds before creating another voice note.")
-        return
-    c.user_data["voice_last"]=time.monotonic()
-    try:
-        output=await asyncio.to_thread(synthesize_voice,value,language)
-    except (VoiceError,VoiceBusy):
-        await u.effective_message.reply_text("Voice generator is busy or unavailable. Try again shortly.")
-        return
-    c.user_data.pop("voice_until",None)
-    c.user_data.pop("voice_lang",None)
-    c.user_data.pop("font_until",None)
-    voice=io.BytesIO(output)
-    voice.name="voice.ogg"
-    await u.effective_message.reply_voice(
-        voice=voice,caption=f"🔊 {VOICE_LANGUAGES[language]} • Generated voice",
-        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔊 Create another voice",callback_data="voice")]]))
-
-
-async def voice_command(u,c):
-    if u.effective_chat.type!="private":
-        await u.effective_message.reply_text("Open the private bot and use /voice.")
-        return
-    if c.user_data.get("index_wizard"):
-        await u.effective_message.reply_text("Finish the index request or use /indexcancel first.")
-        return
-    args=list(c.args or [])
-    language=args.pop(0).lower() if args and args[0].lower() in VOICE_LANGUAGES else None
-    value=" ".join(args).strip()
-    if value:
-        c.user_data.pop("font_until",None)
-        c.user_data.pop("voice_until",None)
-        c.user_data.pop("voice_lang",None)
-        await voice_result(u,c,value,language or detect_language(value))
-    elif language:
-        await voice_choose(u,c,language)
-    else:
-        await voice_begin(u,c)
 
 
 async def myid(u,c):
@@ -5930,8 +5782,6 @@ def run_bot():
     app.add_handler(CommandHandler("makecode",makecode_command))
     app.add_handler(CommandHandler("font",font_command))
     app.add_handler(CommandHandler("fontcancel",font_cancel))
-    app.add_handler(CommandHandler("voice",voice_command))
-    app.add_handler(CommandHandler("voicecancel",voice_cancel))
     app.add_handler(CommandHandler("search",search))
     app.add_handler(CommandHandler("movies",search))
     app.add_handler(CommandHandler("reel",reel_command))
