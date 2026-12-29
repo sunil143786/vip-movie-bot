@@ -134,6 +134,72 @@ def pending_join(store,uid,target):
     store.state.replace_one({"_id":"join:"+str(uid)},{"_id":"join:"+str(uid),"target":target,"expire_at":datetime.now(timezone.utc)+timedelta(minutes=30)},upsert=True)
 def claim_join(store,uid,target):
     return store.state.find_one_and_delete({"_id":"join:"+str(uid),"target":target,"expire_at":{"$gt":datetime.now(timezone.utc)}})
+def fsub_request_key(cid,uid):
+    return f"fsubreq:{cid}:{uid}"
+
+def track_fsub_request(store,cid,uid,request_at):
+    if cid not in settings(store).get("fsub",[])[:5]:return False
+    # No invite URLs, names or bios are retained.
+    store.state.update_one({"_id":fsub_request_key(cid,uid)},
+        {"$set":{"channel":cid,"uid":uid,"request_at":request_at,
+                 "recorded_at":time.time(),"revision":secrets.token_hex(8)}},upsert=True)
+    return True
+
+def clear_joined_request(store,cid,uid,joined_at):
+    store.state.delete_one({"_id":fsub_request_key(cid,uid),"request_at":{"$lte":joined_at}})
+
+async def reset_fsub_requests(store,bot,cutoff):
+    """Decline only tracked, still-pending requests; never remove members."""
+    from telegram.error import BadRequest,RetryAfter
+    result={"reset":0,"resolved":0,"failed":0,"rate_limited":False}
+    channels=(await db(settings,store)).get("fsub",[])[:5]
+    if not channels:return result
+    permitted=[]
+    for cid in channels:
+        try:
+            member=await bot.get_chat_member(cid,bot.id)
+            if member.status=="creator" or (member.status=="administrator" and member.can_invite_users):
+                permitted.append(cid)
+        except RetryAfter:
+            result["rate_limited"]=True
+            return result
+        except Exception:pass
+    result["unavailable_channels"]=len(channels)-len(permitted)
+    if not permitted:return result
+    cursor="fsubreq:"
+    while True:
+        active=(await db(settings,store)).get("fsub",[])[:5]
+        allowed=[cid for cid in permitted if cid in active]
+        if not allowed:break
+        def batch():
+            return list(store.state.find({"_id":{"$regex":"^fsubreq:","$gt":cursor},
+                "channel":{"$in":allowed},"recorded_at":{"$lte":cutoff}}).sort("_id",1).limit(100))
+        rows=await db(batch)
+        if not rows:break
+        for row in rows:
+            cursor=row["_id"]
+            selector={"_id":cursor,"revision":row["revision"]}
+            if not await db(store.state.find_one,selector,{"_id":1}):continue
+            try:
+                ok=await bot.decline_chat_join_request(chat_id=row["channel"],user_id=row["uid"])
+                if not ok:result["failed"]+=1;continue
+                result["reset"]+=1
+            except RetryAfter:
+                result["rate_limited"]=True
+                return result
+            except BadRequest as exc:
+                msg=str(exc).casefold().replace("_"," ")
+                if any(v in msg for v in ("hide requester missing","request not found","user already participant","user already a participant","join request not found")):
+                    result["resolved"]+=1
+                else:
+                    result["failed"]+=1;continue
+            except Exception:
+                result["failed"]+=1;continue
+            finally:
+                await asyncio.sleep(.25)
+            await db(store.state.delete_one,selector)
+    return result
+
 def vip_reminder_rows(store,limit=15):
     at=now()
     return list(store.members.find({"expiry":{"$gt":at,"$lte":at+86400},"$expr":{"$ne":[{"$ifNull":["$reminded_expiry",0]},"$expiry"]}},{"expiry":1}).sort("expiry",1).limit(limit).max_time_ms(3000))
