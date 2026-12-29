@@ -28,7 +28,7 @@ def image_type(data):
     if data[:4]==b"RIFF" and data[8:12]==b"WEBP":return "image/webp"
     return None
 
-CSS="""
+CSS=mongo_stream.PLAYER_CSS+"""
 a{color:inherit;text-decoration:none}.header-tools{display:flex;gap:8px;align-items:center}.header-link{font-size:12px;color:var(--gold);font-weight:750}.notice{border:1px solid #63502e;background:#171923;padding:13px;border-radius:12px;margin:12px 0;color:#e8ddc5;font-size:13px;line-height:1.5}.auth-notice{font-size:11px;margin:10px 0}.primary,.secondary,.button,.vip-button{display:inline-block;text-align:center;cursor:pointer}.button{border:0;background:linear-gradient(120deg,#f9d77c,#e7b54f);color:#17130c;border-radius:10px;padding:11px 14px;font-size:13px;font-weight:750}.button:hover{filter:brightness(1.05)}.auth{max-width:470px;margin:20px auto;border:1px solid #62502e;background:#101722;border-radius:16px;padding:20px}.auth input:not([type=hidden]),main form:not(.search):not(#auth) input:not([type=hidden]){min-width:0;max-width:100%;border:1px solid #455065;border-radius:9px;background:#151d2b;color:white;padding:11px;font:inherit}.auth form{display:grid;gap:12px}.auth label{font-weight:650;font-size:13px}.error{color:#ffadb0;font-size:13px}.small{font-size:12px;color:#aab6ca}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:12px;margin:18px 0}.details.item{padding:15px;border-radius:10px;background:#151c2b;border:1px solid #343a45}.nav{display:flex;justify-content:space-between;gap:10px;margin-top:20px}.file-actions a{display:block;text-align:center;min-height:34px;border-radius:7px;font-weight:750;padding:8px 3px;font-size:11px}.tile img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;z-index:1}.tile img[hidden]{display:none}.brand{text-decoration:none}.auth-switch{display:block;text-align:center}.profile-actions{display:grid;gap:10px}.profile-actions>a,.profile-actions>form>button{width:100%}.profile-actions button{font-weight:750}.catalog-empty{padding:30px 12px;text-align:center;color:#9faac1}.royal-access .secondary{color:#f4d58c;text-decoration:none}.royal-home .tile{display:grid;place-items:center}.royal-home .item h3{margin:0 0 5px}.royal-home .file-actions a{overflow-wrap:anywhere}.live-status.static{color:#f2d18e}.live-status.static:before{background:#f2d18e;animation:none}.royal-nav{grid-template-columns:repeat(3,minmax(0,1fr))}@media(min-width:650px){.royal-nav{grid-template-columns:repeat(6,minmax(0,1fr))}}.track{padding:12px;background:#101722;border:1px solid #343a45;border-radius:10px;margin:12px 0}.track audio{width:100%;margin-top:12px}.music-hero{background-image:url("/cinema/cover-music.webp")}.auth-title em{font-style:normal;color:var(--gold)}
 """
 NOTICE="Database update: Old Neon website accounts are no longer active on this website. Purane users: Create New Account par jaakar new username aur password banayein. Old VIP access is not transferred automatically. Old records have not been deleted; contact support for previous VIP."
@@ -426,6 +426,47 @@ def register_routes(server,store,bot,base,stream=None):
             body+='</div>'
         body+=f'<form method="post"><input type="hidden" name="csrf" value="{member_csrf(req)}"><input type="hidden" name="action" value="{"remove" if saved else "save"}"><button class="secondary">{"Remove from watchlist" if saved else "⭐ Save to watchlist"}</button></form>'
         return response(body+'<p><a class="button" href="/cinema">Back</a></p>',user)
+    async def issue_player(req,user,doc):
+        # External apps have no browser cookies. Grant only this file and session.
+        raw=req.cookies.get(COOKIE if user==OWNER_ID else sid,"")
+        if not re.fullmatch(r"[a-f0-9]{64}",raw):return None
+        policy=await db(mf.settings,store)
+        enabled,epoch=mf.stream_policy(policy)
+        if not enabled:return None
+        token=secrets.token_urlsafe(32)
+        await db(store.state.insert_one,{"_id":"webplayer:"+digest(token),"user":user,
+            "session":digest(raw),"file":doc["_id"],"file_digest":digest(doc["file_id"]),
+            "stream_epoch":epoch,"expire_at":datetime.now(timezone.utc)+timedelta(seconds=mongo_stream.LINK_TTL)})
+        return token
+
+    async def player_authorize(req):
+        token=req.match_info["token"]
+        if not mongo_stream.TOKEN_RE.fullmatch(token):raise web.HTTPNotFound()
+        now=datetime.now(timezone.utc)
+        grant=await db(store.state.find_one,{"_id":"webplayer:"+digest(token),"expire_at":{"$gt":now}},max_time_ms=3000)
+        if not grant:raise web.HTTPNotFound(text="Private player link expired. Reopen the watch page.")
+        user=grant["user"]
+        if user==OWNER_ID:
+            owner=await db(store.state.find_one,{"_id":"ownersession:"+grant["session"],"expire_at":{"$gt":now}},max_time_ms=3000)
+            if not owner or not await db(store.state.find_one,{"_id":"owner:credential","version":owner["version"]},{"_id":1},max_time_ms=3000):raise web.HTTPForbidden()
+            row={"vip_expiry":mf.now()+86400}
+        else:
+            session=await db(sessions.find_one,{"_id":grant["session"],"user":user,"expires":{"$gt":now}},max_time_ms=3000)
+            if not session:raise web.HTTPForbidden(text="Session expired or signed out.")
+            row=await db(accounts.find_one,{"_id":user},{"vip_expiry":1,"verified_until":1,"banned":1},max_time_ms=3000)
+            if not row:raise web.HTTPForbidden()
+        policy=await db(mf.settings,store)
+        enabled,epoch=mf.stream_policy(policy)
+        if not enabled or epoch!=grant["stream_epoch"]:raise web.HTTPForbidden(text="Player link revoked.")
+        doc=await db(store.get_file,grant["file"])
+        if not doc or digest(doc["file_id"])!=grant["file_digest"] or not mongo_stream.eligible(doc["name"],doc["kind"],doc.get("file_size")):raise web.HTTPNotFound()
+        if mf.web_access_reason(policy,row,doc):raise web.HTTPForbidden(text="VIP or verification required.")
+        return doc["name"],doc["file_id"],doc["kind"],doc["file_size"]
+
+    async def external_player(req):
+        if not stream or not mongo_stream.mtproto_configured():raise web.HTTPServiceUnavailable()
+        return await stream.transfer(req,player_authorize)
+
     async def watch(req):
         if not stream or not mongo_stream.mtproto_configured():raise web.HTTPServiceUnavailable(text="Browser media not configured")
         user,doc=await website_media(req,screen=True)
@@ -434,7 +475,16 @@ def register_routes(server,store,bot,base,stream=None):
             await remember(user,ident,"watch_history")
             await db(store.files.update_one,{"_id":ident},{"$inc":{"web_views":1}})
         except Exception:pass
-        body=f'<h1>{esc(doc["name"])}</h1><video controls playsinline preload="metadata" style="width:100%;max-height:70vh;background:#000" src="/cinema/media/{ident}"></video><p><a class="button" href="/cinema/download/{ident}">Download file</a> <a class="button" href="/cinema">Back</a></p><p>Some formats require a compatible player.</p>'
+        stream.warm(doc["file_id"])
+        players=""
+        try:
+            origin=mongo_stream.browser_base()
+            token=await issue_player(req,user,doc) if origin else None
+            if token:
+                players=mongo_stream.player_controls(origin+mongo_stream.player_path("/cinema/player",token,doc["name"],doc["kind"]),doc["name"],doc["kind"])
+        except Exception:
+            players='<p class="notice">External player link unavailable. Browser playback is still available.</p>'
+        body=f'<h1>{esc(doc["name"])}</h1><video controls playsinline preload="none" style="width:100%;max-height:70vh;background:#000" src="/cinema/media/{ident}"></video>{players}<p><a class="button" href="/cinema/download/{ident}">Download file</a> <a class="button" href="/cinema">Back</a></p><p>Choose an installed player if the browser does not support this format.</p>'
         return response(body,user)
     async def stream_file(req):
         if not stream or not mongo_stream.mtproto_configured():raise web.HTTPServiceUnavailable()
@@ -558,6 +608,7 @@ def register_routes(server,store,bot,base,stream=None):
     server.router.add_post("/cinema/support",support)
     server.router.add_get("/cinema/watch/{ident}",watch)
     server.router.add_get("/cinema/media/{ident}",stream_file)
+    server.router.add_get("/cinema/player/{token}/video.{ext:mp4|m4v|webm|mkv|mov}",external_player)
     server.router.add_get("/cinema/download/{ident}",stream_file)
     server.router.add_get("/cinema/vip",vip_page)
     server.router.add_post("/cinema/vip",vip_page)

@@ -3,7 +3,7 @@ import sys
 import types
 import unittest
 from pathlib import Path
-from unittest.mock import Mock,patch
+from unittest.mock import Mock,patch,AsyncMock
 from types import SimpleNamespace as NS
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
@@ -308,5 +308,63 @@ class RestoreTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("Website access is free",await r.text())
                 r=await client.get("/cinema?mode=watchlist",headers=headers)
                 self.assertEqual(r.status,200)
+
+    async def test_external_player_cookie_free_but_revocable(self):
+        import mongo_stream as ms
+        import mongo_features as mf
+        import re
+        app=web.Application();store=test_store()
+        ident=file_id("test")
+        store.get_file=Mock(return_value={"_id":ident,"name":"Demo.mkv","kind":"video","access":"free","file_size":100,"file_id":"opaque"})
+        policy={}
+        grants={}
+        def state_find(query,*args,**kwargs):
+            k=query["_id"]
+            return policy if k=="settings" else grants.get(k)
+        store.state.find_one.side_effect=state_find
+        store.state.insert_one.side_effect=lambda r:grants.update({r["_id"]:r})
+        async def transfer(req,authorize):
+            name,_,_,size=await authorize(req)
+            return web.Response(text=f"{name}:{size}")
+        stream=NS(warm=Mock(),transfer=transfer)
+        with patch.dict(sys.modules,fake_pymongo()),patch.object(ms,"mtproto_configured",return_value=True),patch.object(ms,"browser_base",return_value="https://example.test"):
+            register_routes(app,store,NS(username="example_bot"),"https://example.test",stream)
+            async with TestClient(TestServer(app)) as client:
+                path="/cinema/watch/"+str(ident)
+                headers={"Cookie":"jk_cinema_new_session="+"a"*64}
+                r=await client.get(path,headers=headers)
+                self.assertEqual(r.status,200)
+                body=await r.text()
+                for value in ("MX Player","PLAYit","VLC","preload=\"none\""):self.assertIn(value,body)
+                url=re.search(r"/cinema/player/[A-Za-z0-9_-]{43}/video.mkv",body).group()
+                self.assertNotIn("a"*64,body)
+                self.assertEqual((await client.get(url)).status,200)
+                # Verification and protection changes must revoke access.
+                policy["verify_enabled"]=True
+                self.assertEqual((await client.get(url)).status,403)
+                policy.clear()
+                policy["stream_epoch"]=1
+                self.assertEqual((await client.get(url)).status,403)
+                policy.clear()
+                store.db["web_sessions_123"].find_one.return_value=None
+                self.assertEqual((await client.get(url)).status,403)
+                grants.clear()
+                self.assertEqual((await client.get(url)).status,404)
+    async def test_bot_player_page_and_range(self):
+        import mongo_stream as ms
+        service=ms.StreamService(None,None,1)
+        service.authorize=AsyncMock(return_value=("Demo.mkv","opaque","video",100))
+        service.warm=Mock()
+        token="a"*43
+        with patch.object(ms,"browser_base",return_value="https://example.test"):
+            r=await service.watch(NS(match_info={"token":token}))
+        self.assertIn("/media/"+token+"/video.mkv",r.text)
+        for label in ("MX Player","PLAYit","VLC"):self.assertIn(label,r.text)
+        service.warm.assert_called_once_with("opaque")
+        self.assertEqual(ms.byte_range("bytes=20-49",100),(20,49,True))
+        async def chunks(fid,offset,limit):
+            yield bytes(range(100))
+        got=b"".join([x async for x in ms.range_chunks(NS(stream_media=chunks),"opaque",100,20,49)])
+        self.assertEqual(got,bytes(range(20,50)))
 
 if __name__=="__main__":unittest.main()

@@ -1506,6 +1506,7 @@ async def serve(app,base,secret):
     if mongo_stream.mtproto_configured():
         server.router.add_get("/watch/{token}",STREAM.watch)
         server.router.add_get("/media/{token}",STREAM.transfer)
+        server.router.add_get("/media/{token}/video.{ext:mp4|m4v|webm|mkv|mov}",STREAM.transfer)
         server.router.add_get("/download/{token}",STREAM.transfer)
     runner=web.AppRunner(server,access_log=None,shutdown_timeout=5)
     loop=asyncio.get_running_loop()
