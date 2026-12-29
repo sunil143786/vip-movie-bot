@@ -231,10 +231,12 @@ async def pay_menu(u,c):
     rows=([[btn("📲 BHARATPE QR • MANUAL APPROVAL","pay:rupees",style="success")]] if enabled else [])+[[btn("⭐ TELEGRAM STARS","pay:plans",style="success")],
           [btn("🧾 Previous BharatPe receipt / UTR","pay:receipt")],
           [btn("🎟️ Redeem Code","extra:coupon")],
-          [btn("🏷️ Discount Coupon","extra:coupon"),btn("👑 My VIP","vipstatus",style="success")],
+          [btn("👑 My VIP","vipstatus",style="success")],
           [btn("🎁 Free Trial","extra:trial",style="success")],
           [btn("💬 Payment Help","pay:help"),btn("‹ Back","home",style="success")]]
-    if admin(u):rows.append([btn("⚙️ PAYMENT ADMIN","pay:admin",style="success")])
+    if admin(u):
+        if not enabled:rows.append([btn("📲 BHARATPE QR • OWNER PREVIEW","pay:botpreview")])
+        rows.append([btn("⚙️ PAYMENT ADMIN","pay:admin",style="success")])
     await panel(u,c,"👑 𝐕𝐈𝐏 • 𝐏𝐀𝐘𝐌𝐄𝐍𝐓 𝐂𝐋𝐔𝐁\n━━━━━━━━━━━━━━━━\n💎 Verification-free access\n⚡ Premium tools\n\n⭐ Telegram Stars: automatic activation\n🧾 BharatPe: manual receipt approval\n\n💳 𝐂𝐇𝐎𝐎𝐒𝐄 𝐏𝐀𝐘𝐌𝐄𝐍𝐓 𝐌𝐄𝐓𝐇𝐎𝐃",rows)
 
 def plan_rows(plans,kind):
@@ -282,7 +284,7 @@ async def stars_menu(u,c):
     rows=plan_rows(await work(mf.plans,STORE,"stars"),"stars")
     text="⭐ 𝐓𝐄𝐋𝐄𝐆𝐑𝐀𝐌 𝐒𝐓𝐀𝐑𝐒 • 𝐕𝐈𝐏\n━━━━━━━━━━━━━━━━\nChoose your VIP plan. D = days.\nOne-time payment • No automatic renewal.\nVIP activates after confirmed payment."
     if not rows:text+="\n\nPlans currently unavailable. Contact payment support."
-    await panel(u,c,text,rows+[[btn("🏷️ Discount Coupon","extra:coupon"),btn("💬 Payment Help","pay:help")],[btn("‹ Back to Payment Methods","plans")]])
+    await panel(u,c,text,rows+[[btn("💬 Payment Help","pay:help")],[btn("‹ Back to Payment Methods","plans")]])
 
 async def receipt_menu(u,c,selected=None):
     c.user_data.pop("receipt_until",None)
@@ -339,6 +341,8 @@ async def payments_callback(u,c,d):
         rows=await work(mf.receipt_status,STORE,uid)
         text="📋 PAYMENT STATUS\n\n"+("\n".join(f"₹{r['price']} • {r['days']} days • {r['status'].upper()}" for r in rows) or "No previous receipts submitted.")
         await panel(u,c,text,[[btn("👑 MY VIP","vipstatus"),btn("💬 SUPPORT","pay:help")],back_panel("plans")])
+    elif d=="pay:botpreview" and admin(u):await bot_payment_qr(u,c)
+    elif d=="pay:webpreview" and admin(u):await payment_qr(u,c)
     elif d=="pay:pending" and admin(u):await pending_receipts(u,c)
     elif d=="pay:webpending" and admin(u):await pending_receipts(u,c,True)
     elif d=="pay:admin" and admin(u):
@@ -374,7 +378,7 @@ async def payment_admin(u,c):
     amount=await work(mf.stars_price,STORE)
     fid,enabled=await work(mf.website_qr,STORE)
     botfid,bot_enabled=await work(mf.bot_qr,STORE)
-    await panel(u,c,f"⚙️ PAYMENT ADMIN\n\nMonthly Stars price: {amount or 'Not configured'}\nBot QR: {'Configured' if botfid else 'Missing'} • {'ON' if bot_enabled else 'OFF'}\nWebsite QR: {'Configured' if fid else 'Missing'}\nWebsite checkout: {'ON' if enabled else 'OFF'}\n\n/setstars PLAN AMOUNT — Bot Stars prices\n/setwebprice PLAN AMOUNT — Website prices\n/setprice PLAN AMOUNT — Bot rupee prices\n/botpaymentqr — Preview bot QR\n/botcheckout — Bot checkout status and policy warning\n/payments — Bot receipts\n/webpayments — Website receipts\n/paymentqr — Preview website QR\nSend the QR photo with caption /setpaymentqr\n/webcheckout on|off — Website checkout only",[[btn("📋 BOT RECEIPTS","pay:pending",style="success"),btn("📋 WEBSITE RECEIPTS","pay:webpending")],back_panel("plans")])
+    await panel(u,c,f"⚙️ PAYMENT ADMIN\n\nMonthly Stars price: {amount or 'Not configured'}\nBot QR: {'Configured' if botfid else 'Missing'} • {'ON' if bot_enabled else 'OFF'}\nWebsite QR: {'Configured' if fid else 'Missing'}\nWebsite checkout: {'ON' if enabled else 'OFF'}\n\n/setstars PLAN AMOUNT — Bot Stars prices\n/setwebprice PLAN AMOUNT — Website prices\n/setprice PLAN AMOUNT — Bot rupee prices\n/botpaymentqr — Preview bot QR\n/botcheckout — Bot checkout status and policy warning\n/payments — Bot receipts\n/webpayments — Website receipts\n/paymentqr — Preview website QR\nSend the QR photo with caption /setpaymentqr\n/webcheckout on|off — Website checkout only",[[btn("📋 BOT RECEIPTS","pay:pending",style="success"),btn("📋 WEBSITE RECEIPTS","pay:webpending")],[btn("📲 BOT QR PREVIEW","pay:botpreview"),btn("📲 WEBSITE QR","pay:webpreview")],back_panel("plans")])
 
 async def payment_qr(u,c):
     if not admin(u):return
@@ -388,7 +392,7 @@ async def bot_payment_qr(u,c):
     if not admin(u):return
     fid,enabled=await work(mf.bot_qr,STORE)
     if not fid:
-        await u.effective_message.reply_text("Send the bot merchant QR photo privately with caption /setbotpaymentqr.");return
+        await u.effective_message.reply_text("Bot QR missing. Send your real merchant QR photo with caption /setbotpaymentqr. Owner preview only.");return
     try:await u.effective_message.reply_photo(fid,caption="Bot BharatPe QR • Admin preview only.\nCheckout: "+("ON" if enabled else "OFF")+"\nConfirm the displayed merchant recipient.",protect_content=True)
     except Exception:await u.effective_message.reply_text("QR unavailable. Send the QR with caption /setbotpaymentqr.")
 

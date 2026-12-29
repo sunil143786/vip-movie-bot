@@ -27,6 +27,14 @@ class PaymentsRestore(unittest.IsolatedAsyncioTestCase):
         rows=env["panel"].await_args.args[3]
         self.assertIn(("⭐ TELEGRAM STARS","pay:plans"),rows[0])
         self.assertIn(("🧾 Previous BharatPe receipt / UTR","pay:receipt"),rows[1])
+        self.assertNotIn("Discount Coupon",str(rows))
+        self.assertNotIn("pay:botpreview",str(rows))
+        await env["stars_menu"](NS(),ctx)
+        self.assertNotIn("Discount Coupon",str(env["panel"].await_args.args[3]))
+        env["admin"]=lambda _:True
+        await env["pay_menu"](NS(),ctx)
+        self.assertIn("pay:botpreview",str(env["panel"].await_args.args[3]))
+        env["admin"]=lambda _:False
         await env["rupee_menu"](NS(),ctx)
         self.assertIn("OFF",env["panel"].await_args.args[2])
         env["STORE"].state.find_one.return_value={"bot_qr_file_id":"abc","bot_qr_enabled":True}
