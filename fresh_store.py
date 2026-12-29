@@ -58,11 +58,11 @@ class Store:
         if not result.acknowledged:raise RuntimeError("Unacknowledged catalogue write")
         return list(result.upserted_ids.values())
 
-    def search(self,query,offset=0):
-        match=mongo_filter("all",query,{},True)
+    def search(self,query,offset=0,selections=None):
+        match=mongo_filter("all",query,selections or {},True)
         if not match: return [],0
         total=self.files.count_documents(match,maxTimeMS=5000)
-        rows=list(self.files.find(match,{"name":1,"access":1}).sort("_id",-1).skip(offset).limit(8).max_time_ms(5000))
+        rows=list(self.files.find(match,{"name":1,"access":1,"file_size":1}).sort("_id",-1).skip(offset).limit(8).max_time_ms(5000))
         return rows,total
 
     def get_file(self,ident):
