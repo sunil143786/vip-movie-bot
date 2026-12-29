@@ -21,7 +21,6 @@ EXAMPLES = {
     "coupon": ("[CODE]", "/coupon VC-0123456789ABCDEF", "Sample only. Use your issued VC coupon; Stars payment is required."),
     "utr": ("PLAN UTR", "/utr month YOUR_12_DIGIT_UTR", "Use your actual previous receipt. Plans: week, month, 2month, quarter, 6month, year. Do not submit sample numbers."),
     "font": ("[TEXT]", "/font Jaynath VIP", ""),
-    "voice": ("[hi/en] [TEXT]", "/voice hi नमस्ते दोस्तों", "hi = Hindi, en = English."),
     "ban": ("USER_ID", "/ban 123456789", "Replace the sample with the intended user's real ID."),
     "unban": ("USER_ID", "/unban 123456789", "Replace the sample with the user's real ID."),
     "setwelcome": ("TEXT", "/setwelcome Welcome to VIP Cinema!", "Changes the welcome text."),
