@@ -40,8 +40,6 @@ MEMBER_SECTIONS = (
     ("🎨 Premium tools", (
         ("font", "[TEXT]", "Stylish Unicode fonts"),
         ("fontcancel", "", "Exit font mode"),
-        ("voice", "[hi/en] [TEXT]", "Hindi or English text-to-speech"),
-        ("voicecancel", "", "Exit voice mode"),
     )),
     ("📚 Personal tools & help", (
         ("watchlist", "", "Manage saved movies / favourites"),
@@ -206,7 +204,7 @@ def owner_command_menu(primary_owner=True):
     # Telegram limits each menu scope to 100; retain the new commands and primary actions.
     # /commands still shows EVERY registered command, including less-used commands/aliases.
     commands=command_menu(MEMBER_SECTIONS)+command_menu(admin_sections(primary_owner))
-    secondary={"redeploy","help","allcommands","movies","fontcancel","voicecancel","supportcancel","verifystages","setskip","verifyresetme","logtest","indexcancel"}
+    secondary={"redeploy","help","allcommands","movies","fontcancel","supportcancel","verifystages","setskip","verifyresetme","logtest","indexcancel"}
     primary=[entry for entry in commands if entry[0] not in secondary]
     return (primary+[entry for entry in commands if entry[0] in secondary])[:100]
 
@@ -259,7 +257,6 @@ def features_text():
         "✅ VIP expiry reminders (24 hours)\n\n"
         "🎨 PREMIUM TOOLS\n"
         "✅ Stylish Fonts (copyable Unicode)\n"
-        "✅ Hindi / English voice generation\n\n"
         "👤 MEMBER TOOLS\n"
         "✅ Watchlist / saved movies\n"
         "✅ Private History\n"
