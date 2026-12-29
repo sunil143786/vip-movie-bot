@@ -299,7 +299,7 @@ def register_routes(server,store,bot,base,stream=None):
             # Notify the owner; if delivery fails /payments still lists it.
             try:
                 from telegram import InlineKeyboardMarkup,InlineKeyboardButton
-                await bot.send_message(int(os.environ["ADMIN_ID"]),f"🧾 Website payment request • ₹{quote['price']} • {quote['days']} days\nAccount: {user}\nUTR: {data['utr']}\nVerify actual funds before approval.",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Approve",callback_data="pay:approve:"+key,style="success"),InlineKeyboardButton("Reject",callback_data="pay:reject:"+key,style="danger")]]))
+                await bot.send_message(int(os.environ["ADMIN_ID"]),f"🧾 Website payment request • ₹{quote['price']} • {quote['days']} days\nAccount: {user}\nUTR: {data['utr']}\nVerify actual funds before approval.",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Approve",callback_data="pay:webapprove:"+key,style="success"),InlineKeyboardButton("Reject",callback_data="pay:webreject:"+key,style="danger")]]))
             except Exception:pass
             return response("<h1>Receipt submitted</h1><p>VIP activates only after the owner checks actual payment.</p><a class='button' href='/cinema'>Back</a>",user)
         from zoneinfo import ZoneInfo
