@@ -302,15 +302,19 @@ def register_routes(server,store,bot,base,stream=None):
             return response("<h1>Receipt submitted</h1><p>VIP activates only after the owner checks actual payment.</p><a class='button' href='/cinema'>Back</a>",user)
         from zoneinfo import ZoneInfo
         expiry=datetime.fromtimestamp(row["vip_expiry"],ZoneInfo("Asia/Kolkata")).strftime("%d %b %Y, %I:%M %p IST") if active else ""
-        body=f'<h1>💎 JK Cinema VIP</h1><div class="notice"><h2>30 days • ₹99</h2><p>{"Active until "+esc(expiry) if active else "Not active"}</p><p>Skip verification • One-time purchase</p></div>' 
-        if enabled:
-            body+='<h2>📲 BharatPe QR • Manual approval</h2><img style="max-width:240px;width:100%;background:white;border:8px solid white;border-radius:10px" src="/cinema/paymentqr" alt="Payment QR unavailable" onerror="this.hidden=true;this.nextElementSibling.hidden=false"><p hidden class="error">QR unavailable. Do not pay until the owner restores the correct QR.</p><p>Check the displayed recipient and exact ₹99 amount before paying. Enter the actual 12-digit UTR. Never share your UPI PIN or OTP.</p><form method="post"><input name="utr" pattern="[0-9]{12}" inputmode="numeric" minlength="12" maxlength="12" required placeholder="12-digit UTR"><button>Submit for approval</button></form>'
-        else:body+='<p>Website checkout is currently unavailable. Contact support.</p>'
+        body=f'<section class="vip-ticket-modal" style="max-width:560px;margin:20px auto;border:1px solid #9b773d;border-radius:16px;background:#101722;--ticket-dark:#101722"><div class="modal-head"><h2>VIP Membership</h2></div><p class="notice">{"Active until "+esc(expiry) if active else "Not active"} · Website VIP</p>'
+        if req.query.get("plan")=="month" and enabled:
+            body+='<div class="ticket-pay-view"><h2>📲 BharatPe payment</h2><div class="payment-ticket"><div class="payment-duration"><strong>30 Day</strong><span>VIP Plan</span></div><strong class="payment-amount">₹99</strong></div><div class="payment-qr"><img class="qr" style="max-width:240px;width:100%;background:white;border:8px solid white;border-radius:10px" src="/cinema/paymentqr" alt="Payment QR unavailable" onload="document.getElementById(\'pay-submit\').disabled=false" onerror="this.hidden=true;this.nextElementSibling.hidden=false"><p hidden class="error">QR unavailable. Do not pay until the owner restores the correct QR.</p></div><ol class="payment-steps"><li>Check the merchant recipient and pay exactly ₹99.</li><li>Enter the actual 12-digit UTR / RRN.</li><li>Wait for admin approval. Never share your UPI PIN or OTP.</li></ol><form class="payform" method="post"><label>Payment UTR / RRN<input name="utr" pattern="[0-9]{12}" inputmode="numeric" minlength="12" maxlength="12" required placeholder="Enter 12-digit UTR"></label><button id="pay-submit" class="primary" disabled>SUBMIT FOR APPROVAL</button></form><a class="button" href="/cinema/vip">‹ Back to plans</a></div>'
+        else:
+            body+='<div class="ticket-view"><div class="notice">💎 No shortlink verification · Watch &amp; download · One-time payment</div><h3 class="ticket-heading">Choose plan</h3><div class="ticket-list"><div class="gold-ticket"><div class="ticket-duration"><span class="ticket-icon">▣</span><div class="ticket-label"><strong>Monthly VIP</strong><small>30 days</small></div></div><strong class="ticket-price">₹99</strong>'
+            body+= '<a class="ticket-choose" href="/cinema/vip?plan=month">Choose</a>' if enabled else '<span class="ticket-choose">Unavailable</span>'
+            body+='</div></div></div>'
+            if not enabled:body+='<p>Website QR payment is not enabled. Contact the administrator.</p>'
         receipts=await db(lambda:list(store.state.find({"_id":{"$regex":"^utr:"},"web_user":user},{"status":1,"created":1,"days":1,"price":1}).sort("created",-1).limit(5)))
         if receipts:
             body+="<h2>Payment status</h2>"+"".join(f'<div class="notice">₹{r["price"]} · {r["days"]} days · {esc(r["status"].upper())}</div>' for r in receipts)
         body+='<p><a class="button" href="https://t.me/Mr_JkDev" rel="noopener noreferrer">Payment support</a></p>'
-        return response(body+"<p><a class='button' href='/cinema'>Back</a></p>",user)
+        return response(body+"<p><a class='button' href='/cinema'>Back</a></p></section>",user)
     async def paymentqr(req):
         await account(req)
         fid,enabled=await db(mf.website_qr,store)
