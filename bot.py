@@ -6,6 +6,8 @@ import httpx
 from urllib.parse import urlparse
 import logging
 import psycopg
+from psycopg_pool import PoolTimeout, PoolClosed, TooManyRequests
+from threading import Lock
 import asyncio
 import json
 from functools import partial
@@ -133,6 +135,26 @@ async def redeploy_callback(u,c):
 
 async def capture_error(u,c):
     err=c.error
+    if isinstance(err, DatabaseUnavailable):
+        # Stop subsequent handlers too: access checks must never fail open.
+        try:
+            chat=getattr(u,"effective_chat",None)
+            message=getattr(u,"effective_message",None)
+            callback=getattr(u,"callback_query",None)
+            if getattr(message,"successful_payment",None):
+                await message.reply_text("Payment received but account update is temporarily unavailable. Keep your receipt, do not pay again, and use /paysupport.")
+            elif callback:
+                try:
+                    await callback.answer("Database temporarily unavailable. Please try again shortly.",show_alert=True)
+                except Exception:
+                    if getattr(chat,"type",None)=="private" and message:
+                        await message.reply_text("Database temporarily unavailable. Please try again shortly.")
+            elif getattr(chat,"type",None)=="private" and message:
+                await message.reply_text("⚠️ Database temporarily unavailable. Please try again shortly.")
+            # Ordinary group chat must not receive repeated outage notices.
+        except Exception:
+            logging.debug("Database outage notice delivery unavailable")
+        raise ApplicationHandlerStop
     logging.error("Unhandled bot error",exc_info=(type(err),err,err.__traceback__) if err else None)
 
 INDEX_CHANNEL = os.getenv("INDEX_CHANNEL_ID","").strip()
@@ -224,18 +246,89 @@ DB_POOL=None
 SEARCH_CACHE=SearchCache()
 
 
+class DatabaseUnavailable(RuntimeError):
+    """A transient database failure; never silently return empty or allowed data."""
+
+
+class DatabaseGate:
+    """Thread-safe bounded outage backoff with a single recovery probe."""
+    def __init__(self, clock=time.monotonic):
+        self.clock=clock
+        self.lock=Lock()
+        self.generation=0
+        self.failures=0
+        self.retry_at=0.0
+        self.probing=False
+
+    def admit(self):
+        with self.lock:
+            if self.failures:
+                if self.probing or self.clock()<self.retry_at:
+                    raise DatabaseUnavailable("Database retry is cooling down")
+                self.probing=True
+                return (self.generation,True)
+            return (self.generation,False)
+
+    def failed(self,ticket):
+        with self.lock:
+            if ticket[0]!=self.generation:
+                return
+            self.failures+=1
+            self.generation+=1
+            self.retry_at=self.clock()+min(120,15*2**min(self.failures-1,3))
+            self.probing=False
+            logging.warning("Database unavailable; bounded retry cooldown active")
+
+    def completed(self,ticket):
+        with self.lock:
+            if ticket[1] and ticket[0]==self.generation:
+                self.failures=0
+                self.retry_at=0.0
+                self.probing=False
+                self.generation+=1
+                logging.info("Database connection recovered")
+
+    def status(self):
+        with self.lock:
+            return ("RECOVERING" if self.probing else
+                    "COOLDOWN • "+str(max(0,int(self.retry_at-self.clock()+0.999)))+"s" if self.failures else "READY")
+
+
+DB_GATE=DatabaseGate()
+
+
 def sql(query, args=()):
-    # A pooled connection commits or rolls back on leaving the context, then is reused.
-    connection=DB_POOL.connection() if DB_POOL is not None else psycopg.connect(os.environ["DATABASE_URL"],sslmode="require")
-    with connection as db:
-        with db.cursor() as cur:
-            # No bind parameters: use unparameterized execution so SQL percent
-            # signs (e.g. LIKE patterns or migration blocks) remain literal.
-            if args:
-                cur.execute(query, args)
-            else:
-                cur.execute(query)
-            rows=cur.fetchall() if cur.description else []
+    # Never replay a write automatically: its commit outcome may be uncertain.
+    ticket=DB_GATE.admit()
+    try:
+        connection=DB_POOL.connection() if DB_POOL is not None else psycopg.connect(
+            os.environ["DATABASE_URL"],sslmode="require",connect_timeout=5)
+        with connection as db:
+            with db.cursor() as cur:
+                if args:
+                    cur.execute(query, args)
+                else:
+                    cur.execute(query)
+                rows=cur.fetchall() if cur.description else []
+    except (PoolTimeout,PoolClosed) as exc:
+        DB_GATE.failed(ticket)
+        raise DatabaseUnavailable("Database connection unavailable") from exc
+    except TooManyRequests as exc:
+        # A saturated pool is not proof of a database outage.
+        if ticket[1]:
+            DB_GATE.failed(ticket)
+        raise DatabaseUnavailable("Database is busy") from exc
+    except psycopg.OperationalError as exc:
+        if not exc.sqlstate or exc.sqlstate.startswith("08"):
+            DB_GATE.failed(ticket)
+            raise DatabaseUnavailable("Database connection interrupted") from exc
+        DB_GATE.completed(ticket)
+        raise
+    except BaseException:
+        # A statement/constraint error is not an outage; release a probe.
+        DB_GATE.completed(ticket)
+        raise
+    DB_GATE.completed(ticket)
     # Only invalidate after the transaction successfully commits.
     SEARCH_CACHE.after_write(query)
     return rows
@@ -2412,8 +2505,14 @@ async def fsub_worker(app):
 
 
 async def buttons(u,c):
+    from telegram.error import BadRequest
     q=u.callback_query
-    await q.answer()
+    try:
+        await q.answer()
+    except BadRequest as exc:
+        if "query is too old" in str(exc).lower() or "query id is invalid" in str(exc).lower():
+            return
+        raise
     uid=u.effective_user.id
     d=q.data
     if isinstance(d,str) and d.startswith(koyeb_deploy.PREFIX):
@@ -4955,8 +5054,22 @@ async def delete_worker(app):
     while True:
         try:
             await chat_cleanup.drain_due(db_query,app.bot,CLEANUP_EXCLUDED,(BadRequest,Forbidden))
+        except DatabaseUnavailable:
+            pass  # Shared DB gate logs outages once per recovery attempt.
         except Exception:
             logging.warning("Auto delete worker error")
+        if DB_GATE.status()!="READY":
+            now=time.monotonic()
+            last=app.bot_data.get("_db_outage_notice")
+            if last is None or now-last>=1800:
+                app.bot_data["_db_outage_notice"]=now
+                try:
+                    await asyncio.wait_for(app.bot.send_message(ADMIN,
+                        "⚠️ JK • DATABASE ALERT\nDatabase connection unavailable. Automatic bounded retries are active. Check Neon usage and /load."),timeout=5)
+                except Exception:
+                    logging.debug("Database alert delivery unavailable")
+        else:
+            app.bot_data.pop("_db_outage_notice",None)
         await asyncio.sleep(10)
 
 def backup_payload():
@@ -5545,6 +5658,7 @@ async def load_command(u,c):
         f"Telegram update queue: {pending}\n"
         f"Search: {search.get('active',0)}/{SEARCH_QUERY_SLOTS} active • {search.get('waiting',0)} waiting\n"
         f"DB pool: {pool.get('pool_available','?')}/{pool.get('pool_size','?')} available • {pool.get('requests_waiting','?')} waiting\n"
+        f"DB retry gate: {DB_GATE.status()}\n"
         f"Browser transfers: {streams}\n"
         f"Reel jobs: {len(c.bot_data.get('_reel_jobs',{}).get('active',()))}\n"
         f"Index running: {'YES' if c.bot_data.get('index_running') else 'NO'}\n"
@@ -5593,7 +5707,7 @@ async def group_clone_command(u,c):
 def main():
     from psycopg_pool import ConnectionPool
     global DB_POOL
-    DB_POOL=ConnectionPool(os.environ["DATABASE_URL"],kwargs={"sslmode":"require","prepare_threshold":None,"connect_timeout":10},min_size=2,max_size=6,timeout=15,max_idle=120,max_lifetime=900,open=True)
+    DB_POOL=ConnectionPool(os.environ["DATABASE_URL"],kwargs={"sslmode":"require","prepare_threshold":None,"connect_timeout":5},min_size=1,max_size=4,timeout=5,max_waiting=12,max_idle=120,max_lifetime=900,reconnect_timeout=60,open=True)
     try:
         DB_POOL.wait(timeout=30)
         run_bot()
