@@ -28,6 +28,29 @@ class FeaturesTests(unittest.IsolatedAsyncioTestCase):
             bot.get_chat_member.side_effect=RuntimeError("Unavailable")
             self.assertEqual(await mf.access_reason(s,bot,123),"join_config")
 
+    async def test_pending_request_satisfies_only_its_own_channel_and_user(self):
+        store=NS(state=Mock(),users=Mock(),active_vip=Mock(return_value=False))
+        store.users.find_one.return_value=None
+        recorded={"fsubreq:-1001:123":{"_id":"fsubreq:-1001:123"}}
+        policy={"fsub":[-1001,-1002],"verify_enabled":False}
+        store.state.find_one.side_effect=lambda q,*a,**kw:policy if q["_id"]=="settings" else recorded.get(q["_id"])
+        bot=NS(get_chat_member=AsyncMock(return_value=NS(status="left")),approve_chat_join_request=AsyncMock())
+        with patch.dict(os.environ,{"ADMIN_ID":"999","AUTH_CHANNEL":"","AUTH_CHANNEL_ID":"","AUTH_CHANNEL_LINK":""}):
+            self.assertEqual(await mf.access_reason(store,bot,123),"join")
+            recorded["fsubreq:-1002:123"]={"_id":"fsubreq:-1002:123"}
+            self.assertIsNone(await mf.access_reason(store,bot,123))
+            self.assertEqual(await mf.access_reason(store,bot,124),"join")
+            self.assertEqual(await mf.access_reason(store,bot,123,{"access":"vip"}),"vip")
+            policy["verify_enabled"]=True
+            self.assertEqual(await mf.access_reason(store,bot,123),"verify")
+            policy["verify_enabled"]=False
+            bot.get_chat_member.return_value=NS(status="kicked")
+            self.assertEqual(await mf.access_reason(store,bot,123),"join")
+            bot.get_chat_member.return_value=NS(status="left")
+            recorded.pop("fsubreq:-1001:123")
+            self.assertEqual(await mf.access_reason(store,bot,123),"join")
+            bot.approve_chat_join_request.assert_not_awaited()
+
     async def test_env_delreq_uses_same_channels(self):
         s=NS(state=Mock())
         s.state.find_one.return_value={}
