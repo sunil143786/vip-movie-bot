@@ -126,6 +126,33 @@ class RestoreTests(unittest.IsolatedAsyncioTestCase):
             r=await client.get("/cinema",headers=headers)
             self.assertNotIn("VERIFY FREE ACCESS",await r.text())
 
+    async def test_softurl_website_callback_stays_on_site(self):
+        from fresh_web import digest
+        from unittest.mock import MagicMock
+        app=web.Application();store=test_store()
+        store.state.find_one.return_value={"verify_enabled":True,"verify_hours":12}
+        accounts=store.db["web_accounts_123"]
+        accounts.update_one.return_value.modified_count=1
+        with patch.dict(sys.modules,fake_pymongo()):
+            register_routes(app,store,NS(username="example_bot"),"https://example.test/webhook")
+        async with TestClient(TestServer(app)) as client:
+            headers={"Cookie":"jk_cinema_new_session="+"a"*64,"Origin":"https://example.test"}
+            transport=MagicMock()
+            transport.__aenter__.return_value=MagicMock()
+            http_response=transport.__aenter__.return_value.get.return_value.__aenter__.return_value
+            http_response.status=200
+            http_response.json=AsyncMock(return_value={"status":"success","shortenedUrl":"https://softurl.in/example"})
+            with patch("aiohttp.ClientSession",return_value=transport),patch.dict("os.environ",{"SOFTURL_API":"fake","WEB_SOFTURL_API":""}),patch("fresh_web.secrets.token_urlsafe",return_value="x"*32):
+                r=await client.post("/cinema/verify",data={"csrf":digest("member-action:"+"a"*64)},headers=headers,allow_redirects=False)
+            self.assertEqual(r.status,303)
+            self.assertEqual(r.headers["Location"],"https://softurl.in/example")
+            self.assertEqual(transport.__aenter__.return_value.get.call_args.kwargs["params"]["url"],"https://example.test/cinema/verifyreturn/"+"x"*32)
+            with patch("fresh_web.mf.event_log",AsyncMock()):
+                r=await client.get("/cinema/verifyreturn/"+"x"*32,headers=headers,allow_redirects=False)
+            self.assertEqual(r.status,303)
+            self.assertEqual(r.headers["Location"],"/cinema")
+            self.assertEqual(accounts.update_one.call_args.args[0]["_id"],"demo")
+
     async def test_payment_plan_and_owner_login(self):
         app=web.Application();store=test_store()
         store.state.find_one.return_value={"web_qr_file_id":"abc","web_qr_enabled":True}
@@ -233,7 +260,17 @@ class RestoreTests(unittest.IsolatedAsyncioTestCase):
             r=await client.get("/cinema/music",headers=headers)
             self.assertEqual(r.status,200)
             r=await client.get("/cinema/vip",headers=headers,allow_redirects=False)
-            self.assertEqual(r.headers["Location"],"/cinema/owner#my-vip")
+            self.assertEqual(r.status,200)
+            self.assertIn("Choose plan",await r.text())
+            with patch("fresh_web.mf.website_qr",return_value=("abc",True)):
+                r=await client.get("/cinema/vip?plan=week",headers=headers)
+                self.assertEqual(r.status,200)
+                body=await r.text()
+                self.assertIn("BharatPe payment",body)
+                self.assertIn('/cinema/paymentqr',body)
+                self.assertIn('name="csrf"',body)
+                self.assertIn('name="utr"',body)
+                self.assertEqual(store.state.insert_one.call_args.args[0]["user"],mongo_owner.OWNER_ID)
             r=await client.post("/cinema/owner",headers=headers,data={"action":"logout","csrf":"bad"},allow_redirects=False)
             self.assertEqual(r.status,403)
             r=await client.post("/cinema/owner",headers=headers,data={"action":"logout","csrf":"owner-csrf"},allow_redirects=False)
