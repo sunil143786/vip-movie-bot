@@ -92,8 +92,8 @@ class Store:
     def set_job_control(self,job,paused):
         self.state.update_one({"_id":"index","job_key":job},{"$set":{"resume_enabled":False,"paused":bool(paused)}})
 
-    def schedule_delete(self,chat,mid,due):
-        self.deletes.update_one({"_id":f"{chat}:{mid}"},{"$set":{"chat":chat,"mid":mid,"due":due}},upsert=True)
+    def schedule_delete(self,chat,mid,due,kind="group"):
+        self.deletes.update_one({"_id":f"{chat}:{mid}"},{"$set":{"chat":chat,"mid":mid,"due":due,"kind":kind}},upsert=True)
 
     def history_state(self,query,args=()):
         """Only the explicitly permitted operations of the existing history worker."""

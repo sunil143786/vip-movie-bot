@@ -27,7 +27,7 @@ async def access_reason(store,bot,uid,doc=None):
     if not owner(uid):
         if policy.get("maintenance"):return "maintenance"
         if await db(store.users.find_one,{"_id":uid,"banned":True}):return "banned"
-        for cid in policy.get("fsub",[])[:5]:
+        for cid in (policy.get("fsub",[])[:5] if policy.get("fsub_enabled",True) else []):
             try:
                 member=await bot.get_chat_member(cid,uid)
                 if member.status not in ("member","administrator","creator") and not (member.status=="restricted" and member.is_member):return "join"
@@ -72,9 +72,77 @@ def trial(store,uid):
     except DuplicateKeyError:return False
 def set_pref(store,fields):
     store.state.update_one({"_id":"settings"},{"$set":fields},upsert=True)
+def stream_policy(config):
+    return bool(config.get("stream_enabled",True) and not config.get("protect_files",False)),int(config.get("stream_epoch",0))
+def stream_switch(store,field,enabled):
+    if field not in ("stream_enabled","protect_files"):raise ValueError("Invalid setting")
+    # Changing either control revokes all prior browser tokens without deleting catalogue data.
+    store.state.update_one({"_id":"settings"},{"$set":{field:bool(enabled)},"$inc":{"stream_epoch":1}},upsert=True)
+def web_access_reason(policy,account,doc=None,when=None):
+    at=now() if when is None else when
+    if policy.get("maintenance"):return "maintenance"
+    if account.get("banned"):return "banned"
+    if policy.get("web_free_mode",False):return None
+    vip=account.get("vip_expiry",0)>at
+    if doc and doc.get("access")=="vip" and not vip:return "vip"
+    if policy.get("verify_enabled") and not vip and account.get("verified_until",0)<=at:return "verify"
+    return None
+def web_trial(store,user):
+    accounts=store.db["web_accounts_"+store.files.name.removeprefix("files_")]
+    result=accounts.update_one({"_id":user,"trial_used":{"$ne":True},"banned":{"$ne":True}},
+        [{"$set":{"vip_expiry":{"$add":[{"$max":[{"$ifNull":["$vip_expiry",0]},now()]},300]},"trial_used":True}}])
+    return bool(result.modified_count)
+def list_add(store,uid,field,ident):
+    if field not in ("history","watchlist"):raise ValueError("Unknown list")
+    store.users.update_one({"_id":uid},[{"$set":{field:{"$slice":[{"$concatArrays":[[ident],{"$filter":{"input":{"$ifNull":["$"+field,[]]},"as":"item","cond":{"$ne":["$$item",ident]}}}]},30]}}}],upsert=True)
+def list_remove(store,uid,field,ident):
+    if field not in ("history","watchlist"):raise ValueError("Unknown list")
+    store.users.update_one({"_id":uid},{"$pull":{field:ident}})
+def list_files(store,uid,field):
+    if field not in ("history","watchlist"):raise ValueError("Unknown list")
+    row=store.users.find_one({"_id":uid},{field:1}) or {}
+    ids=row.get(field,[])[:30]
+    docs={r["_id"]:r for r in store.files.find({"_id":{"$in":ids}},{"name":1,"access":1}).max_time_ms(3000)}
+    return [docs[i] for i in ids if i in docs]
+def coming_add(store,date,title):
+    from datetime import date as date_type
+    date_type.fromisoformat(date)
+    title=title.strip()
+    if not 2<=len(title)<=150:raise ValueError("Title: 2–150 characters")
+    key="coming:"+secrets.token_hex(6)
+    store.state.insert_one({"_id":key,"date":date,"title":title})
+    return key
+def coming_rows(store):
+    from zoneinfo import ZoneInfo
+    today=datetime.now(ZoneInfo("Asia/Kolkata")).date().isoformat()
+    return list(store.state.find({"_id":{"$regex":"^coming:"},"date":{"$gte":today}},{"date":1,"title":1}).sort("date",1).limit(15))
+def coming_remove(store,key):
+    if not re.fullmatch(r"coming:[0-9a-f]{12}",key):raise ValueError("Invalid coming-soon ID")
+    return bool(store.state.delete_one({"_id":key}).deleted_count)
+def member_feedback(store,uid,text,kind):
+    if kind not in ("feedback","ticket"):raise ValueError("Unknown feedback type")
+    text=text.strip()
+    if not 2<=len(text)<=500:raise ValueError("Text: 2–500 characters")
+    if store.state.find_one({"_id":{"$regex":"^(feedback|ticket):"},"uid":uid,"created":{"$gt":now()-60}}):return None
+    key=kind+":"+secrets.token_hex(8)
+    store.state.insert_one({"_id":key,"uid":uid,"text":text,"created":now(),"status":"open"})
+    return key
+def cleanup_policy(config):
+    return bool(config.get("private_cleanup",False)),max(1,min(1440,int(config.get("cleanup_minutes",10))))
+def pending_join(store,uid,target):
+    if not re.fullmatch(r"(?:f_[0-9]{18}|batch_[0-9a-f]{12})",target):return
+    store.state.replace_one({"_id":"join:"+str(uid)},{"_id":"join:"+str(uid),"target":target,"expire_at":datetime.now(timezone.utc)+timedelta(minutes=30)},upsert=True)
+def claim_join(store,uid,target):
+    return store.state.find_one_and_delete({"_id":"join:"+str(uid),"target":target,"expire_at":{"$gt":datetime.now(timezone.utc)}})
+def vip_reminder_rows(store,limit=15):
+    at=now()
+    return list(store.members.find({"expiry":{"$gt":at,"$lte":at+86400},"$expr":{"$ne":[{"$ifNull":["$reminded_expiry",0]},"$expiry"]}},{"expiry":1}).sort("expiry",1).limit(limit).max_time_ms(3000))
+def claim_reminder(store,uid,expiry):
+    return bool(store.members.update_one({"_id":uid,"expiry":expiry,"reminded_expiry":{"$ne":expiry}},{"$set":{"reminded_expiry":expiry}}).modified_count)
 def setup(store):
     # Add indexes only, never delete old/new data.
     store.state.create_index("expire_at",expireAfterSeconds=0)
+    store.members.create_index("expiry")
     store.state.create_index("charge",unique=True,partialFilterExpression={"charge":{"$type":"string"}})
 # Original six plan defaults recovered from price_settings.py in the old bot.
 PLANS=(("week","7 days",7,9,10),("month","1 month",30,29,30),
