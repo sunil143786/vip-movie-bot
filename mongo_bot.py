@@ -46,7 +46,7 @@ ADMIN_COMMANDS=[
     ("indexresume","Resume index"),("indexstop","Stop index"),("channels","Index channels"),
     ("channelremove","Disable index source"),("autoindexon","Enable new file indexing"),("autoindexoff","Pause new file indexing"),
     ("addvip","Grant VIP: user ID and days"),("removevip","Remove VIP"),("members","Membership counts"),
-    ("payments","Pending payment approvals"),("setstars","Configure Stars plans"),("setprice","Configure old receipt plans"),("setwebprice","Configure website plans"),("paymentqr","Preview website QR"),
+    ("payments","Pending payment approvals"),("setstars","Configure Stars plans"),("setprice","Configure shared rupee plans"),("setwebprice","Configure shared rupee plans"),("paymentqr","Preview website QR"),
     ("webcheckout","Website QR checkout on/off"),("ownerpasscode","Set website owner passcode"),
     ("webmembers","Website members"),("webvip","Grant website VIP"),("webremovevip","Remove website VIP"),
     ("verifyon","Enable verification"),("verifyoff","Disable verification"),("verifystatus","Verification status"),
@@ -313,7 +313,7 @@ async def payment_admin(u,c):
     if not admin(u):return
     amount=await work(mf.stars_price,STORE)
     fid,enabled=await work(mf.website_qr,STORE)
-    await panel(u,c,f"⚙️ PAYMENT ADMIN\n\nMonthly Stars price: {amount or 'Not configured'}\nWebsite QR: {'Configured' if fid else 'Missing'}\nWebsite checkout: {'ON' if enabled else 'OFF'}\n\n/setstars PLAN AMOUNT — Bot Stars prices\n/setwebprice PLAN AMOUNT — Website prices\n/setprice PLAN AMOUNT — Previous payment prices\n/payments — Review pending receipts\n/paymentqr — Preview website QR\nSend the QR photo with caption /setpaymentqr\n/webcheckout on|off — Website checkout only",[[btn("📋 PENDING RECEIPTS","pay:pending",style="success")],back_panel("plans")])
+    await panel(u,c,f"⚙️ PAYMENT ADMIN\n\nMonthly Stars price: {amount or 'Not configured'}\nWebsite QR: {'Configured' if fid else 'Missing'}\nWebsite checkout: {'ON' if enabled else 'OFF'}\n\n/setstars PLAN AMOUNT — Bot Stars prices\n/setwebprice PLAN AMOUNT — Shared rupee prices\n/setprice PLAN AMOUNT — Same rupee prices\n/payments — Review pending receipts\n/paymentqr — Preview website QR\nSend the QR photo with caption /setpaymentqr\n/webcheckout on|off — Website checkout only",[[btn("📋 PENDING RECEIPTS","pay:pending",style="success")],back_panel("plans")])
 
 async def payment_qr(u,c):
     if not admin(u):return
@@ -467,7 +467,7 @@ async def feature_command(u,c):
             if args:await work(mf.change_prices,STORE,kind,args if len(args)!=1 or kind!="stars" else ["month",args[0]])
             rows=await work(mf.plans,STORE,kind)
             unit="⭐ " if kind=="stars" else "₹"
-            await m.reply_text("VIP prices • "+kind+"\n"+"\n".join(f"{key}: {days} days • {unit}{price}" for key,_,days,price in rows)+"\nUse /"+command+" PLAN PRICE or six prices in order.");return
+            await m.reply_text("VIP prices • "+("Telegram Stars" if kind=="stars" else "Shared rupee plans (website and receipt menu)")+"\n"+"\n".join(f"{key}: {days} days • {unit}{price}" for key,_,days,price in rows)+"\nUse /"+command+" PLAN PRICE or six prices in order.");return
         elif command in ("ban","unban"):
             target=int(args[0])
             if target==ADMIN:raise ValueError("Cannot ban owner")

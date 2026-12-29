@@ -88,8 +88,11 @@ def plans(store,kind):
         if kind=="stars" and key=="month":
             default=config.get("stars_month",os.getenv("VIP_STARS_PRICE") or stars)
         try:
-            price=int(config.get(f"{kind}_price_{key}",default))
-            duration=int(config.get(f"web_days_{key}",days)) if kind=="web" else days
+            # Website and rupee plan menus share the same owner-set amount.
+            # Existing bot INR settings win; preserve a previously saved website price if no bot price exists.
+            raw=config.get(f"inr_price_{key}",config.get(f"web_price_{key}",default)) if kind in ("inr","web") else config.get(f"{kind}_price_{key}",default)
+            price=int(raw)
+            duration=int(config.get(f"web_days_{key}",days)) if kind in ("web","inr") else days
         except (ValueError,TypeError):continue
         if 1<=price<=(10000 if kind=="stars" else 1000000) and 1<=duration<=3650:
             rows.append((key,label,duration,price))
@@ -108,6 +111,8 @@ def change_prices(store,kind,args):
     amounts=list(map(int,values));maximum=10000 if kind=="stars" else 1000000
     if any(not (1 if kind=="stars" else 0)<=v<=maximum for v in amounts):raise ValueError("Price out of range")
     fields={f"{kind}_price_{k}":v for k,v in zip(keys,amounts)}
+    if kind in ("web","inr"):
+        fields={f"{currency}_price_{k}":v for k,v in zip(keys,amounts) for currency in ("inr","web")}
     if len(args)==3:
         if not args[2].isascii() or not args[2].isdecimal() or len(args[2])>4 or not 1<=int(args[2])<=3650:raise ValueError("Duration: 1–3650 days")
         fields[f"web_days_{keys[0]}"]=int(args[2])

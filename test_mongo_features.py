@@ -31,7 +31,14 @@ class FeaturesTests(unittest.IsolatedAsyncioTestCase):
     def test_price_update_separate_currencies(self):
         s=NS(state=Mock());s.state.find_one.return_value={}
         mf.change_prices(s,"web",["month","45","31"])
-        self.assertEqual(s.state.update_one.call_args.args[1]["$set"],{"web_price_month":45,"web_days_month":31})
+        self.assertEqual(s.state.update_one.call_args.args[1]["$set"],{"web_price_month":45,"inr_price_month":45,"web_days_month":31})
+    def test_shared_rupee_price_keeps_stars_separate(self):
+        s=NS(state=Mock());s.state.find_one.return_value={"inr_price_week":21,"web_price_week":9,"stars_price_week":12}
+        self.assertEqual(mf.plan(s,"web","week")[3],21)
+        self.assertEqual(mf.plan(s,"inr","week")[3],21)
+        self.assertEqual(mf.plan(s,"stars","week")[3],12)
+        mf.change_prices(s,"inr",["week","25"])
+        self.assertEqual(s.state.update_one.call_args.args[1]["$set"],{"web_price_week":25,"inr_price_week":25})
     def test_order_checks_currency_and_user(self):
         s=NS(state=Mock())
         self.assertFalse(mf.valid_order(s,1,"jk_"+"a"*22,75,"INR"))
