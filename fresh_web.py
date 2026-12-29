@@ -211,8 +211,7 @@ def register_routes(server,store,bot,base,stream=None):
     async def vip_page(req):
         user,row=await account(req)
         active=row.get("vip_expiry",0)>mf.now()
-        qr=os.getenv("BHARATPE_QR_FILE_ID","").strip()
-        enabled=os.getenv("BHARATPE_CHECKOUT","").lower()=="on" and bool(re.fullmatch(r"[A-Za-z0-9_-]{1,1024}",qr))
+        qr,enabled=await db(mf.website_qr,store)
         if req.method=="POST":
             if not enabled:raise web.HTTPForbidden()
             if req.headers.get("Origin","").rstrip("/")!=base.rstrip("/"):raise web.HTTPForbidden()
@@ -226,16 +225,21 @@ def register_routes(server,store,bot,base,stream=None):
                 await bot.send_message(int(os.environ["ADMIN_ID"]),f"🧾 Website payment request • ₹99\nAccount: {user}\nUTR: {data['utr']}\nVerify actual funds before approval.",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Approve",callback_data="pay:approve:"+key,style="success"),InlineKeyboardButton("Reject",callback_data="pay:reject:"+key,style="danger")]]))
             except Exception:pass
             return response("<h1>Receipt submitted</h1><p>VIP activates only after the owner checks actual payment.</p><a class='button' href='/cinema'>Back</a>",user)
-        body=f'<h1>💎 VIP • 30 days</h1><p>{"Active" if active else "Not active"} · ₹99</p>'
+        from zoneinfo import ZoneInfo
+        expiry=datetime.fromtimestamp(row["vip_expiry"],ZoneInfo("Asia/Kolkata")).strftime("%d %b %Y, %I:%M %p IST") if active else ""
+        body=f'<h1>💎 JK Cinema VIP</h1><div class="notice"><h2>30 days • ₹99</h2><p>{"Active until "+esc(expiry) if active else "Not active"}</p><p>Skip verification • One-time purchase</p></div>' 
         if enabled:
-            body+='<img style="max-width:240px;width:100%" src="/cinema/paymentqr" alt="Payment QR"><p>Check the recipient and exact amount before paying. Enter the actual 12-digit UTR. Never share your UPI PIN or OTP.</p><form method="post"><input name="utr" pattern="[0-9]{12}" inputmode="numeric" minlength="12" maxlength="12" required placeholder="12-digit UTR"><button>Submit for approval</button></form>'
+            body+='<h2>📲 BharatPe QR • Manual approval</h2><img style="max-width:240px;width:100%;background:white;border:8px solid white;border-radius:10px" src="/cinema/paymentqr" alt="Payment QR unavailable" onerror="this.hidden=true;this.nextElementSibling.hidden=false"><p hidden class="error">QR unavailable. Do not pay until the owner restores the correct QR.</p><p>Check the displayed recipient and exact ₹99 amount before paying. Enter the actual 12-digit UTR. Never share your UPI PIN or OTP.</p><form method="post"><input name="utr" pattern="[0-9]{12}" inputmode="numeric" minlength="12" maxlength="12" required placeholder="12-digit UTR"><button>Submit for approval</button></form>'
         else:body+='<p>Website checkout is currently unavailable. Contact support.</p>'
+        receipts=await db(lambda:list(store.state.find({"_id":{"$regex":"^utr:"},"web_user":user},{"status":1,"created":1,"days":1,"price":1}).sort("created",-1).limit(5)))
+        if receipts:
+            body+="<h2>Payment status</h2>"+"".join(f'<div class="notice">₹{r["price"]} · {r["days"]} days · {esc(r["status"].upper())}</div>' for r in receipts)
+        body+='<p><a class="button" href="https://t.me/Mr_JkDev" rel="noopener noreferrer">Payment support</a></p>'
         return response(body+"<p><a class='button' href='/cinema'>Back</a></p>",user)
     async def paymentqr(req):
         await account(req)
-        if os.getenv("BHARATPE_CHECKOUT","").lower()!="on":raise web.HTTPNotFound()
-        fid=os.getenv("BHARATPE_QR_FILE_ID","").strip()
-        if not re.fullmatch(r"[A-Za-z0-9_-]{1,1024}",fid):raise web.HTTPNotFound()
+        fid,enabled=await db(mf.website_qr,store)
+        if not enabled:raise web.HTTPNotFound()
         try:
             f=await asyncio.wait_for(bot.get_file(fid),timeout=8)
             if not f.file_size or f.file_size>MAX_THUMB:raise ValueError()
