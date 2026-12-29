@@ -102,7 +102,8 @@ class RestoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(koyeb_deploy.reserve(data,now=2))
     def test_menu_commands_are_registered(self):
         tree=ast.parse(Path("mongo_bot.py").read_text())
-        assignments={i.targets[0].id:ast.literal_eval(i.value) for i in tree.body if isinstance(i,ast.Assign) and isinstance(i.targets[0],ast.Name) and i.targets[0].id in ("MEMBER_COMMANDS","ADMIN_COMMANDS","GROUP_COMMANDS")}
+        from mongo_commands import MEMBER_COMMANDS, ADMIN_COMMANDS, GROUP_COMMANDS
+        assignments={"member":MEMBER_COMMANDS,"admin":ADMIN_COMMANDS,"group":GROUP_COMMANDS}
         main=next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=="main")
         strings={n.value for n in ast.walk(main) if isinstance(n,ast.Constant) and isinstance(n.value,str)}
         for commands in assignments.values():
