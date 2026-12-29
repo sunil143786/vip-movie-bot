@@ -5,6 +5,10 @@ import os
 import secrets
 import time
 from urllib.parse import urlparse
+from html import escape
+from datetime import datetime
+from zoneinfo import ZoneInfo
+from search_filters import FILTERS, filter_label
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.error import BadRequest, Forbidden, RetryAfter
 from telegram.ext import Application, CommandHandler, CallbackQueryHandler, MessageHandler, filters
@@ -17,6 +21,7 @@ ADMIN=int(os.environ["ADMIN_ID"])
 STORE=None
 INDEX_LOCK=asyncio.Lock()
 SEARCH_SLOTS=asyncio.Semaphore(3)
+BATCH_SLOTS=asyncio.Semaphore(2)
 
 async def work(fn,*args):
     return await asyncio.to_thread(fn,*args)
@@ -45,6 +50,34 @@ async def start(u,c):
         return
     uid=u.effective_user.id
     await work(STORE.touch,uid)
+    if c.args and c.args[0].startswith("batch_"):
+        token=c.args[0][6:]
+        data=c.bot_data.get("pages",{}).get(token)
+        if not data or data[0]<=time.monotonic():
+            await u.message.reply_text("This result page expired. Search again.")
+            return
+        if BATCH_SLOTS.locked():
+            await u.message.reply_text("Please try again shortly.")
+            return
+        async with BATCH_SLOTS:
+            if c.user_data.get("batch_busy"):
+                await u.message.reply_text("A batch is already being delivered.")
+                return
+            c.user_data["batch_busy"]=True
+            try:
+                skipped=0
+                for ident in data[7][:8]:
+                    doc=await work(STORE.get_file,ident)
+                    if not doc or (doc.get("access")!="free" and uid!=ADMIN and not await work(STORE.active_vip,uid)):
+                        skipped+=1
+                        continue
+                    method=c.bot.send_video if doc["kind"]=="video" else c.bot.send_document
+                    key="video" if doc["kind"]=="video" else "document"
+                    await method(chat_id=uid,**{key:doc["file_id"]},caption=doc["name"][:1000])
+                    await asyncio.sleep(.4)
+                if skipped:await u.message.reply_text(f"{skipped} unavailable or VIP-only files skipped.")
+            finally:c.user_data.pop("batch_busy",None)
+        return
     if c.args and c.args[0].startswith("f_"):
         value=c.args[0][2:]
         if value.isascii() and value.isdigit() and len(value)==18:
@@ -59,42 +92,196 @@ async def start(u,c):
             key="video" if doc["kind"]=="video" else "document"
             await method(chat_id=uid,**{key:doc["file_id"]},caption=doc["name"][:1000])
             return
-    await u.message.reply_text("👑 JK VIP CINEMA\n\nSend a movie or series name to search.\nFresh MongoDB catalogue • authorized files only.\nVIP access is granted by the administrator.\nWebsite update: Please create a new account with a new username. Old website accounts are not connected.",
-        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("👥 Add Group",url=f"https://t.me/{c.bot.username}?startgroup=start")],[InlineKeyboardButton("💎 VIP status",callback_data="vipstatus"),InlineKeyboardButton("ℹ️ About",callback_data="about")],[InlineKeyboardButton("🎬 JK Cinema Website",url=website_url()+"/cinema")]]))
+    await show_home(u,c)
 
-async def search_results(m,c,query,offset=0,edit=False):
+def btn(text,action=None,url=None,style="primary"):
+    return InlineKeyboardButton(text,callback_data=action,url=url,style=style)
+
+def markup(rows):
+    return InlineKeyboardMarkup(rows)
+
+def home_menu(c):
+    return markup([
+        [btn("👥 ADD GROUP",url=f"https://t.me/{c.bot.username}?startgroup=start",style="success"),btn("💎 GET VIP","plans",style="success")],
+        [btn("⚙️ FEATURES","features"),btn("⚡ ADVANCED","advanced")],
+        [btn("🎬 JK CINEMA",url=website_url()+"/cinema",style="success"),btn("🎞️ REELS","reelmenu")],
+        [btn("ℹ️ ABOUT","about"),btn("💬 SUPPORT","support",style="success")],
+    ])
+
+def back_panel(target="home"):
+    return [btn("🔙 BACK",target,style="success")]
+
+async def panel(u,c,text,rows,html=False):
+    kwargs={"reply_markup":markup(rows),"parse_mode":"HTML" if html else None,"disable_web_page_preview":True}
+    m=u.effective_message
+    if u.callback_query:
+        try:
+            await m.edit_text(text,**kwargs)
+            return
+        except BadRequest as exc:
+            if "message is not modified" in str(exc).lower():return
+    await m.reply_text(text,**kwargs)
+
+async def show_home(u,c):
+    hour=datetime.now(ZoneInfo("Asia/Kolkata")).hour
+    greeting="GOOD MORNING ☀️" if hour<12 else "GOOD AFTERNOON 🌤️" if hour<17 else "GOOD EVENING 🌆" if hour<21 else "GOOD NIGHT 🌙"
+    name=escape((u.effective_user.first_name or "Member")[:80])
+    text=(f'👑 <b>Jai Shree Krishna, <a href="tg://user?id={u.effective_user.id}">{name}</a>!</b>\n'
+          f"✨ {greeting}\n\n<b>🎬 VIP CINEMA CLUB</b>\n\n"
+          "🔎 Send a Movie or Series name.\n"
+          "⚡ Download eligible files in Telegram.\n"
+          "💎 VIP • Exclusive access.\n"
+          "👥 Add the bot to your group.")
+    await panel(u,c,text,home_menu(c).inline_keyboard,True)
+
+async def menu_action(u,c,d):
+    if u.effective_chat.type!="private":return
+    if d=="home":
+        await show_home(u,c);return
+    if d in ("plans","vipstatus"):
+        uid=u.effective_user.id
+        vip=await work(STORE.active_vip,uid)
+        await panel(u,c,"💎 VIP CINEMA CLUB\n\n"+("✅ VIP ACTIVE" if vip else "VIP not active.")+"\n\nPlan: ₹99 / month.\nContact support for access. Online payment is temporarily unavailable.",
+                    [[btn("💬 CONTACT SUPPORT","support",style="success")],back_panel()]);return
+    if d=="features":
+        rows=[]
+        if admin(u):rows.append([btn("🛡️ ADMIN PANEL","ui:admin",style="success")])
+        rows.extend([[btn("👤 MEMBER COMMANDS","ui:member")],[btn("👥 GROUP COMMANDS","ui:group")],back_panel()])
+        await panel(u,c,"⚙️ JK • COMMAND CENTER\n\nChoose a command category.",rows);return
+    if d=="advanced":
+        await panel(u,c,"⚡ ADVANCED FEATURES\n\nChoose an option.",[
+            [btn("🔎 SEARCH","ui:search"),btn("💎 VIP STATUS","vipstatus",style="success")],
+            [btn("📊 STATS","about:stats"),btn("🆔 MY ID","ui:myid")],
+            [btn("💬 SUPPORT","support",style="success")],back_panel()]);return
+    if d=="about":
+        await panel(u,c,f"👑 JK CINEMA CLUB • ABOUT\n\n🚩 जय श्री राम 🚩\n\n🤖 BOT: @{c.bot.username}\n👨‍💻 OWNER: MR JK ⚡\n🛠 TEAM: JK Support\n🐍 LIBRARY: Python • PTB • Pyrofork\n🗃 DATABASE: MongoDB\n☁️ HOSTING: Koyeb",
+            [[btn("📜 DISCLAIMER","about:disclaimer")],[btn("👨‍💻 OWNER SUPPORT","support",style="success"),btn("📊 STATS","about:stats")],back_panel()]);return
+    if d=="about:disclaimer":
+        await panel(u,c,"📜 JK CINEMA • DISCLAIMER\n\nOnly access content you are authorized to receive. Respect creators' rights. Never share passwords, OTPs or payment PINs.",
+                   [[btn("💬 SUPPORT","support",style="success")],back_panel("about")]);return
+    if d=="about:stats":
+        n=await work(STORE.files.count_documents,{})
+        await panel(u,c,f"📊 JK CINEMA • STATS\n\nIndexed files: {n:,}",[back_panel("about")]);return
+    if d=="support":
+        await panel(u,c,"💬 JK SUPPORT\n\nContact the owner for account, VIP or catalogue issues.",
+            [[btn("👨‍💻 CONTACT OWNER",url="https://t.me/Mr_JkDev",style="success")],back_panel()]);return
+    if d=="reelmenu":
+        await panel(u,c,"🎞️ REELS\n\nReels service is temporarily unavailable during the database migration.",[back_panel()]);return
+    if d=="ui:member":
+        await panel(u,c,"👤 MEMBER COMMANDS\n\n/start — Main menu\n/search TITLE — Search files\n/myid — Telegram ID\n/help — Commands",[back_panel("features")]);return
+    if d=="ui:group":
+        await panel(u,c,"👥 GROUP COMMANDS\n\nSend a movie or series name to search.\n/search TITLE — Search files",[back_panel("features")]);return
+    if d=="ui:admin" and admin(u):
+        await panel(u,c,"🛡️ BOT ADMIN COMMANDS\n\n/index — Index files\n/indexstatus — Index status\n/indexpause — Pause\n/indexresume — Resume\n/indexstop — Stop\n/channels — List channels\n/channelremove ID — Disable source\n/addvip UID DAYS — Grant VIP\n/removevip UID — Remove VIP",[back_panel("features")]);return
+    if d=="ui:search":
+        await panel(u,c,"🔎 Send a movie or series name to search.",[back_panel("advanced")]);return
+    if d=="ui:myid":
+        await panel(u,c,f"🆔 Your Telegram ID: {u.effective_user.id}",[back_panel("advanced")]);return
+
+
+def size_label(size):
+    if not isinstance(size,(int,float)) or size<=0:return ""
+    for label,div in (("GB",1024**3),("MB",1024**2),("KB",1024)):
+        if size>=div:return f"[{size/div:.1f} {label}] "
+    return f"[{size} B] "
+
+def page_controls(token,offset,total,selections,username=None):
+    def filt(k,label):
+        field=FILTERS[k][0]
+        value=selections.get(field,"all")
+        return btn(label if value=="all" else f"{label}: {filter_label(k,value)}",f"sf:{token}:{k}:0")
+    rows=[[filt("lg","🎭 CHOOSE LANGUAGE")],
+          [filt("ql","✨ QUALITY"),filt("yr","📅 YEAR")],
+          [filt("sn","🍿 SEASON"),filt("ep","🎬 EPISODE")]]
+    if total and username:rows.append([btn("♻️ SEND ALL (PAGE)",url=f"https://t.me/{username}?start=batch_{token}")])
+    nav=[]
+    if offset:nav.append(btn("≪ PREV",f"pg:{token}:prev"))
+    nav.append(btn(f"PAGE {offset//8+1}/{max(1,(total+7)//8)}",f"sj:{token}:0",style="success"))
+    if offset+8<total:nav.append(btn("NEXT ≫",f"pg:{token}:next"))
+    rows.extend([nav,[btn("🎬 MOVIE APP LINK",url=website_url()+"/cinema",style="success")]])
+    return rows
+
+async def search_results(m,c,query,offset=0,edit=False,selections=None):
     query=query.strip()[:150]
     if not query:return
+    selections=dict(selections or {})
     async with SEARCH_SLOTS:
-        rows,total=await work(STORE.search,query,offset)
-    if not rows:
-        if edit:await m.edit_text("No more files found.")
-        else:await m.reply_text("No files found in the new database. Try another title.")
+        rows,total=await work(STORE.search,query,offset,selections)
+    if not rows and not edit:
+        response=await m.reply_text("❌ No files found. Try another movie or series name.")
+        if m.chat.type in ("group","supergroup"):
+            await work(STORE.schedule_delete,response.chat_id,response.message_id,int(time.time())+600)
+            try:await m.delete()
+            except (BadRequest,Forbidden):pass
         return
-    keys=[]
-    for r in rows:
-        label=("💎 " if r.get("access")=="vip" else "🎬 ")+r["name"][:55]
-        keys.append([InlineKeyboardButton(label,url=f"https://t.me/{c.bot.username}?start=f_{r['_id']}",style="primary")])
-    # A small bounded in-memory page cache; links themselves are permanent.
     now=time.monotonic()
     pages=c.bot_data.setdefault("pages",{})
     for k,v in list(pages.items()):
-        if v[0]<now: pages.pop(k,None)
+        if v[0]<now:pages.pop(k,None)
     while len(pages)>=300:pages.pop(next(iter(pages)))
     token=secrets.token_hex(6)
-    pages[token]=(now+600,query,m.chat_id,offset)
-    nav=[]
-    if offset:nav.append(InlineKeyboardButton("≪ Prev",callback_data=f"pg:{token}:prev"))
-    if offset+8<total:nav.append(InlineKeyboardButton("Next ≫",callback_data=f"pg:{token}:next"))
-    if nav:keys.append(nav)
-    text=f"🔎 Results for: {query}\n{offset+1}–{min(offset+8,total)} of {total}"
-    if edit:await m.edit_text(text,reply_markup=InlineKeyboardMarkup(keys))
+    text=f"<b>🔎 RESULTS FOR: {escape(query)}</b>\n\n"
+    for i,r in enumerate(rows,offset+1):
+        label=escape(size_label(r.get("file_size"))+r["name"][:360])
+        text+=f'{"💎" if r.get("access")=="vip" else "♻️"} <a href="https://t.me/{c.bot.username}?start=f_{r["_id"]}">{label} ({i})</a>\n\n'
+    text+=f"<b>{offset+1 if total else 0}–{min(offset+8,total)} / {total}</b>" if rows else "No matching files. Change or reset the filters."
+    kwargs={"reply_markup":markup(page_controls(token,offset,total,selections,c.bot.username)),"parse_mode":"HTML","disable_web_page_preview":True}
+    if edit:
+        await m.edit_text(text,**kwargs)
+        result=m
     else:
-        result=await m.reply_text(text,reply_markup=InlineKeyboardMarkup(keys))
-        if m.chat.type in ("group","supergroup"):
-            await work(STORE.schedule_delete,result.chat_id,result.message_id,int(time.time())+600)
-            try:await m.delete()
-            except (BadRequest,Forbidden):pass
+        result=await m.reply_text(text,**kwargs)
+    pages[token]=(now+600,query,result.chat_id,offset,selections,result.message_id,total,tuple(r["_id"] for r in rows))
+    if not edit and m.chat.type in ("group","supergroup"):
+        await work(STORE.schedule_delete,result.chat_id,result.message_id,int(time.time())+600)
+        try:await m.delete()
+        except (BadRequest,Forbidden):pass
+
+async def filter_page(q,c,token,data,kind,page):
+    if kind not in FILTERS:return
+    values=FILTERS[kind][2]
+    page=max(0,min(page,(len(values)-1)//18))
+    current=data[4].get(FILTERS[kind][0],"all")
+    choices=[btn(("✅ " if v==current else "")+filter_label(kind,v),f"sv:{token}:{kind}:{v}",style="success" if v==current else "primary") for v in values[page*18:page*18+18]]
+    rows=[choices[i:i+3] for i in range(0,len(choices),3)]
+    nav=[]
+    if page:nav.append(btn("≪ PREV",f"sf:{token}:{kind}:{page-1}"))
+    if (page+1)*18<len(values):nav.append(btn("NEXT ≫",f"sf:{token}:{kind}:{page+1}"))
+    if nav:rows.append(nav)
+    rows.append([btn("🔙 BACK",f"pg:{token}:same",style="success")])
+    await q.message.edit_reply_markup(reply_markup=markup(rows))
+
+async def search_callback(q,c,d):
+    bits=d.split(":")
+    if len(bits)<3:return
+    action,token=bits[:2]
+    data=c.bot_data.get("pages",{}).get(token)
+    if not data or data[0]<=time.monotonic() or data[2]!=q.message.chat_id or data[5]!=q.message.message_id:
+        return
+    query,offset,selections,total=data[1],data[3],data[4],data[6]
+    if action=="pg" and len(bits)==3 and bits[2] in ("next","prev","same"):
+        new=max(0,offset+({"next":8,"prev":-8,"same":0}[bits[2]]))
+        if new>=total and new!=0:return
+        await search_results(q.message,c,query,new,True,selections)
+    elif action=="sf" and len(bits)==4 and bits[3].isdigit():
+        await filter_page(q,c,token,data,bits[2],int(bits[3]))
+    elif action=="sv" and len(bits)==4 and bits[2] in FILTERS and bits[3] in FILTERS[bits[2]][2]:
+        selected={**selections,FILTERS[bits[2]][0]:bits[3]}
+        await search_results(q.message,c,query,0,True,selected)
+    elif action=="sj" and len(bits)==3 and bits[2].isdigit():
+        pages=max(1,(total+7)//8)
+        p=min(int(bits[2]),(pages-1)//18)
+        choices=[btn(str(i+1),f"sp:{token}:{i}",style="success" if i==offset//8 else "primary") for i in range(p*18,min(p*18+18,pages))]
+        rows=[choices[i:i+3] for i in range(0,len(choices),3)]
+        nav=[]
+        if p:nav.append(btn("≪ PREV",f"sj:{token}:{p-1}"))
+        if (p+1)*18<pages:nav.append(btn("NEXT ≫",f"sj:{token}:{p+1}"))
+        if nav:rows.append(nav)
+        rows.append([btn("🔙 BACK",f"pg:{token}:same",style="success")])
+        await q.message.edit_reply_markup(reply_markup=markup(rows))
+    elif action=="sp" and len(bits)==3 and bits[2].isdigit():
+        new=int(bits[2])*8
+        if new<total or new==0:await search_results(q.message,c,query,new,True,selections)
 
 async def search(u,c):
     m=u.effective_message
@@ -162,16 +349,10 @@ async def callback(u,c):
     try:await q.answer()
     except BadRequest:return
     d=q.data or ""
-    if d=="vipstatus":
-        vip=await work(STORE.active_vip,u.effective_user.id)
-        await q.message.reply_text("💎 VIP active" if vip else "VIP not active. Contact the administrator.")
-    elif d=="about":
-        await q.message.reply_text("JK VIP Cinema • MongoDB-only fresh catalogue. Use /search TITLE.")
-    elif d.startswith("pg:"):
-        _,token,direction=d.split(":",2)
-        data=c.bot_data.get("pages",{}).get(token)
-        if data and data[0]>time.monotonic() and data[2]==q.message.chat_id and direction in ("next","prev"):
-            await search_results(q.message,c,data[1],max(0,data[3]+(8 if direction=="next" else -8)),True)
+    if d in ("home","plans","vipstatus","about","features","advanced","support","reelmenu","about:stats","about:disclaimer") or d.startswith("ui:"):
+        await menu_action(u,c,d)
+    elif d.startswith(("pg:","sf:","sv:","sj:","sp:")):
+        await search_callback(q,c,d)
     elif admin(u):
         if d=="ixcancel":
             c.user_data.pop("confirm_index",None)
@@ -223,6 +404,11 @@ async def status(u,c):
 async def help_command(u,c):
     await u.effective_message.reply_text("/start • Open bot\n/search TITLE • Search\n/myid • Your Telegram ID"
         + ("\n\nADMIN\n/index • Forward last channel post\n/indexstatus • Status\n/indexpause • Pause\n/indexresume • Resume\n/indexstop • Stop\n/channels • List index channels\n/channelremove ID • Disable a source\n/addvip UID DAYS • Grant VIP\n/removevip UID • Revoke VIP" if admin(u) else ""))
+
+async def direct_menu(u,c):
+    command=u.effective_message.text.split()[0].split("@")[0].lstrip("/")
+    d={"vip":"plans","plans":"plans","features":"features","advanced":"advanced","about":"about","support":"support"}.get(command)
+    if d:await menu_action(u,c,d)
 
 async def myid(u,c):
     await u.effective_message.reply_text(str(u.effective_user.id))
@@ -384,7 +570,7 @@ def main():
     STORE=Store()
     app=Application.builder().token(os.environ["BOT_TOKEN"]).updater(None).update_queue(asyncio.Queue(maxsize=256)).concurrent_updates(8).build()
     app.add_error_handler(error)
-    for names,handler in [("start",start),(["help","commands"],help_command),("myid",myid),("channels",channels),("channelremove",channel_remove),(["search","movies"],search),("index",index_command),(["indexpause","indexstop","indexcancel","indexresume"],index_control),(["load","status","indexstatus","mongostatus"],status),(["addvip","removevip"],vip_admin)]:
+    for names,handler in [("start",start),(["help","commands"],help_command),("myid",myid),(["vip","plans","features","advanced","about","support"],direct_menu),("channels",channels),("channelremove",channel_remove),(["search","movies"],search),("index",index_command),(["indexpause","indexstop","indexcancel","indexresume"],index_control),(["load","status","indexstatus","mongostatus"],status),(["addvip","removevip"],vip_admin)]:
         app.add_handler(CommandHandler(names,handler))
     app.add_handler(CallbackQueryHandler(callback))
     app.add_handler(MessageHandler(filters.UpdateType.CHANNEL_POST,auto_file))
