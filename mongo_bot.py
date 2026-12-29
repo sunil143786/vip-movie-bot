@@ -194,7 +194,9 @@ async def gate(u,c,reason,target=""):
         await panel(u,c,"💎 This file requires VIP.",[[btn("💎 GET VIP","plans",style="success")],back_panel()]);return
     if reason in ("join","join_config"):
         policy=await work(mf.settings,STORE)
-        if target:await work(mf.pending_join,STORE,u.effective_user.id,target)
+        if target:
+            data=c.bot_data.get("pages",{}).get(target[6:]) if target.startswith("batch_") else None
+            await work(mf.pending_join,STORE,u.effective_user.id,target,tuple(data[7]) if data else ())
         keys=[]
         for cid in mf.fsub_channels(policy):
             link=mf.fsub_link(policy,cid)
@@ -206,13 +208,14 @@ async def gate(u,c,reason,target=""):
             except Exception:pass
             if link and mf.valid_fsub_link(link):keys.append([btn("👥 JOIN "+title,url=link,style="success")])
         if target:keys.append([btn("✅ CHECK MEMBERSHIP",url=f"https://t.me/{c.bot.username}?start={target}")])
-        await panel(u,c,"Join the required channels to continue." if reason=="join" else "Membership check is unavailable. Please try again or contact support.",keys+[back_panel()]);return
+        await panel(u,c,"🔐 Join or send a join request to all required channels.\n📂 Your requested file will resume automatically; no approval needed." if reason=="join" else "Membership check is unavailable. Please try again or contact support.",keys+[back_panel()]);return
     await u.effective_message.reply_text("Service temporarily unavailable." if reason=="maintenance" else "Access is restricted.")
 
 async def fsub_join_request(u,c):
     event=u.chat_join_request
     if event and not event.from_user.is_bot:
-        await work(mf.track_fsub_request,STORE,event.chat.id,event.from_user.id,int(event.date.timestamp()))
+        if await work(mf.track_fsub_request,STORE,event.chat.id,event.from_user.id,int(event.date.timestamp())):
+            await resume_join_safely(c,event.from_user.id)
 
 async def delreq_command(u,c):
     if not admin(u):return
@@ -239,30 +242,71 @@ async def delreq_command(u,c):
         c.bot_data.pop("delreq_running",None)
         raise
 
-async def joined_channel(u,c):
-    event=u.chat_member
-    if not event:return
-    member=event.new_chat_member
-    if member.status not in ("member","administrator","creator") and not (member.status=="restricted" and member.is_member):return
-    uid=member.user.id
-    if member.user.is_bot:return
-    policy=await work(mf.settings,STORE)
-    if event.chat.id not in mf.fsub_channels(policy):return
-    try:await work(mf.clear_joined_request,STORE,event.chat.id,uid,int(event.date.timestamp()))
-    except Exception:LOG.warning("Join request record cleanup delayed")
-    if not policy.get("fsub_enabled",True):return
+async def resume_join_safely(c,uid):
+    try:await resume_join(c,uid)
+    except Exception:LOG.warning("Automatic Force Sub recovery delayed")
+
+async def resume_join(c,uid):
     pending=await work(STORE.state.find_one,{"_id":"join:"+str(uid),"expire_at":{"$gt":datetime.now(ZoneInfo("UTC"))}})
     if not pending:return
     target=pending["target"]
     doc=await work(STORE.get_file,int(target[2:])) if re.fullmatch(r"f_[0-9]{18}",target) else None
     reason=await mf.access_reason(STORE,c.bot,uid,doc)
     if reason in ("join","join_config","maintenance","banned"):return
-    if not await work(mf.claim_join,STORE,uid,target):return
+    if target.startswith("batch_") and not reason and BATCH_SLOTS.locked():return
+    claimed=await work(mf.claim_join,STORE,uid,target)
+    if not claimed:return
     if doc and not reason:
         try:await deliver_file(c,uid,doc);return
         except Exception:LOG.warning("Automatic join delivery failed")
-    try:await c.bot.send_message(uid,"✅ Membership checked. Continue to your file.",reply_markup=markup([[btn("📂 CONTINUE",url=f"https://t.me/{c.bot.username}?start={target}")]]))
-    except Exception:LOG.warning("Join recovery notice could not be delivered")
+    if target.startswith("batch_") and not reason and claimed.get("ids"):
+        async with BATCH_SLOTS:
+            for ident in claimed["ids"][:8]:
+                item=await work(STORE.get_file,ident)
+                if not item or await mf.access_reason(STORE,c.bot,uid,item):continue
+                try:await deliver_file(c,uid,item)
+                except Exception:LOG.warning("Automatic join batch delivery failed");break
+                await asyncio.sleep(.4)
+        return
+    if reason=="verify":
+        try:
+            link,hours=await mf.verify_link(STORE,c.bot,uid,target)
+            if link:
+                await c.bot.send_message(uid,f"✅ Join request received!\n🔐 Complete verification for {hours} hours of free access.",reply_markup=markup([[btn("♻️ VERIFY NOW",url=link,style="success")],[btn("💎 GET VIP","plans")]]))
+                return
+        except Exception:LOG.warning("Automatic verification prompt unavailable")
+    if reason=="vip":
+        await c.bot.send_message(uid,"✅ Join request received!\n💎 This file requires VIP.",reply_markup=markup([[btn("💎 GET VIP","plans",style="success")]]))
+        return
+    await c.bot.send_message(uid,"✅ Join request received / membership checked. Continue to your file.",reply_markup=markup([[btn("📂 CONTINUE",url=f"https://t.me/{c.bot.username}?start={target}")]]))
+
+async def joined_channel(u,c):
+    event=u.chat_member
+    if not event:return
+    member=event.new_chat_member
+    uid=member.user.id
+    if member.user.is_bot:return
+    policy=await work(mf.settings,STORE)
+    if event.chat.id not in mf.fsub_channels(policy):return
+    # A member change resolves older recorded requests, including departures.
+    try:await work(mf.clear_joined_request,STORE,event.chat.id,uid,int(event.date.timestamp()))
+    except Exception:LOG.warning("Join request record cleanup delayed")
+    if member.status not in ("member","administrator","creator") and not (member.status=="restricted" and member.is_member):return
+    await resume_join_safely(c,uid)
+
+async def join_recovery_worker(app):
+    from types import SimpleNamespace
+    c=SimpleNamespace(bot=app.bot,bot_data=app.bot_data)
+    while True:
+        await asyncio.sleep(30)
+        try:
+            for row in await work(mf.pending_join_rows,STORE):
+                await work(mf.mark_join_checked,STORE,row)
+                uid=int(row["_id"].split(":",1)[1])
+                await resume_join_safely(c,uid)
+        except asyncio.CancelledError:raise
+        except Exception:LOG.warning("Force Sub recovery check delayed")
+
 async def verification(u,c,target=""):
     try:link,hours=await mf.verify_link(STORE,c.bot,u.effective_user.id,target)
     except Exception:
@@ -1534,6 +1578,7 @@ async def startup(app):
         raise RuntimeError("MongoDB startup failed; check connection and database permissions") from None
     app.bot_data["cleanup_task"]=asyncio.create_task(mc.cleanup(STORE,app))
     app.bot_data["vip_reminder_task"]=asyncio.create_task(vip_reminders(app))
+    app.bot_data["join_recovery_task"]=asyncio.create_task(join_recovery_worker(app))
     from types import SimpleNamespace
     await work(STORE.recover_reported_checkpoint)
     app.bot_data["recover_task"]=asyncio.create_task(mc.recover_index(resume,SimpleNamespace(bot=app.bot,bot_data=app.bot_data),continuous=True))
@@ -1552,7 +1597,7 @@ async def startup(app):
 
 async def shutdown(app):
     if STREAM:await STREAM.close()
-    tasks=[app.bot_data.get(k) for k in ("resume_task","cleanup_task","recover_task","vip_reminder_task")]
+    tasks=[app.bot_data.get(k) for k in ("resume_task","cleanup_task","recover_task","vip_reminder_task","join_recovery_task")]
     for t in tasks:
         if t:t.cancel()
     await asyncio.gather(*(t for t in tasks if t),return_exceptions=True)

@@ -12,12 +12,33 @@ from search_filters import FILTERS,filter_label
 from mongo_catalog import mongo_filter
 
 tree=ast.parse(Path("mongo_bot.py").read_text())
-names={"btn","markup","home_menu","back_panel","page_controls","result_parts","result_text","size_label","search_callback","filter_page","index_prepare","index_input","clear_index_wizard","index_reference","admin_action","database_page"}
+names={"btn","markup","home_menu","back_panel","page_controls","result_parts","result_text","size_label","search_callback","filter_page","index_prepare","index_input","clear_index_wizard","index_reference","admin_action","database_page","fsub_join_request","resume_join_safely","resume_join"}
 subset=ast.Module(body=[n for n in tree.body if isinstance(n,(ast.FunctionDef,ast.AsyncFunctionDef)) and n.name in names],type_ignores=[])
 env={"InlineKeyboardButton":lambda text,**kwargs:NS(text=text,**kwargs),"InlineKeyboardMarkup":lambda rows:NS(inline_keyboard=rows),"website_url":lambda:"https://example.org","FILTERS":FILTERS,"re":re,"escape":escape,"filter_label":filter_label,"time":NS(monotonic=lambda:1)}
 exec(compile(subset,"mongo_bot.py","exec"),env)
 
 class MenuTests(unittest.IsolatedAsyncioTestCase):
+    async def test_pending_join_event_delivers_file_without_approval(self):
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        from unittest.mock import patch
+        target="f_"+"1"*18
+        row={"target":target}
+        doc={"_id":int(target[2:])}
+        store=NS(state=NS(find_one=Mock(return_value=row)),get_file=Mock(return_value=doc))
+        mf=NS(track_fsub_request=Mock(return_value=True),access_reason=AsyncMock(return_value=None),claim_join=Mock(side_effect=[row,None]))
+        async def work(fn,*args):return fn(*args)
+        deliver=AsyncMock()
+        bot=NS(approve_chat_join_request=AsyncMock(),send_message=AsyncMock())
+        event=NS(chat=NS(id=-1001),from_user=NS(id=123,is_bot=False),date=datetime.now(ZoneInfo("UTC")))
+        c=NS(bot=bot)
+        with patch.dict(env,{"STORE":store,"mf":mf,"work":work,"deliver_file":deliver,"datetime":datetime,"ZoneInfo":ZoneInfo,"LOG":Mock()}):
+            await env["fsub_join_request"](NS(chat_join_request=event),c)
+            await env["fsub_join_request"](NS(chat_join_request=event),c)
+        deliver.assert_awaited_once_with(c,123,doc)
+        bot.approve_chat_join_request.assert_not_awaited()
+        bot.send_message.assert_not_awaited()
+
     def test_home(self):
         rows=env["home_menu"](NS(bot=NS(username="test_bot"))).inline_keyboard
         self.assertEqual([len(r) for r in rows],[2,2,2,2])
