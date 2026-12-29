@@ -27,6 +27,16 @@ def web_account_collection(store):
 def grant_web(store,name,days):
     if not 1<=days<=3650:raise ValueError("Invalid days")
     return bool(web_account_collection(store).update_one({"_id":name},[{"$set":{"vip_expiry":{"$add":[{"$max":[{"$ifNull":["$vip_expiry",0]},mf.now()]},days*86400]}}}]).matched_count)
+def owner_entitlement(store):
+    return store.state.find_one({"_id":OWNER_ID},{"vip_expiry":1,"verified_until":1},max_time_ms=3000) or {}
+
+def grant_owner_vip(store,days):
+    if type(days) is not int or not 1<=days<=3650:raise ValueError("Invalid days")
+    return store.state.update_one({"_id":OWNER_ID},[{"$set":{"vip_expiry":{"$add":[{"$max":[{"$ifNull":["$vip_expiry",0]},mf.now()]},days*86400]}}}],upsert=True)
+
+def remove_owner_vip(store):
+    return store.state.update_one({"_id":OWNER_ID},{"$set":{"vip_expiry":0}},upsert=True)
+
 def check_origin(req,base):
     # Mobile webviews may omit Origin or send null. Both POST routes still require
     # an unpredictable CSRF token, and explicit cross-origin requests are denied.
@@ -84,7 +94,7 @@ def register(server,store,base,response,db,bot=None):
             raw=secrets.token_hex(32)
             await db(store.state.insert_one,{"_id":"ownersession:"+mf.digest(raw),"version":cred["version"],"csrf":secrets.token_hex(32),"expire_at":datetime.now(timezone.utc)+timedelta(hours=4)})
             res=web.HTTPSeeOther("/cinema")
-            res.set_cookie(COOKIE,raw,secure=True,httponly=True,samesite="Strict",path="/cinema",max_age=14400)
+            res.set_cookie(COOKIE,raw,secure=True,httponly=True,samesite="Lax",path="/cinema",max_age=14400)
             res.del_cookie(OLD_COOKIE,path="/cinema/owner")
             res.del_cookie(LOGIN_CSRF,path="/cinema/owner")
             return res
@@ -129,6 +139,14 @@ def register(server,store,base,response,db,bot=None):
                 changes={"vip_expiry":0} if action=="remove" else {"banned":action=="ban"}
                 await db(accounts.update_one,{"_id":name},{"$set":changes})
                 target+="?"+urlencode({"view":"members","member":name})
+            elif action in ("owner_vip_add","owner_vip_remove"):
+                if action=="owner_vip_add":
+                    try:days=int(data.get("days",0))
+                    except (ValueError,TypeError):raise web.HTTPBadRequest() from None
+                    if not 1<=days<=3650:raise web.HTTPBadRequest()
+                    await db(grant_owner_vip,store,days)
+                else:await db(remove_owner_vip,store)
+                target+="#my-vip"
             elif action in ("webfree_on","webfree_off"):
                 await db(mf.set_pref,store,{"web_free_mode":action=="webfree_on"})
             elif action=="reply" and re.fullmatch(r"[a-z0-9_]{3,32}",name):
@@ -161,6 +179,10 @@ def register(server,store,base,response,db,bot=None):
             policy=await db(mf.settings,store)
             free=bool(policy.get("web_free_mode",False));now=mf.now()
             out+='<div class="notice"><strong>Website access · '+("FREE" if free else "VIP / verification")+'</strong>'+form("webfree_off" if free else "webfree_on","","RESTORE VIP RULES" if free else "ENABLE FREE ACCESS")+'</div>'
+            own=await db(owner_entitlement,store)
+            expiry=own.get("vip_expiry",0)
+            active=expiry>now
+            out+='<section class="notice" id="my-vip"><h2>My website VIP</h2><p>'+("VIP active until "+date(expiry) if active else "No active VIP")+'</p><p class="note">Owner administration is independent of VIP. Grant your own VIP explicitly to skip verification and access VIP files.</p>'+form("owner_vip_add",'<label>VIP days <input name="days" type="number" min="1" max="3650" value="30" required></label>',"ADD MY VIP","primary")+(form("owner_vip_remove","","REMOVE MY VIP") if active else "")+'</section>'
             scope={"_id":{"$regex":"^utr:"},**mf.receipt_scope(True)}
             registered=await metric(accounts.estimated_document_count)
             vip=await metric(accounts.count_documents,{"vip_expiry":{"$gt":now},"banned":{"$ne":True}},maxTimeMS=5000)
