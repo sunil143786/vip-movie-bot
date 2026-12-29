@@ -8,6 +8,19 @@ from fresh_web import card
 from mongo_catalog import file_id
 
 class FeaturesTests(unittest.IsolatedAsyncioTestCase):
+    def test_automatic_verification_restore_once(self):
+        s=NS(state=Mock())
+        s.state.update_one.return_value.modified_count=1
+        with patch.dict(os.environ,{"SOFTURL_API":""}):
+            self.assertFalse(mf.restore_verification_defaults(s))
+            s.state.update_one.assert_not_called()
+        with patch.dict(os.environ,{"SOFTURL_API":"test-configured"}):
+            self.assertTrue(mf.restore_verification_defaults(s))
+            query,update=s.state.update_one.call_args.args
+            self.assertEqual(query,{"_id":"settings","verification_restore_v1":{"$ne":True}})
+            self.assertEqual(update[0]["$set"],{"verify_enabled":True,"verify_hours":{"$ifNull":["$verify_hours",12]},"web_free_mode":False,"verification_restore_v1":True})
+            s.state.update_one.return_value.modified_count=0
+            self.assertFalse(mf.restore_verification_defaults(s))
     def test_price_explicit(self):
         s=NS(state=Mock())
         s.state.find_one.return_value={}
