@@ -1,4 +1,5 @@
 import unittest
+import asyncio
 import time
 import os
 import sys
@@ -59,6 +60,34 @@ class Restore(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(selector["resume_enabled"])
         self.assertFalse(selector["paused"])
         self.assertNotIn("next_id",changes["$set"])
+    def test_delivered_file_has_fixed_ten_minute_lifetime(self):
+        s=self.store()
+        s.state.find_one.return_value={"private_cleanup":True,"cleanup_minutes":30}
+        message=self.message()
+        message.reply_markup=NS(inline_keyboard=[[NS(callback_data="extra:save:123")]])
+        mc.general_queue(s,message)
+        self.assertAlmostEqual(s.schedule_delete.call_args.args[2],time.time()+600,delta=2)
+    def test_failure_does_not_override_pause(self):
+        s=object.__new__(Store);s.state=Mock()
+        s.record_index_failure("job","NetworkError")
+        selector,changes=s.state.update_one.call_args.args
+        self.assertEqual(selector,{"_id":"index","job_key":"job","resume_enabled":True,"paused":False})
+        self.assertEqual(changes,{"$set":{"last_error":"NetworkError"}})
+        s.set_job_control("job",True)
+        self.assertTrue(s.state.update_one.call_args.args[1]["$set"]["owner_control"])
+    def test_reported_recovery_only_exact_legacy_checkpoint(self):
+        s=object.__new__(Store);s.state=Mock()
+        s.recover_reported_checkpoint()
+        selector,changes=s.state.update_one.call_args.args
+        self.assertEqual(selector["next_id"],1501)
+        self.assertEqual(selector["owner_control"],{"$exists":False})
+        self.assertTrue(changes["$set"]["reported_recovery"])
+    async def test_continuous_supervisor_polls_again(self):
+        resume=AsyncMock(side_effect=[None,asyncio.CancelledError()])
+        with patch.object(mc.asyncio,"sleep",AsyncMock()):
+            with self.assertRaises(asyncio.CancelledError):
+                await mc.recover_index(resume,"ctx",continuous=True)
+        self.assertEqual(resume.await_count,2)
     def test_post_caption_uses_catalogue_and_escapes(self):
         title,year,query=mp.normalize_title("Example Film (2026)")
         self.assertEqual(query,"Example Film 2026")
