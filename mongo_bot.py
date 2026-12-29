@@ -47,7 +47,7 @@ ADMIN_COMMANDS=[
     ("channelremove","Disable index source"),("autoindexon","Enable new file indexing"),("autoindexoff","Pause new file indexing"),
     ("addvip","Grant VIP: user ID and days"),("removevip","Remove VIP"),("members","Membership counts"),
     ("payments","Pending payment approvals"),("setstars","Configure Stars plans"),("setprice","Configure bot receipt plans"),("setwebprice","Configure website plans"),("paymentqr","Preview website QR"),
-    ("webcheckout","Website QR checkout on/off"),("ownerpasscode","Set website owner passcode"),
+    ("webcheckout","Website QR checkout on/off"),("botcheckout","Bot QR checkout status"),("botpaymentqr","Preview bot QR"),("ownerpasscode","Set website owner passcode"),
     ("webmembers","Website members"),("webvip","Grant website VIP"),("webremovevip","Remove website VIP"),
     ("verifyon","Enable verification"),("verifyoff","Disable verification"),("verifystatus","Verification status"),
     ("maintenanceon","Enable maintenance"),("maintenanceoff","Disable maintenance"),
@@ -210,14 +210,15 @@ async def verification(u,c,target=""):
 
 async def pay_menu(u,c):
     c.user_data.pop("receipt_until",None)
-    rows=[[btn("⭐ TELEGRAM STARS","pay:plans",style="success")],
-          [btn("🧾 BHARATPE • PREVIOUS UTR","pay:rupees")],
+    _,enabled=await work(mf.bot_qr,STORE)
+    rows=([[btn("📲 BHARATPE QR • MANUAL APPROVAL","pay:rupees",style="success")]] if enabled else [])+[[btn("⭐ TELEGRAM STARS","pay:plans",style="success")],
+          [btn("🧾 Previous BharatPe receipt / UTR","pay:receipt")],
           [btn("🎟️ Redeem Code","extra:coupon")],
           [btn("🏷️ Discount Coupon","extra:coupon"),btn("👑 My VIP","vipstatus",style="success")],
           [btn("🎁 Free Trial","extra:trial",style="success")],
           [btn("💬 Payment Help","pay:help"),btn("‹ Back","home",style="success")]]
     if admin(u):rows.append([btn("⚙️ PAYMENT ADMIN","pay:admin",style="success")])
-    await panel(u,c,"👑 𝐕𝐈𝐏 • 𝐏𝐀𝐘𝐌𝐄𝐍𝐓 𝐂𝐋𝐔𝐁\n━━━━━━━━━━━━━━━━\n💎 Verification-free access\n⚡ Premium tools\n\n⭐ New Telegram bot VIP: Telegram Stars\n🧾 Previous BharatPe payments: manual receipt review\n\n💳 𝐂𝐇𝐎𝐎𝐒𝐄 𝐏𝐀𝐘𝐌𝐄𝐍𝐓 𝐌𝐄𝐓𝐇𝐎𝐃",rows)
+    await panel(u,c,"👑 𝐕𝐈𝐏 • 𝐏𝐀𝐘𝐌𝐄𝐍𝐓 𝐂𝐋𝐔𝐁\n━━━━━━━━━━━━━━━━\n💎 Verification-free access\n⚡ Premium tools\n\n⭐ Telegram Stars: automatic activation\n🧾 BharatPe: manual receipt approval\n\n💳 𝐂𝐇𝐎𝐎𝐒𝐄 𝐏𝐀𝐘𝐌𝐄𝐍𝐓 𝐌𝐄𝐓𝐇𝐎𝐃",rows)
 
 def plan_rows(plans,kind):
     buttons=[]
@@ -225,12 +226,39 @@ def plan_rows(plans,kind):
         symbol="⭐ " if kind=="stars" else "₹"
         caption=f"💎 {days}D · {symbol}{price}"
         style="success" if key=="month" else "primary"
-        buttons.append(btn(caption,("pay:stars:" if kind=="stars" else "pay:receipt:")+key,style=style))
+        buttons.append(btn(caption,({"stars":"pay:stars:","botqr":"pay:qr:","inr":"pay:receipt:"}[kind])+key,style=style))
     return [buttons[i:i+2] for i in range(0,len(buttons),2)]
 
 async def rupee_menu(u,c):
-    # Keep legacy payment buttons inside Telegram; no website checkout links.
-    await receipt_menu(u,c)
+    _,enabled=await work(mf.bot_qr,STORE)
+    if not enabled:
+        await panel(u,c,"BharatPe QR checkout is OFF. For previous payments, submit your receipt. New bot VIP purchases use Telegram Stars.",[[btn("⭐ Telegram Stars","pay:plans")],[btn("🧾 Previous receipt / UTR","pay:receipt")],back_panel("plans")]);return
+    c.user_data.pop("receipt_until",None)
+    rows=plan_rows(await work(mf.plans,STORE,"inr"),"botqr")
+    await panel(u,c,"👑 𝐁𝐇𝐀𝐑𝐀𝐓𝐏𝐄 • 𝐕𝐈𝐏\n━━━━━━━━━━━━━━━━\nChoose a duration to view its QR and exact rupee amount.\n🕒 VIP activates after manual admin approval, not on UTR submission.",rows+[[btn("⭐ Telegram Stars","pay:plans"),btn("💬 Payment Help","pay:help")],[btn("‹ Back to Payment Methods","plans",style="success")]])
+
+async def bot_qr_checkout(u,c,selected):
+    if u.effective_chat.type!="private":return
+    uid=u.effective_user.id;m=u.effective_message
+    if await mf.access_reason(STORE,c.bot,uid) in ("banned","maintenance"):
+        await m.reply_text("Checkout unavailable.");return
+    existing=await work(mf.bot_quote,STORE,uid)
+    if existing and existing["plan"]!=selected:
+        await m.reply_text("You have a pending QR quote. If already paid, send the UTR. If not paid, cancel the quote before selecting another plan.",reply_markup=markup([[btn("Cancel unpaid quote","pay:qrcancel"),btn("Payment Help","pay:help")]]));return
+    if existing:
+        fid,enabled=await work(mf.bot_qr,STORE)
+        if not enabled:await m.reply_text("QR checkout is OFF. If already paid, send your UTR.");return
+        quote=existing
+    else:
+        result=await work(mf.create_bot_quote,STORE,uid,selected)
+        if not result:await m.reply_text("QR or selected plan unavailable. Use /plans or Payment Help.");return
+        fid,quote=result
+    c.user_data.pop("receipt_until",None)
+    try:
+        await m.reply_photo(photo=fid,caption=f"👑 𝐕𝐈𝐏 • 𝐐𝐑 𝐏𝐀𝐘𝐌𝐄𝐍𝐓\n━━━━━━━━━━━━━━━━\n💎 Plan: {quote['days']} days\n💰 Amount: ₹{quote['price']}\n\n1. Check the merchant recipient and pay the exact amount.\n2. Send the actual 12-digit UTR/RRN here (no command needed).\n3. Wait for the admin to verify received funds and approve.\nNever share OTP or UPI PIN.",reply_markup=markup([[btn("💬 Payment Help","pay:help")],[btn("‹ Change Plan","pay:rupees"),btn("Cancel unpaid quote","pay:qrcancel")]]))
+    except Exception:
+        LOG.warning("Bot payment QR delivery failed")
+        await m.reply_text("QR could not be displayed. Do not pay. Contact payment support.")
 
 async def stars_menu(u,c):
     c.user_data.pop("receipt_until",None)
@@ -257,12 +285,14 @@ async def submit_receipt(u,c,value):
     if not re.fullmatch(r"[0-9]{12}",value):
         await m.reply_text("Send the actual 12-digit UTR/RRN (numbers only).");return
     quote=c.user_data.get("receipt_quote") if c.user_data.get("receipt_until",0)>time.monotonic() else None
+    if not quote:quote=await work(mf.bot_quote,STORE,uid)
     if not quote:await receipt_menu(u,c);return
     key=await work(mf.submit_utr,STORE,value,uid,None,quote)
     if not key:
         await m.reply_text("This UTR was already submitted or is invalid. Check Payment Status or contact support.",reply_markup=markup([[btn("📋 MY RECEIPTS","pay:history")]]));return
     c.user_data.pop("receipt_until",None)
-    try:await c.bot.send_message(ADMIN,f"🧾 Previous ₹{quote['price']} receipt • {quote['days']} days\nUser: {uid}\nUTR: {value}\nConfirm actual received funds, date and amount before approval.",reply_markup=markup([[btn("✅ APPROVE","pay:approve:"+key,style="success"),btn("❌ REJECT","pay:reject:"+key,style="danger")]]))
+    if quote.get("source")=="bot_qr":await work(mf.clear_bot_quote,STORE,uid,quote["quote_id"])
+    try:await c.bot.send_message(ADMIN,f"🧾 Bot ₹{quote['price']} receipt • {quote['days']} days\nUser: {uid}\nUTR: {value}\nConfirm actual received funds, date and amount before approval.",reply_markup=markup([[btn("✅ APPROVE","pay:approve:"+key,style="success"),btn("❌ REJECT","pay:reject:"+key,style="danger")]]))
     except Exception:LOG.warning("Receipt saved; owner notification failed")
     await m.reply_text("✅ Receipt submitted • Pending verification. VIP activates only after the owner confirms payment.",reply_markup=markup([[btn("📋 PAYMENT STATUS","pay:history"),btn("💬 PAYMENT HELP","pay:help")],back_panel("plans")]))
 
@@ -275,6 +305,11 @@ async def payments_callback(u,c,d):
     uid=u.effective_user.id
     if d=="pay:plans":await stars_menu(u,c)
     elif d=="pay:rupees":await rupee_menu(u,c)
+    elif d.startswith("pay:qr:"):await bot_qr_checkout(u,c,d.split(":")[-1])
+    elif d=="pay:qrcancel":
+        quote=await work(mf.bot_quote,STORE,uid)
+        if quote:await work(mf.clear_bot_quote,STORE,uid,quote["quote_id"])
+        await rupee_menu(u,c)
     elif d=="pay:receipt":await receipt_menu(u,c)
     elif d=="pay:receipt30":await receipt_menu(u,c,"month")
     elif d.startswith("pay:receipt:"):await receipt_menu(u,c,d.split(":")[-1])
@@ -314,7 +349,8 @@ async def payment_admin(u,c):
     if not admin(u):return
     amount=await work(mf.stars_price,STORE)
     fid,enabled=await work(mf.website_qr,STORE)
-    await panel(u,c,f"⚙️ PAYMENT ADMIN\n\nMonthly Stars price: {amount or 'Not configured'}\nWebsite QR: {'Configured' if fid else 'Missing'}\nWebsite checkout: {'ON' if enabled else 'OFF'}\n\n/setstars PLAN AMOUNT — Bot Stars prices\n/setwebprice PLAN AMOUNT — Website prices\n/setprice PLAN AMOUNT — Previous bot receipt prices\n/payments — Bot receipts\n/webpayments — Website receipts\n/paymentqr — Preview website QR\nSend the QR photo with caption /setpaymentqr\n/webcheckout on|off — Website checkout only",[[btn("📋 BOT RECEIPTS","pay:pending",style="success"),btn("📋 WEBSITE RECEIPTS","pay:webpending")],back_panel("plans")])
+    botfid,bot_enabled=await work(mf.bot_qr,STORE)
+    await panel(u,c,f"⚙️ PAYMENT ADMIN\n\nMonthly Stars price: {amount or 'Not configured'}\nBot QR: {'Configured' if botfid else 'Missing'} • {'ON' if bot_enabled else 'OFF'}\nWebsite QR: {'Configured' if fid else 'Missing'}\nWebsite checkout: {'ON' if enabled else 'OFF'}\n\n/setstars PLAN AMOUNT — Bot Stars prices\n/setwebprice PLAN AMOUNT — Website prices\n/setprice PLAN AMOUNT — Bot rupee prices\n/botpaymentqr — Preview bot QR\n/botcheckout — Bot checkout status and policy warning\n/payments — Bot receipts\n/webpayments — Website receipts\n/paymentqr — Preview website QR\nSend the QR photo with caption /setpaymentqr\n/webcheckout on|off — Website checkout only",[[btn("📋 BOT RECEIPTS","pay:pending",style="success"),btn("📋 WEBSITE RECEIPTS","pay:webpending")],back_panel("plans")])
 
 async def payment_qr(u,c):
     if not admin(u):return
@@ -323,6 +359,24 @@ async def payment_qr(u,c):
         await u.effective_message.reply_text("Website QR not configured. Send its photo privately with caption /setpaymentqr, preview with /paymentqr, then /webcheckout on.");return
     try:await u.effective_message.reply_photo(fid,caption="Website BharatPe QR • Admin preview only.\nCheckout: "+("ON" if enabled else "OFF")+"\nConfirm the displayed recipient before enabling.",protect_content=True)
     except Exception:await u.effective_message.reply_text("QR unavailable. Send the current QR photo with caption /setpaymentqr.")
+
+async def bot_payment_qr(u,c):
+    if not admin(u):return
+    fid,enabled=await work(mf.bot_qr,STORE)
+    if not fid:
+        await u.effective_message.reply_text("Send the bot merchant QR photo privately with caption /setbotpaymentqr.");return
+    try:await u.effective_message.reply_photo(fid,caption="Bot BharatPe QR • Admin preview only.\nCheckout: "+("ON" if enabled else "OFF")+"\nConfirm the displayed merchant recipient.",protect_content=True)
+    except Exception:await u.effective_message.reply_text("QR unavailable. Send the QR with caption /setbotpaymentqr.")
+
+async def set_bot_payment_qr(u,c):
+    if not admin(u):return
+    m=u.effective_message
+    if not m.photo:return
+    file=m.photo[-1]
+    if not file.file_size or file.file_size>512*1024:
+        await m.reply_text("Upload a QR image smaller than 512 KiB.");return
+    await work(mf.set_pref,STORE,{"bot_qr_file_id":file.file_id,"bot_qr_enabled":False})
+    await m.reply_text("Bot QR saved. Checkout stays OFF. Preview with /botpaymentqr. See /botcheckout for policy warning.")
 
 async def add_music(u,c):
     if not admin(u):return
@@ -428,6 +482,7 @@ async def feature_command(u,c):
     if command=="oldpayment":await receipt_menu(u,c);return
     if command=="paymentstatus":await payments_callback(u,c,"pay:history");return
     if command=="paymentqr":await payment_qr(u,c);return
+    if command=="botpaymentqr":await bot_payment_qr(u,c);return
     if command in ("payments","webpayments"):await pending_receipts(u,c,command=="webpayments");return
     if not admin(u):return
     try:
@@ -455,6 +510,19 @@ async def feature_command(u,c):
         elif command=="verifystatus":
             enabled,hours=await work(mf.verification_policy,STORE)
             await m.reply_text(f"Verification: {'ON' if enabled else 'OFF'} • {hours} hours");return
+        elif command=="botcheckout":
+            fid,enabled=await work(mf.bot_qr,STORE)
+            if not args or args==["on"]:
+                await m.reply_text("Bot QR checkout: "+("ON" if enabled else "OFF")+"\nTelegram requires Stars for digital goods and may restrict bots using third-party payments. See https://core.telegram.org/bots/payments-stars. Stars checkout is recommended.\n/botcheckout off — disable.\n/botcheckout on confirm — explicit owner acknowledgement of the platform risk.")
+                return
+            if args==["off"]:
+                await work(mf.set_pref,STORE,{"bot_qr_enabled":False})
+            elif args==["on","confirm"]:
+                if not fid:raise ValueError("Configure and preview bot QR first with /botpaymentqr")
+                file=await c.bot.get_file(fid)
+                if not file.file_size or file.file_size>512*1024:raise ValueError("QR unavailable or larger than 512 KiB.")
+                await work(mf.set_pref,STORE,{"bot_qr_enabled":True})
+            else:raise ValueError("Use /botcheckout for help")
         elif command=="webcheckout":
             if len(args)!=1 or args[0].lower() not in ("on","off"):raise ValueError("Use /webcheckout on|off")
             fid,_=await work(mf.website_qr,STORE)
@@ -760,8 +828,9 @@ async def incoming(u,c):
         return
     if u.effective_message.text:
         text=u.effective_message.text.strip()
-        if u.effective_chat.type=="private" and c.user_data.get("receipt_until",0)>time.monotonic() and re.fullmatch(r"[0-9]{12}",text):
-            await submit_receipt(u,c,text);return
+        if u.effective_chat.type=="private" and re.fullmatch(r"[0-9]{12}",text):
+            if c.user_data.get("receipt_until",0)>time.monotonic() or await work(mf.bot_quote,STORE,u.effective_user.id):
+                await submit_receipt(u,c,text);return
         if u.effective_chat.type=="private" and mongo_reels.instagram_url(text):
             if await mf.access_reason(STORE,c.bot,u.effective_user.id) in ("banned","maintenance"):return
             await mongo_reels.start_reel_download(u,c,text);return
@@ -799,7 +868,7 @@ async def callback(u,c):
     if d.startswith(koyeb_deploy.PREFIX):await redeploy_callback(u,c)
     elif d.startswith("payplan:"):await payments_callback(u,c,"pay:stars:"+d.split(":")[-1])
     elif d.startswith("utrplan:"):await payments_callback(u,c,"pay:receipt:"+d.split(":")[-1])
-    elif d.startswith("bharatplan:"):await payments_callback(u,c,"pay:receipt:"+d.split(":")[-1])
+    elif d.startswith("bharatplan:"):await payments_callback(u,c,"pay:qr:"+d.split(":")[-1])
     elif d in legacy_pay:await payments_callback(u,c,legacy_pay[d])
     elif d.startswith("pay:"):await payments_callback(u,c,d)
     elif d.startswith("extra:"):await extra_menu(u,c,d)
@@ -1158,10 +1227,11 @@ def main():
     app.add_handler(CommandHandler("reel",guarded_reel))
     app.add_handler(MessageHandler(filters.StatusUpdate.NEW_CHAT_MEMBERS,remove_join_notice))
     app.add_handler(MessageHandler(filters.SUCCESSFUL_PAYMENT,successful_payment))
-    app.add_handler(CommandHandler(["verify","verifyon","verifyoff","verifystatus","vipstatus","trial","refer","setstars","setprice","setplans","setwebprice","setwebplans","webprice","ban","unban","maintenanceon","maintenanceoff","fsubadd","fsubremove","coupon","redeem","request","requests","myrequests","requestdone","utr","payments","webpayments","paysupport","paymenthelp","starplans","oldpayment","paymentstatus","paymentqr","webcheckout","webvip","webremovevip","webmembers","ownerpasscode","setownerpasscode","setownercode","webownercode","setwelcome","setcaption","resetwelcome","resetcaption"],feature_command))
+    app.add_handler(CommandHandler(["verify","verifyon","verifyoff","verifystatus","vipstatus","trial","refer","setstars","setprice","setplans","setwebprice","setwebplans","webprice","ban","unban","maintenanceon","maintenanceoff","fsubadd","fsubremove","coupon","redeem","request","requests","myrequests","requestdone","utr","payments","webpayments","paysupport","paymenthelp","starplans","oldpayment","paymentstatus","paymentqr","botpaymentqr","botcheckout","webcheckout","webvip","webremovevip","webmembers","ownerpasscode","setownerpasscode","setownercode","webownercode","setwelcome","setcaption","resetwelcome","resetcaption"],feature_command))
     app.add_handler(CommandHandler(["groupguard","groupbad","grouptop","groupinactive","groupmod"],group_command))
     app.add_handler(MessageHandler(filters.UpdateType.MESSAGE & filters.AUDIO & filters.CaptionRegex(r"^/musicadd(?:@\w+)?$"),add_music))
     app.add_handler(MessageHandler(filters.UpdateType.MESSAGE & filters.PHOTO & filters.CaptionRegex(r"^/setpaymentqr(?:@\w+)?$"),set_payment_qr))
+    app.add_handler(MessageHandler(filters.UpdateType.MESSAGE & filters.PHOTO & filters.CaptionRegex(r"^/setbotpaymentqr(?:@\w+)?$"),set_bot_payment_qr))
     app.add_handler(MessageHandler(filters.UpdateType.CHANNEL_POST,auto_file))
     app.add_handler(MessageHandler(filters.UpdateType.MESSAGE & (filters.TEXT | filters.VIDEO | filters.Document.ALL | filters.PHOTO | filters.AUDIO | filters.VOICE | filters.ANIMATION) & ~filters.COMMAND,incoming))
     base=os.getenv("WEBHOOK_URL","").strip().rstrip("/") or os.getenv("KOYEB_PUBLIC_DOMAIN","").strip().rstrip("/")

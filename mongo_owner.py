@@ -2,14 +2,17 @@
 import asyncio
 import hashlib
 import hmac
+import os
 import re
 import secrets
 from datetime import datetime,timezone,timedelta
 from html import escape
+from urllib.parse import urlsplit
 import mongo_features as mf
 
 COOKIE="jk_cinema_owner"
 CREDENTIAL="owner:credential"
+LOGIN_CSRF="jk_owner_login_csrf"
 def hash_code(value,salt):
     return hashlib.scrypt(value.encode(),salt=bytes.fromhex(salt),n=16384,r=8,p=1,dklen=32).hex()
 def set_code(store,code):
@@ -22,7 +25,25 @@ def grant_web(store,name,days):
     if not 1<=days<=3650:raise ValueError("Invalid days")
     return bool(web_account_collection(store).update_one({"_id":name},[{"$set":{"vip_expiry":{"$add":[{"$max":[{"$ifNull":["$vip_expiry",0]},mf.now()]},days*86400]}}}]).matched_count)
 def check_origin(req,base):
-    return req.headers.get("Origin","").rstrip("/")==base.rstrip("/")
+    # Mobile webviews may omit Origin or send null. Both POST routes still require
+    # an unpredictable CSRF token, and explicit cross-origin requests are denied.
+    if req.headers.get("Sec-Fetch-Site")=="cross-site":return False
+    origin=req.headers.get("Origin")
+    if not origin or origin=="null":return True
+    try:
+        supplied=urlsplit(origin)
+        configured=[base,os.getenv("KOYEB_PUBLIC_DOMAIN","")]
+        allowed=set()
+        for value in configured:
+            if not value:continue
+            parsed=urlsplit(value if "://" in value else "https://"+value)
+            if parsed.scheme=="https" and parsed.netloc:allowed.add((parsed.scheme,parsed.netloc))
+        return (supplied.scheme,supplied.netloc) in allowed and supplied.path in ("","/") and not supplied.query and not supplied.fragment
+    except ValueError:return False
+def login_csrf_valid(req,form):
+    token=req.cookies.get(LOGIN_CSRF,"")
+    supplied=form.get("csrf","")
+    return bool(isinstance(supplied,str) and re.fullmatch(r"[a-f0-9]{64}",token) and hmac.compare_digest(token,supplied))
 def register(server,store,base,response,db):
     from aiohttp import web
     accounts=web_account_collection(store)
@@ -34,18 +55,23 @@ def register(server,store,base,response,db):
         if not row:return None
         credential=await db(store.state.find_one,{"_id":CREDENTIAL,"version":row["version"]},{"_id":1},max_time_ms=3000)
         return row if credential else None
-    def login_page(message=""):
-        return response(f'<div class="auth"><h1>🔒 Private owner login</h1><p>{escape(message)}</p><form method="post"><input type="password" inputmode="numeric" name="code" pattern="[0-9]{{8}}" minlength="8" maxlength="8" placeholder="8-digit owner passcode" required><button>Login</button></form><p>Configure or rotate the owner passcode privately in the bot.</p></div>')
+    def login_page(message="",status=200):
+        token=secrets.token_hex(32)
+        res=response(f'<div class="auth"><h1>🔒 Private owner login</h1><p>{escape(message)}</p><form method="post" action="/cinema/owner/login"><input type="hidden" name="csrf" value="{token}"><input type="password" inputmode="numeric" name="code" pattern="[0-9]{{8}}" minlength="8" maxlength="8" placeholder="8-digit owner passcode" required><button>Login</button></form><p>Configure or rotate the owner passcode privately in the bot.</p></div>',status=status)
+        res.set_cookie(LOGIN_CSRF,token,secure=True,httponly=True,samesite="Strict",path="/cinema/owner",max_age=1800)
+        return res
     async def login(req):
         if req.method=="GET":return login_page()
-        if not check_origin(req,base) or req.content_length is None or req.content_length>2048:raise web.HTTPForbidden()
+        if not check_origin(req,base) or req.content_length is None or req.content_length>2048:return login_page("Login request blocked. Open the owner page directly and try again.",403)
+        form=await req.post()
+        if not login_csrf_valid(req,form):return login_page("Login form expired or cookies disabled. Please try again.",403)
         if authslot.locked():raise web.HTTPTooManyRequests()
         from pymongo import ReturnDocument
         async with authslot:
             bucket=mf.now()//600
             attempts=await db(store.state.find_one_and_update,{"_id":"ownerattempt:"+str(bucket)},{"$inc":{"count":1},"$setOnInsert":{"expire_at":datetime.now(timezone.utc)+timedelta(minutes=20)}},upsert=True,return_document=ReturnDocument.AFTER)
             if attempts["count"]>8:raise web.HTTPTooManyRequests(text="Try again in 10 minutes.")
-            form=await req.post();code=str(form.get("code",""))
+            code=str(form.get("code",""))
             cred=await db(store.state.find_one,{"_id":CREDENTIAL},max_time_ms=3000)
             if not cred or not re.fullmatch(r"[0-9]{8}",code):
                 return login_page("Passcode unavailable or invalid.")
@@ -55,6 +81,7 @@ def register(server,store,base,response,db):
             await db(store.state.insert_one,{"_id":"ownersession:"+mf.digest(raw),"version":cred["version"],"csrf":secrets.token_hex(32),"expire_at":datetime.now(timezone.utc)+timedelta(hours=4)})
             res=web.HTTPSeeOther("/cinema/owner")
             res.set_cookie(COOKIE,raw,secure=True,httponly=True,samesite="Strict",path="/cinema/owner",max_age=14400)
+            res.del_cookie(LOGIN_CSRF,path="/cinema/owner")
             return res
     async def dashboard(req):
         state=await session(req)

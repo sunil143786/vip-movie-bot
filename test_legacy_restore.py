@@ -68,6 +68,28 @@ class RestoreTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("365 Day",body);self.assertIn("pay exactly ₹299",body);self.assertIn('name="quote"',body)
             r=await client.get("/cinema/owner/login")
             self.assertIn("8-digit owner passcode",await r.text())
+    async def test_owner_login_mobile_origin_and_csrf(self):
+        import mongo_owner
+        from unittest.mock import patch
+        app=web.Application();store=test_store()
+        salt="0"*32
+        store.state.find_one.return_value={"salt":salt,"hash":mongo_owner.hash_code("12345678",salt),"version":"v1"}
+        store.state.find_one_and_update.return_value={"count":1}
+        modules=fake_pymongo()
+        modules["pymongo"].ReturnDocument=NS(AFTER=True)
+        with patch.dict(sys.modules,modules):
+            register_routes(app,store,NS(username="example_bot"),"https://example.test/webhook")
+            async with TestClient(TestServer(app)) as client:
+                r=await client.get("/cinema/owner/login")
+                token=r.cookies[mongo_owner.LOGIN_CSRF].value
+                headers={"Cookie":mongo_owner.LOGIN_CSRF+"="+token}
+                r=await client.post("/cinema/owner/login",data={"code":"12345678","csrf":token},headers=headers,allow_redirects=False)
+                self.assertEqual(r.status,303)
+                self.assertIn(mongo_owner.COOKIE,r.cookies)
+                r=await client.post("/cinema/owner/login",data={"code":"12345678","csrf":token},headers={**headers,"Origin":"https://evil.example"},allow_redirects=False)
+                self.assertEqual(r.status,403)
+                r=await client.post("/cinema/owner/login",data={"code":"12345678"},headers=headers,allow_redirects=False)
+                self.assertEqual(r.status,403)
     def test_music_mime(self):
         self.assertEqual(media_type("track.mp3","audio"),"audio/mpeg")
         self.assertIsNone(media_type("track.html","audio"))
