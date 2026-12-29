@@ -40,7 +40,7 @@ MEMBER_COMMANDS=[
     ("support","Contact support"),("features","Features"),("advanced","Advanced features"),
     ("about","About JK Cinema"),("myid","Your Telegram ID"),("commands","All available commands")]
 ADMIN_COMMANDS=[
-    ("admin","Admin panel"),("deploy","Confirm Koyeb redeploy"),("logs","Recent safe error logs"),
+    ("admin","Admin panel"),("deploy","Confirm Koyeb redeploy"),("logs","Recent safe error logs"),("logtest","Test private log channel"),
     ("load","Live load"),("status","MongoDB and index status"),("speed","DB health latency"),
     ("index","Start channel index"),("indexstatus","Index status"),("indexpause","Pause index"),
     ("indexresume","Resume index"),("indexstop","Stop index"),("channels","Index channels"),
@@ -90,14 +90,17 @@ async def start(u,c):
         await u.effective_message.reply_text("✅ Type a movie or series title directly.")
         return
     uid=u.effective_user.id
-    await work(mf.register_referral,STORE,uid,c.args[0] if c.args else "")
+    new,referred=await work(mf.register_referral,STORE,uid,c.args[0] if c.args else "")
+    if new:c.application.create_task(mf.event_log(c.bot,mf.member_log_text(u.effective_user,c.bot.username,"new",referred=referred)))
     await qualify(c,uid)
     if c.args and c.args[0].startswith("verify_"):
-        target=await work(mf.complete_verification,STORE,uid,c.args[0][7:])
-        if target is None:await u.message.reply_text("Verification link expired. Use /verify again.")
+        verified=await work(mf.complete_verification,STORE,uid,c.args[0][7:])
+        if verified is None:await u.message.reply_text("Verification link expired. Use /verify again.")
         else:
+            target,expiry=verified
             keys=[[btn("📂 GET FILE" if target.startswith("f_") else "♻️ GET ALL",url=f"https://t.me/{c.bot.username}?start={target}",style="success")]] if target else []
             await u.message.reply_text("✅ Verification successful! Your free access is active.",reply_markup=markup(keys+[back_panel()]))
+            c.application.create_task(mf.event_log(c.bot,mf.member_log_text(u.effective_user,c.bot.username,"verify",expiry=expiry)))
         return
     if c.args and c.args[0].startswith("batch_"):
         token=c.args[0][6:]
@@ -1002,6 +1005,7 @@ async def redeploy_callback(u,c):
         await q.edit_message_text("⏳ A redeploy was requested recently. Check Koyeb and wait.")
         return
     await q.edit_message_text("⏳ Sending redeploy request to Koyeb…")
+    await mf.event_log(c.bot,"🚀 REDEPLOY REQUEST • #Deploy\n━━━━━━━━━━━━━━━━\nOwner confirmed /deploy\n"+mf.log_stamp())
     result,status=await koyeb_deploy.trigger(credentials)
     if result=="accepted":
         message="✅ Redeploy request accepted by Koyeb. Build is pending; check the dashboard for completion."
@@ -1009,8 +1013,13 @@ async def redeploy_callback(u,c):
         message="⚠️ Koyeb did not confirm the result. Check the dashboard before trying again."
     else:
         message=f"❌ Koyeb rejected redeploy (HTTP {status}). Check the service and API token permissions."
-    await q.edit_message_text(message)
+    try:await q.edit_message_text(message)
+    finally:await mf.event_log(c.bot,"🚀 DEPLOY STATUS • #Deploy\n"+message+"\n"+mf.log_stamp())
 
+async def logtest_command(u,c):
+    if not admin(u):return
+    status=await mf.event_log(c.bot,"✅ LOG CHANNEL TEST • #LogTest\n"+mf.log_stamp(),force=True)
+    await u.effective_message.reply_text("✅ Log channel test delivered." if status=="OK" else f"⚠️ Log channel test: {status}. Check LOG_CHANNEL_ID and private channel posting permission.")
 
 async def logs_command(u,c):
     if not admin(u):return
@@ -1212,6 +1221,7 @@ async def serve(app,base,secret):
                 await asyncio.sleep(2**attempt)
         ready=True
         LOG.info("Webhook ready")
+        await mf.event_log(app.bot,"✅ BOT STARTUP • #BotStartup\n━━━━━━━━━━━━━━━━\n"+mf.log_stamp()+"\nMongoDB initialized • Webhook ready")
         await stop.wait()
     finally:
         ready=False
@@ -1227,7 +1237,7 @@ def main():
     STORE=Store()
     app=Application.builder().token(os.environ["BOT_TOKEN"]).updater(None).update_queue(asyncio.Queue(maxsize=256)).concurrent_updates(8).build()
     app.add_error_handler(error)
-    for names,handler in [("start",start),(["help","commands","allcommands"],help_command),("myid",myid),(["vip","plans","features","advanced","about","support"],direct_menu),("channels",channels),("channelremove",channel_remove),(["search","movies"],search),("index",index_command),(["indexpause","indexstop","indexcancel","indexresume"],index_control),("load",load_command),(["status","indexstatus","mongostatus","mongovipstatus"],status),(["deploy","redeploy"],redeploy_command),("logs",logs_command),(["speed","dbhealth"],speed_command),(["members","users"],members_command),(["website","cinema","app"],website_command),(["autoindexon","autoindexoff"],auto_index_command),("admin",admin_command),(["addvip","removevip"],vip_admin)]:
+    for names,handler in [("start",start),(["help","commands","allcommands"],help_command),("myid",myid),(["vip","plans","features","advanced","about","support"],direct_menu),("channels",channels),("channelremove",channel_remove),(["search","movies"],search),("index",index_command),(["indexpause","indexstop","indexcancel","indexresume"],index_control),("load",load_command),(["status","indexstatus","mongostatus","mongovipstatus"],status),(["deploy","redeploy"],redeploy_command),("logs",logs_command),("logtest",logtest_command),(["speed","dbhealth"],speed_command),(["members","users"],members_command),(["website","cinema","app"],website_command),(["autoindexon","autoindexoff"],auto_index_command),("admin",admin_command),(["addvip","removevip"],vip_admin)]:
         app.add_handler(CommandHandler(names,handler))
     app.add_handler(CallbackQueryHandler(callback))
     app.add_handler(PreCheckoutQueryHandler(precheckout))
