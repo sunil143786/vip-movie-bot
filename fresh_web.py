@@ -9,7 +9,7 @@ import html
 import re
 import secrets
 import time
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from urllib.parse import urlencode
 from mongo_catalog import is_mongo_id, mongo_filter
 from search_filters import FILTERS, filter_label
@@ -37,6 +37,71 @@ def access_popup(user,member,at=None):
     stamp=datetime.fromtimestamp(expiry,ZoneInfo("Asia/Kolkata")).strftime("%d %b %Y, %I:%M %p IST")
     key="jk-access-"+digest(str(user)+":"+kind)[:24]
     return f'''<aside class="access-popup" id="access-popup" hidden data-key="{key}" data-expiry="{int(expiry)}" role="status" aria-live="polite"><span class="access-popup-icon" aria-hidden="true">{icon}</span><div><strong>{title}</strong><p>{detail}</p><small>Valid until: {esc(stamp)}</small></div><button type="button" aria-label="Dismiss notification">×</button></aside><script>(()=>{{const p=document.getElementById("access-popup");try{{if(localStorage.getItem(p.dataset.key)===p.dataset.expiry)return;localStorage.setItem(p.dataset.key,p.dataset.expiry)}}catch(e){{}}p.hidden=false;const close=()=>p.hidden=true;p.querySelector("button").addEventListener("click",close);setTimeout(close,6000)}})();</script>'''
+def youtube_cards(payload,search):
+    """Render public metadata; playback stays on the official YouTube watch page."""
+    cards=[];seen=set()
+    for item in payload.get("items",[]) if isinstance(payload,dict) and isinstance(payload.get("items"),list) else []:
+        if not isinstance(item,dict):continue
+        ident=item.get("id")
+        if search:ident=ident.get("videoId") if isinstance(ident,dict) else None
+        if not isinstance(ident,str) or not re.fullmatch(r"[A-Za-z0-9_-]{11}",ident) or ident in seen:continue
+        sn=item.get("snippet")
+        if not isinstance(sn,dict):continue
+        title,channel=sn.get("title"),sn.get("channelTitle")
+        if not isinstance(title,str) or not isinstance(channel,str):continue
+        seen.add(ident)
+        cards.append(f'<article class="song-row youtube-song"><img loading="lazy" width="104" height="59" src="https://i.ytimg.com/vi/{ident}/mqdefault.jpg" alt=""><div class="song-info"><b>{esc(html.unescape(title[:300]))}</b><p class="small">{esc(html.unescape(channel[:150]))} · YouTube</p><a class="button" href="https://www.youtube.com/watch?v={ident}" target="_blank" rel="noopener noreferrer">▶ Play on YouTube</a></div></article>')
+    return "".join(cards)
+
+class YoutubeMusic:
+    def __init__(self):
+        self.cache=OrderedDict()
+        self.inflight={}
+        self.starts=deque()
+        self.slots=asyncio.Semaphore(2)
+
+    async def results(self,key,query,language):
+        search=bool(query or language)
+        lookup=(query.casefold(),language) if search else ("trending",)
+        now=time.monotonic()
+        item=self.cache.get(lookup)
+        if item and item[0]>now:
+            self.cache.move_to_end(lookup)
+            return item[1]
+        if lookup in self.inflight:return await asyncio.shield(self.inflight[lookup])
+        if len(self.inflight)>=4:return '<p class="small">YouTube search is busy. Try again shortly.</p>'
+        while self.starts and self.starts[0]<=now-86400:self.starts.popleft()
+        if search and len(self.starts)>=90:return '<p class="small">Online search limit reached. Try again later or open YouTube.</p>'
+        if search:self.starts.append(now)
+        task=asyncio.create_task(self.fetch(key,lookup,query,language,search))
+        self.inflight[lookup]=task
+        return await asyncio.shield(task)
+
+    async def fetch(self,key,lookup,query,language,search):
+        import aiohttp
+        try:
+            params={"part":"snippet","maxResults":"15","regionCode":"IN","videoCategoryId":"10"}
+            if search:params.update({"q":" ".join(x for x in (query,language,"song") if x),"type":"video","safeSearch":"moderate"})
+            else:params["chart"]="mostPopular"
+            endpoint="search" if search else "videos"
+            ttl=900 if search else 1800
+            try:
+                async with self.slots:
+                    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=8)) as client:
+                        async with client.get("https://www.googleapis.com/youtube/v3/"+endpoint,params=params,headers={"x-goog-api-key":key},allow_redirects=False) as r:
+                            if r.status!=200:raise ValueError()
+                            payload=await r.json()
+                if not isinstance(payload,dict) or not isinstance(payload.get("items"),list):raise ValueError()
+                body=youtube_cards(payload,search) or '<p class="small">No online music results found.</p>'
+            except Exception:
+                ttl=60
+                body='<p class="small">YouTube search temporarily unavailable. You can still open YouTube directly.</p>'
+            self.cache[lookup]=(time.monotonic()+ttl,body)
+            self.cache.move_to_end(lookup)
+            while len(self.cache)>100:self.cache.popitem(last=False)
+            return body
+        finally:self.inflight.pop(lookup,None)
+
 def image_type(data):
     if len(data)>MAX_THUMB:return None
     if data.startswith(b"\xff\xd8\xff"):return "image/jpeg"
@@ -45,7 +110,7 @@ def image_type(data):
     return None
 
 CSS=mongo_stream.PLAYER_CSS+"""
-.access-popup{position:fixed;top:14px;left:50%;transform:translateX(-50%);width:min(420px,calc(100% - 28px));z-index:1000;display:flex;gap:12px;align-items:flex-start;padding:16px;color:#f5ebd2;background:#151e25;border:1px solid #d3b16c;border-radius:14px;box-shadow:0 12px 36px #0009}.access-popup[hidden]{display:none}.access-popup-icon{font-size:24px}.access-popup strong{color:#f6d68b;font-size:16px}.access-popup p{margin:4px 0;font-size:13px}.access-popup small{font-size:12px;color:#b9c5d0}.access-popup button{margin-left:auto;background:transparent;color:#e5d9bc;border:0;font-size:24px;cursor:pointer;line-height:1;padding:4px}
+.youtube-song img{width:104px;height:59px;object-fit:cover;border-radius:8px;flex-shrink:0}.youtube-song .button{margin-top:3px}.youtube-results{margin-top:22px}.access-popup{position:fixed;top:14px;left:50%;transform:translateX(-50%);width:min(420px,calc(100% - 28px));z-index:1000;display:flex;gap:12px;align-items:flex-start;padding:16px;color:#f5ebd2;background:#151e25;border:1px solid #d3b16c;border-radius:14px;box-shadow:0 12px 36px #0009}.access-popup[hidden]{display:none}.access-popup-icon{font-size:24px}.access-popup strong{color:#f6d68b;font-size:16px}.access-popup p{margin:4px 0;font-size:13px}.access-popup small{font-size:12px;color:#b9c5d0}.access-popup button{margin-left:auto;background:transparent;color:#e5d9bc;border:0;font-size:24px;cursor:pointer;line-height:1;padding:4px}
 
 a{color:inherit;text-decoration:none}.header-tools{display:flex;gap:8px;align-items:center}.header-link{font-size:12px;color:var(--gold);font-weight:750}.notice{border:1px solid #63502e;background:#171923;padding:13px;border-radius:12px;margin:12px 0;color:#e8ddc5;font-size:13px;line-height:1.5}.auth-notice{font-size:11px;margin:10px 0}.primary,.secondary,.button,.vip-button{display:inline-block;text-align:center;cursor:pointer}.button{border:0;background:linear-gradient(120deg,#f9d77c,#e7b54f);color:#17130c;border-radius:10px;padding:11px 14px;font-size:13px;font-weight:750}.button:hover{filter:brightness(1.05)}.auth{max-width:470px;margin:20px auto;border:1px solid #62502e;background:#101722;border-radius:16px;padding:20px}.auth input:not([type=hidden]),main form:not(.search):not(#auth) input:not([type=hidden]){min-width:0;max-width:100%;border:1px solid #455065;border-radius:9px;background:#151d2b;color:white;padding:11px;font:inherit}.auth form{display:grid;gap:12px}.auth label{font-weight:650;font-size:13px}.error{color:#ffadb0;font-size:13px}.small{font-size:12px;color:#aab6ca}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:12px;margin:18px 0}.details.item{padding:15px;border-radius:10px;background:#151c2b;border:1px solid #343a45}.nav{display:flex;justify-content:space-between;gap:10px;margin-top:20px}.file-actions a{display:block;text-align:center;min-height:34px;border-radius:7px;font-weight:750;padding:8px 3px;font-size:11px}.tile img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;z-index:1}.tile img[hidden]{display:none}.brand{text-decoration:none}.auth-switch{display:block;text-align:center}.profile-actions{display:grid;gap:10px}.profile-actions>a,.profile-actions>form>button{width:100%}.profile-actions button{font-weight:750}.catalog-empty{padding:30px 12px;text-align:center;color:#9faac1}.royal-access .secondary{color:#f4d58c;text-decoration:none}.royal-home .tile{display:grid;place-items:center}.royal-home .item h3{margin:0 0 5px}.royal-home .file-actions a{overflow-wrap:anywhere}.live-status.static{color:#f2d18e}.live-status.static:before{background:#f2d18e;animation:none}.royal-nav{grid-template-columns:repeat(3,minmax(0,1fr))}@media(min-width:650px){.royal-nav{grid-template-columns:repeat(6,minmax(0,1fr))}}.track{padding:12px;background:#101722;border:1px solid #343a45;border-radius:10px;margin:12px 0}.track audio{width:100%;margin-top:12px}.music-hero{background-image:url("/cinema/cover-music.webp")}.auth-title em{font-style:normal;color:var(--gold)}.catalogue-filters{display:grid;grid-template-columns:repeat(auto-fit,minmax(115px,1fr));gap:8px;margin:14px 0;align-items:end}.catalogue-filters label{display:grid;gap:5px;font-size:12px;color:#e8d4a2}.catalogue-filters select,.music-controls select{width:100%;min-width:0;color:#f4e8c7;background:#181f2d;border:1px solid #76623b;border-radius:9px;padding:9px;font:inherit}.version-choice[hidden]{display:none}.version-panel{margin:16px 0}.music-controls{display:flex;gap:8px;align-items:center;margin:14px 0;flex-wrap:wrap}.music-controls select{width:auto;max-width:100%}.song-row{display:flex;align-items:center;gap:12px;padding:12px;border:1px solid #3a3d45;border-radius:12px;background:#151c2b;margin:8px 0}.song-row .song-info{flex:1;min-width:0;overflow-wrap:anywhere}.song-row .button{flex-shrink:0}.music-now{position:sticky;bottom:8px;background:#151c2b;border:1px solid #b99a52;padding:14px;border-radius:14px;z-index:5;margin:16px 0;box-shadow:0 8px 25px #0008}.music-now[hidden]{display:none}.music-now audio{width:100%;margin-top:8px}
 """
@@ -323,6 +388,7 @@ def register_routes(server,store,bot,base,stream=None):
         path=lambda n:"/cinema?"+urlencode({"q":query,"mode":mode,"p":n,**selections})
         body+='<nav class="nav">'+(f'<a class="button" href="{esc(path(p-1))}">Previous</a>' if p>1 else '<span></span>')+(f'<a class="button" href="{esc(path(p+1))}">Load more ↓</a>' if len(rows)>PAGE and p<1000 else '')+'</nav><details class="royal-settings"><summary>App &amp; account options</summary><div class="profile-actions"><a class="secondary" href="/cinema/profile">My Account</a><a class="secondary" href="https://github.com/sunil143786/vip-movie-bot/releases/download/jk-cinema-android-v1.0/JK-Cinema.apk">↓ DOWNLOAD ANDROID APP</a>'+logout_control+'</div></details></section>'
         return response(body+access_popup(user,member),user)
+    youtube_music=YoutubeMusic()
     async def music_page(req):
         user,_=await account(req)
         query=req.query.get("q","").strip()[:100]
@@ -356,6 +422,13 @@ def register_routes(server,store,bot,base,stream=None):
         if not rows:results+='<p class="catalogue-empty">'+("No matching songs." if query or language else "No trending library songs yet." if mode=="trending" else "No songs uploaded yet.")+'</p>'
         def link(n):return "/cinema/music?"+urlencode({"q":query,"language":language,"mode":mode,"p":n})
         results+='<nav class="nav">'+(f'<a class="button music-page" href="{esc(link(p-1))}">Previous</a>' if p>1 else '<span></span>')+(f'<a class="button music-page" href="{esc(link(p+1))}">Load more</a>' if len(rows)>PAGE and p<1000 else '')+'</nav>'
+        youtube_key=os.getenv("YOUTUBE_API_KEY","").strip()
+        if p==1 and youtube_key:
+            results+='<section class="youtube-results"><h2>'+("YouTube search" if query or language else "Trending on YouTube")+'</h2>'
+            if permit("youtube:"+user,12):
+                results+=await youtube_music.results(youtube_key,query,language)
+            else:results+='<p class="small">Please wait before searching again.</p>'
+            results+='</section>'
         if req.query.get("partial")=="1":return web.Response(text=results,content_type="text/html",headers={"Cache-Control":"no-store","X-Content-Type-Options":"nosniff"})
         options='<option value="">All languages</option>'+''.join(f'<option{" selected" if x==language else ""}>{x}</option>' for x in ("Hindi","Bhojpuri","Punjabi","Tamil","Telugu","Marathi","Bengali","English","Other"))
         body='<section class="royal-home"><section class="royal-hero music-hero"><div class="royal-hero-copy"><p class="eyebrow">JK MUSIC ZONE</p><h1>Feel the <em>Music.</em></h1><p>Your music library.</p><a class="primary royal-cta" href="/cinema">← Movies</a></div></section>'
