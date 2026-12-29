@@ -1019,15 +1019,16 @@ def result_parts(filename):
     return shorten(title or clean,105),shorten(meta,75),fmt
 
 def result_text(query,rows,total,offset,username):
-    text=f"<b>🔎 RESULTS FOR: {escape(query)}</b>\n{total:,} files\n"
+    text=f"<b>🔎 RESULTS FOR: {escape(query)}</b>\n{total:,} files\n\n"
     blocks=[]
-    for i,r in enumerate(rows,offset+1):
+    for r in rows:
         title,meta,fmt=result_parts(r["name"])
         size=size_label(r.get("file_size")).strip().strip("[]") or "Size unavailable"
-        details=" · ".join(v for v in (meta,fmt,size) if v)
-        flag="💎 " if r.get("access")=="vip" else ""
-        blocks.append(f'<b>{i:02d}.</b> {flag}<a href="https://t.me/{username}?start=f_{r["_id"]}"><b>{escape(title)}</b></a>\n└ <i>{escape(details)}</i>')
-    return text+("<blockquote>"+"\n".join(blocks)+"</blockquote>" if blocks else "No matching files. Change or reset the filters.")
+        filename=" ".join(v for v in (title,meta,fmt.lower()) if v)
+        icon="💎" if r.get("access")=="vip" else "🎬"
+        label=f"{icon} {size} • {filename}"
+        blocks.append(f'<a href="https://t.me/{username}?start=f_{r["_id"]}"><b>{escape(label)}</b></a>')
+    return text+"\n\n".join(blocks) if blocks else text+"No matching files. Change or reset the filters."
 
 async def search_results(m,c,query,offset=0,edit=False,selections=None):
     query=query.strip()[:150]
