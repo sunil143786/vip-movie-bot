@@ -25,7 +25,7 @@ def test_store():
     files.estimated_document_count.return_value=1
     accounts=Mock();accounts.find_one.return_value={"vip_expiry":0,"verified_until":0}
     sessions=Mock();sessions.find_one.return_value={"user":"demo"}
-    state=Mock();state.find_one.return_value={}
+    state=Mock();state.find_one.return_value={};state.find.return_value=Cursor([])
     music=Mock();music.find.return_value=Cursor([])
     return NS(files=files,db={"web_accounts_123":accounts,"web_sessions_123":sessions,"music_123":music},state=state)
 
@@ -47,10 +47,27 @@ class RestoreTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("name=\"csrf\"",text)
             self.assertIn("/cinema/style.css",text)
             headers={"Cookie":"jk_cinema_new_session="+"a"*64}
-            for path,expected in (("/cinema","royal-hero"),("/cinema/profile","My account"),("/cinema/music","No songs uploaded yet"),("/cinema?mode=history","Download history")):
+            for path,expected in (("/cinema","royal-hero"),("/cinema/profile","My account"),("/cinema/vip","₹299"),("/cinema/music","No songs uploaded yet"),("/cinema?mode=history","Download history")):
                 response=await client.get(path,headers=headers)
                 self.assertEqual(response.status,200,path)
                 self.assertIn(expected,await response.text())
+    async def test_payment_plan_and_owner_login(self):
+        app=web.Application();store=test_store()
+        store.state.find_one.return_value={"web_qr_file_id":"abc","web_qr_enabled":True}
+        with patch.dict(sys.modules,fake_pymongo()):
+            register_routes(app,store,NS(username="example_bot"),"https://example.test")
+        async with TestClient(TestServer(app)) as client:
+            headers={"Cookie":"jk_cinema_new_session="+"a"*64}
+            r=await client.get("/cinema/vip",headers=headers)
+            self.assertEqual(r.status,200)
+            body=await r.text()
+            for key in ("week","month","2month","quarter","6month","year"):self.assertIn("plan="+key,body)
+            r=await client.get("/cinema/vip?plan=year",headers=headers)
+            self.assertEqual(r.status,200)
+            body=await r.text()
+            self.assertIn("365 Day",body);self.assertIn("pay exactly ₹299",body);self.assertIn('name="quote"',body)
+            r=await client.get("/cinema/owner/login")
+            self.assertIn("8-digit owner passcode",await r.text())
     def test_music_mime(self):
         self.assertEqual(media_type("track.mp3","audio"),"audio/mpeg")
         self.assertIsNone(media_type("track.html","audio"))
