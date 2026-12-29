@@ -131,6 +131,31 @@ def website_qr(store):
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,1024}",fid):fid=""
     enabled=config.get("web_qr_enabled",os.getenv("BHARATPE_CHECKOUT","off").strip().lower()=="on")
     return fid,bool(enabled and fid)
+def bot_qr(store):
+    """Independent bot QR configuration; legacy image may be reused, never legacy enable flag."""
+    config=settings(store)
+    fid=str(config.get("bot_qr_file_id",os.getenv("BHARATPE_QR_FILE_ID",""))).strip()
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,1024}",fid):fid=""
+    return fid,bool(fid and config.get("bot_qr_enabled") is True)
+def create_bot_quote(store,uid,key):
+    fid,enabled=bot_qr(store)
+    if not enabled:return None
+    row=plan(store,"inr",key)
+    if not row:return None
+    _,_,days,price=row
+    quote={"_id":"botquote:"+str(uid),"uid":uid,"plan":key,"price":price,"days":days,
+           "quote_id":secrets.token_urlsafe(16),"source":"bot_qr","expires":now()+86400,
+           "expire_at":datetime.now(timezone.utc)+timedelta(days=1)}
+    from pymongo.errors import DuplicateKeyError
+    try:store.state.replace_one({"_id":quote["_id"],"expires":{"$lte":now()}},quote,upsert=True)
+    except DuplicateKeyError:
+        existing=bot_quote(store,uid)
+        return (fid,existing) if existing and existing.get("plan")==key else None
+    return fid,quote
+def bot_quote(store,uid):
+    return store.state.find_one({"_id":"botquote:"+str(uid),"uid":uid,"expires":{"$gt":now()}})
+def clear_bot_quote(store,uid,quote_id):
+    store.state.delete_one({"_id":"botquote:"+str(uid),"uid":uid,"quote_id":quote_id})
 def receipt_status(store,uid):
     return list(store.state.find({"_id":{"$regex":"^utr:"},"uid":uid},{"status":1,"created":1,"price":1,"days":1}).sort("created",-1).limit(5))
 def create_order(store,uid,key="month"):
@@ -169,6 +194,9 @@ def submit_utr(store,utr,uid=None,web_user=None,quote=None):
     if not quote or not isinstance(quote.get("price"),int) or not isinstance(quote.get("days"),int) or not 1<=quote["price"]<=1000000 or not 1<=quote["days"]<=3650:return None
     row={"_id":key,"utr":utr,"price":quote["price"],"days":quote["days"],"plan":quote.get("plan","month"),"status":"pending","created":now()}
     row.update({"web_user":web_user} if web_user else {"uid":uid})
+    if not web_user and quote.get("source")=="bot_qr":
+        if quote.get("uid")!=uid:return None
+        row.update({"source":"bot_qr","quote_id":quote["quote_id"]})
     try:store.state.insert_one(row)
     except DuplicateKeyError:return None
     return key
