@@ -104,3 +104,14 @@ confirmation and cooldown; the deployment's KOYEB_API_TOKEN secret and
 KOYEB_SERVICE_ID must already be configured. /logs shows sanitized warnings,
 not credentials; /speed shows DB ping latency. Older unsupported commands are
 not registered as working commands until their Mongo implementations exist.
+
+
+## Restored controls (MongoDB)
+- /watchlist, /history, /continue, /coming, /surprise, /feedback, /tickets, /alerts.
+- /comingadd YYYY-MM-DD TITLE, /comingremove ID, /ticketsadmin [close ID].
+- /streamon, /streamoff, /streamstatus, /protecton, /protectoff. Changing stream or protection settings revokes earlier browser tokens without deleting media.
+- /pmsearchon, /pmsearchoff, /fsubon, /fsuboff, /fsublist; membership recovery for pending single-file requests when Telegram delivers channel member updates.
+- /deleteon, /deleteoff, /setdelete MINUTES: private file/search reply cleanup only; group search cleanup stays at 10 minutes.
+- /webfree on|off or the authenticated website owner panel: website-only free mode, existing memberships unchanged. Website profile has a one-time 5-minute trial. Details pages group matching filename quality variants and episodes conservatively; watchlist and payment accounts remain separate from bot VIP.
+- VIP reminder is best-effort once per entitlement expiry and uses a bounded batch. Log channel must be private and accessible to the bot.
+- Existing payment, DB and deployment configuration are not overwritten. Test the current build on Koyeb before enabling new settings.
