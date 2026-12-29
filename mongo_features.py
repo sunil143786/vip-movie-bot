@@ -75,6 +75,11 @@ async def access_reason(store,bot,uid,doc=None):
         for cid in (fsub_channels(policy) if policy.get("fsub_enabled",True) else []):
             try:
                 member=await bot.get_chat_member(cid,uid)
+                if member.status=="left":
+                    # A real Telegram join request satisfies the configured bot gate,
+                    # without approving it or granting membership in the channel.
+                    pending=await db(store.state.find_one,{"_id":fsub_request_key(cid,uid),"channel":cid,"uid":uid},{"_id":1})
+                    if pending and pending.get("_id")==fsub_request_key(cid,uid):continue
                 if member.status not in ("member","administrator","creator") and not (member.status=="restricted" and member.is_member):return "join"
             except Exception:return "join_config"
     premium=await db(active,store,uid)
@@ -174,11 +179,20 @@ def member_feedback(store,uid,text,kind):
     return key
 def cleanup_policy(config):
     return bool(config.get("private_cleanup",True)),max(1,min(1440,int(config.get("cleanup_minutes",10))))
-def pending_join(store,uid,target):
+def pending_join(store,uid,target,ids=()):
     if not re.fullmatch(r"(?:f_[0-9]{18}|batch_[0-9a-f]{12})",target):return
-    store.state.replace_one({"_id":"join:"+str(uid)},{"_id":"join:"+str(uid),"target":target,"expire_at":datetime.now(timezone.utc)+timedelta(minutes=30)},upsert=True)
+    row={"_id":"join:"+str(uid),"uid":uid,"target":target,"expire_at":datetime.now(timezone.utc)+timedelta(minutes=30),"checked":0}
+    if target.startswith("batch_"):row["ids"]=[i for i in ids[:8] if type(i) is int and 10**17<=i<10**18]
+    store.state.replace_one({"_id":row["_id"]},row,upsert=True)
 def claim_join(store,uid,target):
     return store.state.find_one_and_delete({"_id":"join:"+str(uid),"target":target,"expire_at":{"$gt":datetime.now(timezone.utc)}})
+def pending_join_rows(store):
+    return list(store.state.find({"_id":{"$regex":"^join:"},"expire_at":{"$gt":datetime.now(timezone.utc)},
+        "$or":[{"checked":{"$exists":False}},{"checked":{"$lte":now()-60}}]}).sort("checked",1).limit(8).max_time_ms(3000))
+
+def mark_join_checked(store,row):
+    store.state.update_one({"_id":row["_id"],"target":row["target"],"expire_at":row["expire_at"]},{"$set":{"checked":now()}})
+
 def fsub_request_key(cid,uid):
     return f"fsubreq:{cid}:{uid}"
 
