@@ -80,6 +80,15 @@ def stars_price(store):
     try:price=int(raw)
     except (ValueError,TypeError):return 0
     return price if 1<=price<=10000 else 0
+def website_qr(store):
+    """Use explicitly saved website settings, otherwise retain old Koyeb variables."""
+    config=settings(store)
+    fid=str(config.get("web_qr_file_id",os.getenv("BHARATPE_QR_FILE_ID",""))).strip()
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,1024}",fid):fid=""
+    enabled=config.get("web_qr_enabled",os.getenv("BHARATPE_CHECKOUT","off").strip().lower()=="on")
+    return fid,bool(enabled and fid)
+def receipt_status(store,uid):
+    return list(store.state.find({"_id":{"$regex":"^utr:"},"uid":uid},{"status":1,"created":1,"price":1,"days":1}).sort("created",-1).limit(5))
 def create_order(store,uid):
     amount=stars_price(store)
     if not amount:return None
