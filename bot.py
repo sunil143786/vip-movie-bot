@@ -15,6 +15,7 @@ from contextlib import asynccontextmanager
 from types import SimpleNamespace
 import media_stream
 import mongo_catalog
+import mongo_vip
 import mini_app
 import web_portal
 import daily_quota
@@ -513,6 +514,8 @@ def setup():
     sql("CREATE TABLE IF NOT EXISTS vip_reminders (uid BIGINT, expiry BIGINT, PRIMARY KEY(uid,expiry))")
     sql("CREATE TABLE IF NOT EXISTS maintenance_jobs (name TEXT PRIMARY KEY, last_run BIGINT NOT NULL)")
     sql("CREATE TABLE IF NOT EXISTS members (id BIGINT PRIMARY KEY, expiry BIGINT)")
+    if MONGO_INDEX_ENABLED:
+        mongo_vip.setup(sql)
     sql("CREATE TABLE IF NOT EXISTS plans (name TEXT PRIMARY KEY, price INTEGER, days INTEGER)")
     sql("CREATE TABLE IF NOT EXISTS catalogue (id BIGSERIAL PRIMARY KEY, name TEXT, description TEXT, file_id TEXT, kind TEXT, access TEXT)")
     sql("CREATE TABLE IF NOT EXISTS verification_settings (id INTEGER PRIMARY KEY, enabled BOOLEAN NOT NULL, hours INTEGER NOT NULL)")
@@ -5178,7 +5181,7 @@ def backup_payload():
     import json,gzip
     tables=("support_rate","users","members","plans","catalogue","stars_orders","sponsor_ads","studio_orders","payment_requests","fsub_channels","fsub_settings","fsub_env_state","delete_settings","pending_deletes","verification_settings","verified_users","filter_groups","search_preferences","selected_payment_plan","index_checkpoint","index_channels","database_channel_settings","catalogue_channel_files","vip_reminders","bot_preferences","banned_users","movie_requests","movie_popularity","ai_photo_usage","stream_settings","clone_assignments")+vip_features.BACKUP_TABLES+movie_posts.BACKUP_TABLES+extras.BACKUP_TABLES+operations.BACKUP_TABLES+member_plus.BACKUP_TABLES+group_guard.BACKUP_TABLES+("daily_file_quota",)
     if MONGO_INDEX_ENABLED:
-        tables+=("mongo_index_checkpoint",)
+        tables+=("mongo_index_checkpoint","mongo_vip_outbox")
     with psycopg.connect(os.environ["DATABASE_URL"],sslmode="require") as db:
         with db.cursor() as cur:
             cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
@@ -5413,7 +5416,7 @@ async def shutdown_delete(app):
     client=app.bot_data.pop("verification_http",None)
     if client is not None:
         await client.aclose()
-    for key in ("maintenance_task","auto_resume_task","resume_task","schedule_task","fsub_task"):
+    for key in ("maintenance_task","auto_resume_task","resume_task","schedule_task","fsub_task","mongo_vip_task"):
         task=app.bot_data.get(key)
         if task:
             task.cancel()
@@ -5494,6 +5497,8 @@ async def startup(app):
     app.bot_data["maintenance_task"]=asyncio.create_task(maintenance_worker(app))
     app.bot_data["schedule_task"]=asyncio.create_task(operations.schedule_worker(app,db_query))
     app.bot_data["auto_resume_task"]=asyncio.create_task(auto_resume_index(app))
+    if MONGO_INDEX_ENABLED:
+        app.bot_data["mongo_vip_task"]=asyncio.create_task(mongo_vip.worker(app,db_query))
     from datetime import datetime
     from zoneinfo import ZoneInfo
     if LOG_CHANNEL:
@@ -5770,6 +5775,7 @@ async def load_command(u,c):
         f"Index running: {'YES' if c.bot_data.get('index_running') else 'NO'}\n"
         f"Index backend: {INDEX_BACKEND}\n"
         f"Neon catalogue indexing: {'ON' if NEON_INDEX_ENABLED else 'PAUSED'}\n"
+        f"Mongo VIP sync: {c.bot_data.get('_mongo_vip_sync_state','Starting') if MONGO_INDEX_ENABLED else 'Not configured'}\n"
         f"Search cache: {entries} entries • {hits} hits / {misses} misses\n"
         f"Routine index logs skipped during channel errors: {_routine_log_skipped}\n\n"
         "Snapshot only; CPU is sampled over 0.3 seconds."
@@ -5788,6 +5794,28 @@ async def mongo_status_command(u,c):
         await u.effective_message.reply_text("MongoDB could not be reached. Check the URI, Atlas database user and network access. No Neon indexing fallback was enabled.")
         return
     await u.effective_message.reply_text(f"✅ MongoDB catalogue reachable\nFiles: {count}\nNeon indexing: PAUSED\nExisting Neon files are retained.")
+
+
+async def mongo_vip_status_command(u,c):
+    if not u.effective_user or not is_admin(u.effective_user.id) or u.effective_chat.type!="private":
+        return
+    m=u.effective_message
+    if not MONGO_INDEX_ENABLED:
+        await m.reply_text("MongoDB is not configured.")
+        return
+    try:
+        now=int(time.time())
+        pending,authoritative=(await db_query(
+            "SELECT (SELECT count(*) FROM mongo_vip_outbox WHERE synced_revision<revision),"
+            "(SELECT count(*) FROM members WHERE expiry>%s)",(now,)))[0]
+        copied=await asyncio.to_thread(mongo_vip.active_count,now)
+    except (DatabaseUnavailable,mongo_catalog.MongoUnavailable):
+        await m.reply_text("VIP synchronization status unavailable. Existing payment data is retained.")
+        return
+    await m.reply_text(
+        f"👑 JK • VIP DATABASE\nNeon active VIP: {authoritative}\nMongoDB active VIP: {copied}\nPending records: {pending}\n"
+        f"Sync: {c.bot_data.get('_mongo_vip_sync_state','Starting')}\n"
+        "Payment and access authority: Neon (MongoDB synchronized copy).")
 
 
 async def retired_reply(u):
@@ -5882,6 +5910,7 @@ def run_bot():
     app.add_handler(CommandHandler("speed",speed_command))
     app.add_handler(CommandHandler("load",load_command))
     app.add_handler(CommandHandler("mongostatus",mongo_status_command))
+    app.add_handler(CommandHandler("mongovipstatus",mongo_vip_status_command))
     app.add_handler(CommandHandler(["trial","refer","status"],extra_command))
     app.add_handler(CommandHandler(["continue","recommend","leaderboard","feedback","tickets","announcements","analytics","duplicates","dbhealth","ticketsadmin","schedules","schedule","schedulecancel","custombroadcast","makecoupon","comingadd","comingremove"],ops_command))
     app.add_handler(CommandHandler("backup",backup_command))
