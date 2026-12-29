@@ -35,6 +35,84 @@ NOTICE="Database update: old website accounts are not connected to this version.
 def page(body,user=None):
     right='<a class="header-link" href="/cinema/login">LOGIN</a><a class="vip-button" href="/cinema/signup">CREATE ACCOUNT</a>' if not user else '<a class="vip-button" href="/cinema/vip">◆ VIP MEMBERSHIP</a><a class="account-icon" href="/cinema/profile" aria-label="My account" title="My account"></a>'
     return '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#101827"><title>JK Cinema Club | Official Media Website</title><link rel="stylesheet" href="/cinema/style.css"><link rel="manifest" href="/cinema/manifest.webmanifest"><link rel="apple-touch-icon" href="/cinema/icon-192.png"><style>'+CSS+'</style></head><body><main class="shell"><header class="top"><a class="brand" href="/cinema"><span class="brand-mark">JK</span><div><strong>JK CINEMA</strong><small>CLUB</small></div></a><div class="header-tools">'+right+'</div></header>'+body+'<footer>JK CINEMA CLUB · Authorized content only</footer></main></body></html>'
+SERIES_SEASON=r"(?i)(?:^|[^a-z0-9])(?:season[ ._-]*|s)0*([0-9]{1,3})(?=e[0-9]|[^a-z0-9]|$)"
+SERIES_EPISODE=r"(?i)(?:^|[^a-z0-9]|s[0-9]{1,3})(?:episode[ ._-]*|ep[ ._-]*|e)0*([0-9]{1,4})(?=[^a-z0-9]|$)"
+SERIES_RANGE=r"(?i)(?:e|ep|episode)[ ._-]*[0-9]+(?:[ ._-]*(?:to|[-+&])[ ._-]*(?:e|ep|episode)?[ ._-]*[0-9]+|e[0-9]+)"
+
+def series_tags(name):
+    name=str(name or "")
+    sm=re.search(SERIES_SEASON,name);em=re.search(SERIES_EPISODE,name)
+    season=int(sm.group(1)) if sm else (0 if em else None)
+    episode=int(em.group(1)) if em and not re.search(SERIES_RANGE,name) else None
+    return season,episode
+
+def series_identity(name):
+    """Only choose a next file with the same normalized title prefix."""
+    name=re.sub(r"^\s*(?:\[[^]]{1,120}\]\s*)+","",str(name or ""))
+    sm=re.search(SERIES_SEASON,name);em=re.search(SERIES_EPISODE,name)
+    starts=[m.start() for m in (sm,em) if m]
+    if not starts:return ()
+    return tuple(re.findall(r"[^\W_]+",name[:min(starts)].casefold()))
+
+QUALITY_TAG=re.compile(r"(?i)(?<![a-z0-9])(2160p|4k|1080p|720p|540p|480p|360p|240p)(?![a-z0-9])")
+LANGUAGE_TAGS={
+    "Hindi":r"hindi|hin","English":r"english|eng","Bhojpuri":r"bhojpuri",
+    "Tamil":r"tamil","Telugu":r"telugu","Malayalam":r"malayalam",
+    "Kannada":r"kannada","Marathi":r"marathi","Bengali":r"bengali|bangla",
+    "Punjabi":r"punjabi","Gujarati":r"gujarati","Korean":r"korean",
+    "Japanese":r"japanese","Dual audio":r"dual(?:[ ._-]*audio)?",
+    "Multi audio":r"multi(?:[ ._-]*audio)?"
+}
+MEDIA_SUFFIX=re.compile(r"(?i)(?:[ ._\-\[\]()]+)(?:hindi|hin|english|eng|bhojpuri|tamil|telugu|malayalam|kannada|marathi|bengali|bangla|punjabi|gujarati|korean|japanese|dual(?:[ ._-]*audio)?|multi(?:[ ._-]*audio)?|org|hq|hd|sd|fhd|uhd|10[ ._-]*bit|8[ ._-]*bit|web[ ._-]*dl|web[ ._-]*rip|bluray|hdtc|hdrip|webrip|nf|amzn|aac|x264|x265|h[ ._-]*264|h[ ._-]*265|hevc|hdr|esub|sub)(?=[ ._\-\[\]()]+|$)")
+
+def media_labels(name):
+    name=str(name or "")
+    m=QUALITY_TAG.search(name)
+    quality=("2160p" if m.group(1).lower()=="4k" else m.group(1).lower()) if m else None
+    cleaned=re.sub(r"^\s*(?:\[[^]]{1,120}\]\s*)+","",name)
+    identity=series_identity(cleaned) if series_tags(cleaned)[0] is not None else movie_identity(cleaned)
+    tokens=list(re.finditer(r"[^\W_]+",cleaned))
+    suffix=cleaned[tokens[len(identity)-1].end():] if identity and len(tokens)>=len(identity) else cleaned
+    languages=[label for label,pattern in LANGUAGE_TAGS.items() if re.search(r"(?i)(?<![a-z0-9])(?:"+pattern+r")(?![a-z0-9])",suffix)]
+    return quality,languages
+
+def movie_identity(name):
+    """Conservative title/version key: keep release year and don't merge ambiguous titles."""
+    name=re.sub(r"^\s*(?:\[[^]]{1,120}\]\s*)+","",str(name or ""))
+    name=re.sub(r"(?i)\.(mkv|mp4|avi|mov|webm|m4v|ts)$","",name)
+    m=QUALITY_TAG.search(name)
+    if m:
+        prefix=name[:m.start()].rstrip(" ._-[]()")
+        # Remove only recognized trailing tags; never remove words in the middle of a title.
+        while True:
+            matches=[x for x in MEDIA_SUFFIX.finditer(prefix) if x.end()==len(prefix)]
+            if not matches:break
+            prefix=prefix[:matches[-1].start()].rstrip(" ._-[]()")
+        name=prefix
+    return tuple(re.findall(r"[^\W_]+",name.casefold()))
+
+def media_variant_key(name):
+    season,episode=series_tags(name)
+    if season is not None:
+        return ("episode",series_identity(name),season,episode) if episode is not None else None
+    identity=movie_identity(name)
+    return ("movie",identity) if identity else None
+
+def related_media(store,doc):
+    key=media_variant_key(doc.get("name"))
+    if not key or not key[1]:return [],[]
+    query=" ".join(key[1])[:150]
+    match=mongo_filter("all",query,{},True)
+    if not match:return [],[]
+    rows=store.files.find(match,{"name":1,"access":1,"kind":1,"file_size":1}).limit(80).max_time_ms(3000)
+    variants=[];episodes=[]
+    for row in rows:
+        candidate=media_variant_key(row.get("name"))
+        if not candidate or row["_id"]==doc["_id"]:continue
+        if candidate==key:variants.append(row)
+        elif key[0]=="episode" and candidate[:3]==key[:3]:episodes.append(row)
+    episodes.sort(key=lambda r:series_tags(r["name"])[1])
+    return variants[:12],episodes[:20]
 def card(row,botname,stream=False):
     ident=row["_id"]
     name=esc(row.get("name","Untitled"))
@@ -42,7 +120,7 @@ def card(row,botname,stream=False):
     eligible=stream and mongo_stream.eligible(row.get("name"),row.get("kind"),row.get("file_size"))
     actions=f'<a class="watch" href="/cinema/watch/{ident}">▶ WATCH</a><a class="get" href="/cinema/download/{ident}">↓ DOWNLOAD</a>' if eligible else f'<a class="get" href="https://t.me/{esc(botname)}?start=f_{ident}" rel="noopener noreferrer">Open in Telegram</a>'
     # Keep the original Telegram fallback for non-browser-compatible media only.
-    return f'<article class="card"><div class="tile"><span aria-hidden="true">🎞</span>{thumb}</div><div class="item"><h3>{name}</h3><p>{"VIP" if row.get("access")=="vip" else "Free"}</p></div><div class="file-actions">{actions}</div></article>'
+    return f'<article class="card"><a class="tile" href="/cinema/details/{ident}" aria-label="View details"><span aria-hidden="true">🎞</span>{thumb}</a><div class="item"><h3><a href="/cinema/details/{ident}">{name}</a></h3><p>{"VIP" if row.get("access")=="vip" else "Free"}</p></div><div class="file-actions">{actions}</div></article>'
 def setup(store):
     token=store.files.name.removeprefix("files_")
     accounts=store.db["web_accounts_"+token]
@@ -54,6 +132,7 @@ def register_routes(server,store,bot,base,stream=None):
     from aiohttp import web
     from datetime import datetime,timezone,timedelta
     from pymongo.errors import DuplicateKeyError
+    from mongo_owner import check_origin
     accounts,sessions=setup(store)
     # Use distinct cookie names; old website cookies never grant access.
     sid="jk_cinema_new_session"; csrf="jk_cinema_new_csrf"
@@ -75,6 +154,13 @@ def register_routes(server,store,bot,base,stream=None):
         if not re.fullmatch(r"[a-f0-9]{64}",raw):return None
         row=await db(sessions.find_one,{"_id":digest(raw),"expires":{"$gt":datetime.now(timezone.utc)}},{"user":1},max_time_ms=3000)
         return row.get("user") if row else None
+    def member_csrf(req):
+        return digest("member-action:"+req.cookies.get(sid,""))
+    async def checked_form(req):
+        if not check_origin(req,base) or req.content_length is None or req.content_length>4096:raise web.HTTPForbidden()
+        data=await req.post()
+        if not hmac.compare_digest(str(data.get("csrf","")),member_csrf(req)):raise web.HTTPForbidden()
+        return data
     def cookie(res,key,value,age):
         res.set_cookie(key,value,max_age=age,httponly=True,secure=True,samesite="Lax",path="/cinema")
     def form(signup,error="",token=None):
@@ -146,14 +232,14 @@ def register_routes(server,store,bot,base,stream=None):
         user,member=await account(req)
         query=req.query.get("q","").strip()[:150]
         mode=req.query.get("mode","latest")
-        if mode not in ("latest","trending","continue","history"):mode="latest"
+        if mode not in ("latest","trending","continue","history","watchlist"):mode="latest"
         try:p=max(1,min(1000,int(req.query.get("p","1"))))
         except ValueError:p=1
         match=mongo_filter("all",query,{},True)
         projection={"name":1,"access":1,"thumbnail_file_id":1,"kind":1,"file_size":1}
         def fetch():
-            if mode in ("continue","history"):
-                history=(member.get("watch_history" if mode=="continue" else "download_history") or [])[:30]
+            if mode in ("continue","history","watchlist"):
+                history=(member.get({"continue":"watch_history","history":"download_history","watchlist":"watchlist"}[mode]) or [])[:30]
                 ids=list(dict.fromkeys(e["file"] for e in history))
                 docs={r["_id"]:r for r in store.files.find({"$and":[match,{"_id":{"$in":ids}}]},projection).max_time_ms(3000)}
                 return [docs[i] for i in ids if i in docs][(p-1)*PAGE:p*PAGE+1]
@@ -167,14 +253,15 @@ def register_routes(server,store,bot,base,stream=None):
         policy=await db(mf.settings,store)
         vip=member.get("vip_expiry",0)>mf.now()
         verified=member.get("verified_until",0)>mf.now()
-        access="VIP active • verification-free" if vip else "Free access active" if verified or not policy.get("verify_enabled") else "Verification required"
-        nav="".join(f'<a class="{"active" if mode==key else ""}" href="/cinema?mode={key}"><span>{symbol}</span>{label}</a>' for key,symbol,label in (("latest","▣","Movies"),("continue","▷","Continue Watching"),("history","↓","Download History")))+ '<a href="https://t.me/Mr_JkDev" rel="noopener"><span>☏</span>Support</a>'
+        access="Website free access" if policy.get("web_free_mode") else "VIP active • verification-free" if vip else "Free access active" if verified or not policy.get("verify_enabled") else "Verification required"
+        nav="".join(f'<a class="{"active" if mode==key else ""}" href="/cinema?mode={key}"><span>{symbol}</span>{label}</a>' for key,symbol,label in (("latest","▣","Movies"),("continue","▷","Continue Watching"),("history","↓","Download History"),("watchlist","★","Watchlist")))+ '<a href="https://t.me/Mr_JkDev" rel="noopener"><span>☏</span>Support</a>'
         nav=nav.replace("</a><a", "</a><a href='/cinema/music'><span>♫</span>Music</a><a",1)
-        heading="Search results" if query else {"latest":"Latest uploads","trending":"Trending movies","continue":"Continue watching","history":"Download history"}[mode]
-        body=f'<section class="royal-home"><section class="royal-hero"><div class="royal-hero-copy"><p class="eyebrow">WELCOME BACK, {esc(user.upper())}</p><h1>Unlimited <em>Entertainment.</em></h1><p>Movies and series. No Telegram required for supported browser media.</p><a class="primary royal-cta" href="#catalogue">▶ Explore Movies</a></div></section><div class="library-live royal-live"><span class="live-status static">CATALOGUE</span><div class="library-count"><span>Movies &amp; series files:</span><strong>{catalogue_count[1]:,}</strong></div></div><form class="search royal-search" action="/cinema" role="search"><span aria-hidden="true">⌕</span><input name="q" value="{esc(query)}" placeholder="Search movie or series" maxlength="150" aria-label="Search"><button>FIND</button></form><nav class="royal-nav" aria-label="Cinema navigation">{nav}</nav><section class="royal-access"><div class="hero-bottom"><span class="muted">Your access</span><strong>{access}</strong></div><a class="secondary" href="/cinema/verify">♻ VERIFY FREE ACCESS</a></section><div class="section-title" id="catalogue"><h2>{heading}</h2><div class="section-tools"><a class="text-button" href="/cinema?mode=trending">↗ Trending</a><a class="text-button" href="/cinema">↻ Refresh</a></div></div>'
+        heading="Search results" if query else {"latest":"Latest uploads","trending":"Trending movies","continue":"Continue watching","history":"Download history","watchlist":"Your watchlist"}[mode]
+        body=f'<section class="royal-home"><section class="royal-hero"><div class="royal-hero-copy"><p class="eyebrow">WELCOME BACK, {esc(user.upper())}</p><h1>Unlimited <em>Entertainment.</em></h1><p>Movies and series. No Telegram required for supported browser media.</p><a class="primary royal-cta" href="#catalogue">▶ Explore Movies</a></div></section><div class="library-live royal-live"><span class="live-status static">CATALOGUE</span><div class="library-count"><span>Movies &amp; series files:</span><strong>{catalogue_count[1]:,}</strong></div></div><form class="search royal-search" action="/cinema" role="search"><span aria-hidden="true">⌕</span><input name="q" value="{esc(query)}" placeholder="Search movie or series" maxlength="150" aria-label="Search"><button>FIND</button></form><nav class="royal-nav" aria-label="Cinema navigation">{nav}</nav><section class="royal-access"><div class="hero-bottom"><span class="muted">Your access</span><strong>{access}</strong></div><a class="secondary" href="/cinema/verify">♻ VERIFY FREE ACCESS</a><a class="secondary" href="/cinema/coming">🗓 COMING SOON</a></section><div class="section-title" id="catalogue"><h2>{heading}</h2><div class="section-tools"><a class="text-button" href="/cinema?mode=trending">↗ Trending</a><a class="text-button" href="/cinema">↻ Refresh</a></div></div>'
         if mode=="history":body+='<p class="small">Requested downloads, not confirmed completions.</p>'
         if mode=="continue":body+='<p class="small">Previously opened movies. Playback position is not stored.</p>'
-        body+='<div class="results">'+''.join(card(r,bot.username,bool(stream and mongo_stream.mtproto_configured())) for r in rows[:PAGE])+'</div>' if rows else '<p class="catalogue-empty">No results yet.</p>'
+        stream_enabled,_=mf.stream_policy(policy)
+        body+='<div class="results">'+''.join(card(r,bot.username,bool(stream_enabled and stream and mongo_stream.mtproto_configured())) for r in rows[:PAGE])+'</div>' if rows else '<p class="catalogue-empty">No results yet.</p>'
         path=lambda n:"/cinema?"+urlencode({"q":query,"mode":mode,"p":n})
         body+='<nav class="nav">'+(f'<a class="button" href="{esc(path(p-1))}">Previous</a>' if p>1 else '<span></span>')+(f'<a class="button" href="{esc(path(p+1))}">Load more ↓</a>' if len(rows)>PAGE and p<1000 else '')+'</nav><details class="royal-settings"><summary>App &amp; account options</summary><div class="profile-actions"><a class="secondary" href="/cinema/profile">My Account</a><a class="secondary" href="https://github.com/sunil143786/vip-movie-bot/releases/download/jk-cinema-android-v1.0/JK-Cinema.apk">↓ DOWNLOAD ANDROID APP</a><form method="post" action="/cinema/logout"><button class="secondary">↪ LOG OUT</button></form></div></details></section>'
         return response(body,user)
@@ -212,7 +299,9 @@ def register_routes(server,store,bot,base,stream=None):
         active=row.get("vip_expiry",0)>mf.now()
         from zoneinfo import ZoneInfo
         expiry=datetime.fromtimestamp(row["vip_expiry"],ZoneInfo("Asia/Kolkata")).strftime("%d %b %Y, %I:%M %p IST") if active else "Free member"
-        return response(f'<section class="auth"><h1>👤 My account</h1><p>{esc(user)}</p><div class="notice">{"VIP until " if active else ""}{esc(expiry)}</div><div class="profile-actions"><a class="primary" href="/cinema/vip">◆ VIP MEMBERSHIP</a><a class="secondary" href="/cinema?mode=continue">Continue Watching</a><a class="secondary" href="/cinema?mode=history">Download History</a><a class="secondary" href="https://t.me/Mr_JkDev">Support</a><a class="secondary" href="https://github.com/sunil143786/vip-movie-bot/releases/download/jk-cinema-android-v1.0/JK-Cinema.apk">↓ DOWNLOAD ANDROID APP</a><form method="post" action="/cinema/logout"><button class="secondary">↪ LOG OUT</button></form><a class="secondary" href="/cinema">Back</a></div></section>',user)
+        policy=await db(mf.settings,store)
+        trial_form='' if row.get("trial_used") or active or policy.get("web_free_mode") else f'<form method="post" action="/cinema/trial"><input type="hidden" name="csrf" value="{member_csrf(req)}"><button class="secondary">🎁 5-MINUTE FREE TRIAL</button></form>'
+        return response(f'<section class="auth"><h1>👤 My account</h1><p>{esc(user)}</p><div class="notice">{"VIP until " if active else ""}{esc(expiry)}</div><div class="profile-actions"><a class="primary" href="/cinema/vip">◆ VIP MEMBERSHIP</a><a class="secondary" href="/cinema?mode=continue">Continue Watching</a><a class="secondary" href="/cinema?mode=history">Download History</a><a class="secondary" href="/cinema?mode=watchlist">Watchlist</a>{trial_form}<a class="secondary" href="/cinema/owner">Private owner login</a><a class="secondary" href="https://t.me/Mr_JkDev">Support</a><a class="secondary" href="https://github.com/sunil143786/vip-movie-bot/releases/download/jk-cinema-android-v1.0/JK-Cinema.apk">↓ DOWNLOAD ANDROID APP</a><form method="post" action="/cinema/logout"><button class="secondary">↪ LOG OUT</button></form><a class="secondary" href="/cinema">Back</a></div></section>',user)
     async def thumbnail(req):
         await account(req)
         ident=req.match_info["ident"]
@@ -244,7 +333,7 @@ def register_routes(server,store,bot,base,stream=None):
     async def account(req):
         user=await user_of(req)
         if not user:raise web.HTTPSeeOther("/cinema/login")
-        row=await db(accounts.find_one,{"_id":user},{"vip_expiry":1,"verified_until":1,"banned":1,"watch_history":1,"download_history":1},max_time_ms=3000)
+        row=await db(accounts.find_one,{"_id":user},{"vip_expiry":1,"verified_until":1,"banned":1,"watch_history":1,"download_history":1,"watchlist":1,"trial_used":1},max_time_ms=3000)
         if not row:raise web.HTTPUnauthorized()
         if row.get("banned"):raise web.HTTPForbidden()
         return user,row
@@ -255,9 +344,10 @@ def register_routes(server,store,bot,base,stream=None):
         doc=await db(store.get_file,int(ident))
         if not doc or not mongo_stream.eligible(doc["name"],doc["kind"],doc.get("file_size")):raise web.HTTPNotFound()
         policy=await db(mf.settings,store)
-        vip=row.get("vip_expiry",0)>mf.now()
-        if policy.get("maintenance"):raise web.HTTPServiceUnavailable()
-        reason="vip" if doc.get("access")=="vip" and not vip else ("verify" if policy.get("verify_enabled") and not vip and row.get("verified_until",0)<=mf.now() else None)
+        if not mf.stream_policy(policy)[0]:raise web.HTTPForbidden(text="Browser streaming is disabled.")
+        reason=mf.web_access_reason(policy,row,doc)
+        if reason=="maintenance":raise web.HTTPServiceUnavailable()
+        if reason=="banned":raise web.HTTPForbidden()
         if reason:
             if screen:raise web.HTTPSeeOther("/cinema/"+reason)
             raise web.HTTPForbidden(text="VIP or verification required.")
@@ -265,6 +355,53 @@ def register_routes(server,store,bot,base,stream=None):
     async def remember(user,ident,field):
         # One per movie, 30 recent entries per account. This does not track completion.
         await db(accounts.update_one,{"_id":user},[{"$set":{field:{"$slice":[{"$concatArrays":[[{"file":ident,"at":mf.now()}],{"$filter":{"input":{"$ifNull":["$"+field,[]]},"as":"entry","cond":{"$ne":["$$entry.file",ident]}}}]},30]}}}])
+    async def trial_page(req):
+        user,_=await account(req)
+        await checked_form(req)
+        policy=await db(mf.settings,store)
+        if policy.get("web_free_mode") or policy.get("maintenance"):raise web.HTTPForbidden()
+        ok=await db(mf.web_trial,store,user)
+        return response("<h1>"+("🎁 5-minute VIP trial activated" if ok else "Free trial already used")+"</h1><a class='button' href='/cinema/profile'>Back</a>",user)
+    async def coming_page(req):
+        user,_=await account(req)
+        rows=await db(mf.coming_rows,store)
+        body='<h1>🗓 Coming Soon</h1>'+(''.join(f'<div class="notice"><b>{esc(r["title"])}</b><p>{esc(r["date"])}</p></div>' for r in rows) or '<p>No upcoming titles announced.</p>')
+        return response(body+'<a class="button" href="/cinema">Back</a>',user)
+    async def details_page(req):
+        user,member=await account(req)
+        value=req.match_info["ident"]
+        if not re.fullmatch(r"[0-9]{18}",value):raise web.HTTPNotFound()
+        ident=int(value)
+        doc=await db(store.get_file,ident)
+        if not doc:raise web.HTTPNotFound()
+        saved=any(e.get("file")==ident for e in member.get("watchlist",[]))
+        if req.method=="POST":
+            form=await checked_form(req)
+            action=form.get("action")
+            if action=="save":await remember(user,ident,"watchlist")
+            elif action=="remove":await db(accounts.update_one,{"_id":user},{"$pull":{"watchlist":{"file":ident}}})
+            else:raise web.HTTPBadRequest()
+            raise web.HTTPSeeOther("/cinema/details/"+value)
+        policy=await db(mf.settings,store)
+        body='<h1>'+esc(doc["name"])+'</h1>'+card(doc,bot.username,bool(mf.stream_policy(policy)[0] and stream and mongo_stream.mtproto_configured()))
+        try:variants,episodes=await db(related_media,store,doc)
+        except Exception:variants,episodes=[],[]
+        if variants:
+            body+='<h2>Choose quality / language</h2><div class="profile-actions">'
+            for r in variants:
+                quality,languages=media_labels(r["name"])
+                label=" · ".join(filter(None,[quality,", ".join(languages),"VIP" if r.get("access")=="vip" else ""]))
+                body+=f'<a class="button" href="/cinema/details/{r["_id"]}">{esc(label or r["name"][:60])}</a>'
+            body+='</div>'
+        if episodes:
+            body+='<h2>Episodes</h2><div class="profile-actions">'
+            for r in episodes:
+                season,episode=series_tags(r["name"])
+                quality,_=media_labels(r["name"])
+                body+=f'<a class="button" href="/cinema/details/{r["_id"]}">S{season:02d} E{episode:02d} {esc(quality or "")}</a>'
+            body+='</div>'
+        body+=f'<form method="post"><input type="hidden" name="csrf" value="{member_csrf(req)}"><input type="hidden" name="action" value="{"remove" if saved else "save"}"><button class="secondary">{"Remove from watchlist" if saved else "⭐ Save to watchlist"}</button></form>'
+        return response(body+'<p><a class="button" href="/cinema">Back</a></p>',user)
     async def watch(req):
         if not stream or not mongo_stream.mtproto_configured():raise web.HTTPServiceUnavailable(text="Browser media not configured")
         user,doc=await website_media(req,screen=True)
@@ -290,7 +427,7 @@ def register_routes(server,store,bot,base,stream=None):
         qr,enabled=await db(mf.website_qr,store)
         if req.method=="POST":
             if not enabled:raise web.HTTPForbidden()
-            if req.headers.get("Origin","").rstrip("/")!=base.rstrip("/"):raise web.HTTPForbidden()
+            if not check_origin(req,base):raise web.HTTPForbidden()
             if req.content_length is None or req.content_length>4096:raise web.HTTPBadRequest()
             data=await req.post()
             quote=await db(mf.web_quote,store,user,str(data.get("quote","")))
@@ -303,6 +440,8 @@ def register_routes(server,store,bot,base,stream=None):
         from zoneinfo import ZoneInfo
         expiry=datetime.fromtimestamp(row["vip_expiry"],ZoneInfo("Asia/Kolkata")).strftime("%d %b %Y, %I:%M %p IST") if active else ""
         body=f'<section class="vip-ticket-modal" style="max-width:560px;margin:20px auto;border:1px solid #9b773d;border-radius:16px;background:#101722;--ticket-dark:#101722"><div class="modal-head"><h2>VIP Membership</h2></div><p class="notice">{"Active until "+esc(expiry) if active else "Not active"} · Website VIP</p>'
+        policy=await db(mf.settings,store)
+        if policy.get("web_free_mode"):return response("<h1>Website access is free</h1><p>No VIP purchase is required right now. Existing receipts remain in the owner payment queue.</p><a class='button' href='/cinema'>Continue</a>",user)
         selected=req.query.get("plan","")
         quote=await db(mf.create_web_quote,store,user,selected) if selected in mf.PLAN_MAP and enabled else None
         if quote:
@@ -337,11 +476,11 @@ def register_routes(server,store,bot,base,stream=None):
     async def verify_page(req):
         user,row=await account(req)
         enabled,hours=await db(mf.verification_policy,store)
-        if not enabled or row.get("vip_expiry",0)>mf.now() or row.get("verified_until",0)>mf.now():
+        if (await db(mf.settings,store)).get("web_free_mode") or not enabled or row.get("vip_expiry",0)>mf.now() or row.get("verified_until",0)>mf.now():
             return response("<h1>✅ Access active</h1><a class='button' href='/cinema'>Continue</a>",user)
         if req.method=="GET":
-            return response(f'<h1>🔐 Verification</h1><p>Free access for {hours} hours. Complete the verification to continue. Never install unknown apps or enter passwords or OTPs.</p><form method="post"><button>Verify now</button></form><p><a href="/cinema/vip">Get VIP</a></p>',user)
-        if req.headers.get("Origin","").rstrip("/")!=base.rstrip("/"):raise web.HTTPForbidden()
+            return response(f'<h1>🔐 Verification</h1><p>Free access for {hours} hours. Complete the verification to continue. Never install unknown apps or enter passwords or OTPs.</p><form method="post"><input type="hidden" name="csrf" value="{member_csrf(req)}"><button>Verify now</button></form><p><a href="/cinema/vip">Get VIP</a></p>',user)
+        await checked_form(req)
         api=os.getenv("SOFTURL_API","").strip()
         if not api or verify_slots.locked():raise web.HTTPServiceUnavailable()
         token=secrets.token_urlsafe(24)
@@ -389,6 +528,10 @@ def register_routes(server,store,bot,base,stream=None):
     server.router.add_get("/cinema/music",music_page)
     server.router.add_get("/cinema/music/audio/{ident}",music_audio)
     server.router.add_get("/cinema/profile",profile)
+    server.router.add_post("/cinema/trial",trial_page)
+    server.router.add_get("/cinema/coming",coming_page)
+    server.router.add_get("/cinema/details/{ident}",details_page)
+    server.router.add_post("/cinema/details/{ident}",details_page)
     server.router.add_get("/cinema",catalog)
     server.router.add_get("/cinema/",catalog)
     for path in ("/cinema/login","/cinema/signup"):
@@ -396,5 +539,5 @@ def register_routes(server,store,bot,base,stream=None):
     server.router.add_post("/cinema/logout",logout)
     server.router.add_get("/cinema/thumb/{ident}",thumbnail)
     from mongo_owner import register
-    register(server,store,base,response,db)
+    register(server,store,base,response,db,bot)
     server.router.add_get("/cinema/{asset}",asset)
