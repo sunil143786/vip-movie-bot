@@ -134,8 +134,7 @@ def register_routes(server,store,bot,base,stream=None):
         res.del_cookie(sid,path="/cinema")
         return res
     async def catalog(req):
-        user=await user_of(req)
-        if not user:raise web.HTTPSeeOther("/cinema/login")
+        user,_=await account(req)
         query=req.query.get("q","").strip()[:150]
         try:p=max(1,min(1000,int(req.query.get("p","1"))))
         except ValueError:p=1
@@ -149,7 +148,7 @@ def register_routes(server,store,bot,base,stream=None):
         body+='<nav class="nav">'+(f'<a class="button" href="{esc(path(p-1))}">Previous</a>' if p>1 else '<span></span>')+(f'<a class="button" href="{esc(path(p+1))}">Next</a>' if len(rows)>PAGE and p<1000 else '')+'</nav>'
         return response(body,user)
     async def thumbnail(req):
-        if not await user_of(req):raise web.HTTPUnauthorized()
+        await account(req)
         ident=req.match_info["ident"]
         if not re.fullmatch(r"[0-9]{18}",ident) or not is_mongo_id(int(ident)):raise web.HTTPNotFound()
         key=int(ident)
@@ -295,3 +294,5 @@ def register_routes(server,store,bot,base,stream=None):
         server.router.add_get(path,auth);server.router.add_post(path,auth)
     server.router.add_post("/cinema/logout",logout)
     server.router.add_get("/cinema/thumb/{ident}",thumbnail)
+    from mongo_owner import register
+    register(server,store,base,response,db)
