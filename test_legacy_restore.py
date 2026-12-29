@@ -87,6 +87,18 @@ class RestoreTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(r.headers["Location"],"/cinema/login")
             self.assertFalse(accounts.delete_one.called)
 
+    async def test_music_online_search_uses_existing_api_key(self):
+        app=web.Application();store=test_store()
+        online=AsyncMock(return_value='<article>Online music result</article>')
+        with patch.dict(sys.modules,fake_pymongo()), patch.dict("os.environ",{"YOUTUBE_API_KEY":"test-key"}), patch("fresh_web.YoutubeMusic.results",online):
+            register_routes(app,store,NS(username="example_bot"),"https://example.test")
+            async with TestClient(TestServer(app)) as client:
+                headers={"Cookie":"jk_cinema_new_session="+"a"*64}
+                r=await client.get("/cinema/music?q=demo&language=Hindi&partial=1",headers=headers)
+                self.assertEqual(r.status,200)
+                self.assertIn("Online music result",await r.text())
+                online.assert_awaited_once_with("test-key","demo","Hindi")
+
     async def test_verification_guide_and_vip_bypass(self):
         import time
         app=web.Application();store=test_store()
