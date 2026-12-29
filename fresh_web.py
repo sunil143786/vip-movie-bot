@@ -32,8 +32,9 @@ CSS="""
 a{color:inherit;text-decoration:none}.header-tools{display:flex;gap:8px;align-items:center}.header-link{font-size:12px;color:var(--gold);font-weight:750}.notice{border:1px solid #63502e;background:#171923;padding:13px;border-radius:12px;margin:12px 0;color:#e8ddc5;font-size:13px;line-height:1.5}.auth-notice{font-size:11px;margin:10px 0}.primary,.secondary,.button,.vip-button{display:inline-block;text-align:center;cursor:pointer}.button{border:0;background:linear-gradient(120deg,#f9d77c,#e7b54f);color:#17130c;border-radius:10px;padding:11px 14px;font-size:13px;font-weight:750}.button:hover{filter:brightness(1.05)}.auth{max-width:470px;margin:20px auto;border:1px solid #62502e;background:#101722;border-radius:16px;padding:20px}.auth input:not([type=hidden]),main form:not(.search):not(#auth) input:not([type=hidden]){min-width:0;max-width:100%;border:1px solid #455065;border-radius:9px;background:#151d2b;color:white;padding:11px;font:inherit}.auth form{display:grid;gap:12px}.auth label{font-weight:650;font-size:13px}.error{color:#ffadb0;font-size:13px}.small{font-size:12px;color:#aab6ca}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:12px;margin:18px 0}.details.item{padding:15px;border-radius:10px;background:#151c2b;border:1px solid #343a45}.nav{display:flex;justify-content:space-between;gap:10px;margin-top:20px}.file-actions a{display:block;text-align:center;min-height:34px;border-radius:7px;font-weight:750;padding:8px 3px;font-size:11px}.tile img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;z-index:1}.tile img[hidden]{display:none}.brand{text-decoration:none}.auth-switch{display:block;text-align:center}.profile-actions{display:grid;gap:10px}.profile-actions>a,.profile-actions>form>button{width:100%}.profile-actions button{font-weight:750}.catalog-empty{padding:30px 12px;text-align:center;color:#9faac1}.royal-access .secondary{color:#f4d58c;text-decoration:none}.royal-home .tile{display:grid;place-items:center}.royal-home .item h3{margin:0 0 5px}.royal-home .file-actions a{overflow-wrap:anywhere}.live-status.static{color:#f2d18e}.live-status.static:before{background:#f2d18e;animation:none}.royal-nav{grid-template-columns:repeat(5,minmax(0,1fr))}.track{padding:12px;background:#101722;border:1px solid #343a45;border-radius:10px;margin:12px 0}.track audio{width:100%;margin-top:12px}.music-hero{background-image:url("/cinema/cover-music.webp")}.auth-title em{font-style:normal;color:var(--gold)}
 """
 NOTICE="Database update: old website accounts are not connected to this version. Please create a new account with a new username. Your old records have not been deleted. New website accounts do not transfer old VIP access."
-def page(body,user=None):
+def page(body,user=None,owner=False):
     right='<a class="header-link" href="/cinema/login">LOGIN</a><a class="vip-button" href="/cinema/signup">CREATE ACCOUNT</a>' if not user else '<a class="vip-button" href="/cinema/vip">◆ VIP MEMBERSHIP</a><a class="account-icon" href="/cinema/profile" aria-label="My account" title="My account"></a>'
+    if owner:right='<span class="owner-badge">◆ OWNER</span><a class="header-link" href="/cinema">PUBLIC WEBSITE</a>'
     return '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#101827"><title>JK Cinema Club | Official Media Website</title><link rel="stylesheet" href="/cinema/style.css"><link rel="manifest" href="/cinema/manifest.webmanifest"><link rel="apple-touch-icon" href="/cinema/icon-192.png"><style>'+CSS+'</style></head><body><main class="shell"><header class="top"><a class="brand" href="/cinema"><span class="brand-mark">JK</span><div><strong>JK CINEMA</strong><small>CLUB</small></div></a><div class="header-tools">'+right+'</div></header>'+body+'<footer>JK CINEMA CLUB · Authorized content only</footer></main></body></html>'
 SERIES_SEASON=r"(?i)(?:^|[^a-z0-9])(?:season[ ._-]*|s)0*([0-9]{1,3})(?=e[0-9]|[^a-z0-9]|$)"
 SERIES_EPISODE=r"(?i)(?:^|[^a-z0-9]|s[0-9]{1,3})(?:episode[ ._-]*|ep[ ._-]*|e)0*([0-9]{1,4})(?=[^a-z0-9]|$)"
@@ -147,12 +148,16 @@ def register_routes(server,store,bot,base,stream=None):
         except TimeoutError:raise web.HTTPServiceUnavailable(text="Busy. Try again shortly.") from None
         try:return await asyncio.to_thread(fn,*args,**kwargs)
         finally:dbslots.release()
-    def response(body,user=None,status=200):
-        return web.Response(text=page(body,user),content_type="text/html",status=status,headers={"Cache-Control":"no-store","X-Content-Type-Options":"nosniff","Referrer-Policy":"no-referrer","X-Frame-Options":"DENY"})
+    def response(body,user=None,status=200,owner=False):
+        return web.Response(text=page(body,user,owner),content_type="text/html",status=status,headers={"Cache-Control":"no-store","X-Content-Type-Options":"nosniff","Referrer-Policy":"no-referrer","X-Frame-Options":"DENY"})
     async def user_of(req):
         raw=req.cookies.get(sid,"")
         if not re.fullmatch(r"[a-f0-9]{64}",raw):return None
-        row=await db(sessions.find_one,{"_id":digest(raw),"expires":{"$gt":datetime.now(timezone.utc)}},{"user":1},max_time_ms=3000)
+        row=await db(sessions.find_one,{"_id":digest(raw),"expires":{"$gt":datetime.now(timezone.utc)}},{"user":1,"last_seen":1},max_time_ms=3000)
+        if row and row.get("last_seen",0)<mf.now()-120:
+            # At most one activity write per session per two minutes.
+            try:await db(sessions.update_one,{"_id":digest(raw),"$or":[{"last_seen":{"$lt":mf.now()-120}},{"last_seen":{"$exists":False}}]},{"$set":{"last_seen":mf.now()}})
+            except Exception:pass
         return row.get("user") if row else None
     def member_csrf(req):
         return digest("member-action:"+req.cookies.get(sid,""))
@@ -215,7 +220,7 @@ def register_routes(server,store,bot,base,stream=None):
         raw=secrets.token_hex(32)
         old=req.cookies.get(sid,"")
         if re.fullmatch(r"[a-f0-9]{64}",old):await db(sessions.delete_one,{"_id":digest(old)})
-        await db(sessions.insert_one,{"_id":digest(raw),"user":name,"expires":datetime.now(timezone.utc)+timedelta(seconds=SESSION_AGE)})
+        await db(sessions.insert_one,{"_id":digest(raw),"user":name,"last_seen":mf.now(),"expires":datetime.now(timezone.utc)+timedelta(seconds=SESSION_AGE)})
         res=web.HTTPSeeOther("/cinema")
         cookie(res,sid,raw,SESSION_AGE)
         res.del_cookie(csrf,path="/cinema")
@@ -301,7 +306,7 @@ def register_routes(server,store,bot,base,stream=None):
         expiry=datetime.fromtimestamp(row["vip_expiry"],ZoneInfo("Asia/Kolkata")).strftime("%d %b %Y, %I:%M %p IST") if active else "Free member"
         policy=await db(mf.settings,store)
         trial_form='' if row.get("trial_used") or active or policy.get("web_free_mode") else f'<form method="post" action="/cinema/trial"><input type="hidden" name="csrf" value="{member_csrf(req)}"><button class="secondary">🎁 5-MINUTE FREE TRIAL</button></form>'
-        return response(f'<section class="auth"><h1>👤 My account</h1><p>{esc(user)}</p><div class="notice">{"VIP until " if active else ""}{esc(expiry)}</div><div class="profile-actions"><a class="primary" href="/cinema/vip">◆ VIP MEMBERSHIP</a><a class="secondary" href="/cinema?mode=continue">Continue Watching</a><a class="secondary" href="/cinema?mode=history">Download History</a><a class="secondary" href="/cinema?mode=watchlist">Watchlist</a>{trial_form}<a class="secondary" href="/cinema/owner">Private owner login</a><a class="secondary" href="https://t.me/Mr_JkDev">Support</a><a class="secondary" href="https://github.com/sunil143786/vip-movie-bot/releases/download/jk-cinema-android-v1.0/JK-Cinema.apk">↓ DOWNLOAD ANDROID APP</a><form method="post" action="/cinema/logout"><button class="secondary">↪ LOG OUT</button></form><a class="secondary" href="/cinema">Back</a></div></section>',user)
+        return response(f'<section class="auth"><h1>👤 My account</h1><p>{esc(user)}</p><div class="notice">{"VIP until " if active else ""}{esc(expiry)}</div><div class="profile-actions"><a class="primary" href="/cinema/vip">◆ VIP MEMBERSHIP</a><a class="secondary" href="/cinema?mode=continue">Continue Watching</a><a class="secondary" href="/cinema?mode=history">Download History</a><a class="secondary" href="/cinema?mode=watchlist">Watchlist</a>{trial_form}<a class="secondary" href="/cinema/owner">Private owner login</a><a class="secondary" href="/cinema/support">💬 LIVE CHAT</a><a class="secondary" href="https://t.me/Mr_JkDev">Telegram Support</a><a class="secondary" href="https://github.com/sunil143786/vip-movie-bot/releases/download/jk-cinema-android-v1.0/JK-Cinema.apk">↓ DOWNLOAD ANDROID APP</a><form method="post" action="/cinema/logout"><button class="secondary">↪ LOG OUT</button></form><a class="secondary" href="/cinema">Back</a></div></section>',user)
     async def thumbnail(req):
         await account(req)
         ident=req.match_info["ident"]
@@ -504,10 +509,29 @@ def register_routes(server,store,bot,base,stream=None):
         if not re.fullmatch(r"[A-Za-z0-9_-]{32}",token):raise web.HTTPNotFound()
         enabled,hours=await db(mf.verification_policy,store)
         if enabled:
-            result=await db(accounts.update_one,{"_id":user,"verification.digest":digest(token),"verification.expiry":{"$gt":mf.now()}},{"$max":{"verified_until":mf.now()+hours*3600},"$unset":{"verification":""}})
+            result=await db(accounts.update_one,{"_id":user,"verification.digest":digest(token),"verification.expiry":{"$gt":mf.now()}},{"$max":{"verified_until":mf.now()+hours*3600},"$set":{"verified_at":mf.now()},"$unset":{"verification":""}})
             if not result.modified_count:raise web.HTTPForbidden(text="Verification expired.")
             await mf.event_log(bot,"✅ WEBSITE SHORTLINK VERIFIED • #Verification\n━━━━━━━━━━━━━━━━\nAccount: "+user+"\nVerified: "+mf.log_stamp()+"\nValid for "+str(hours)+" hours • SoftURL")
         return response("<h1>✅ Verification complete</h1><a class='button' href='/cinema'>Continue</a>",user)
+    async def support(req):
+        user,_=await account(req)
+        if req.method=="POST":
+            data=await checked_form(req)
+            message=str(data.get("message","")).strip()
+            if not 1<=len(message)<=1500:raise web.HTTPBadRequest()
+            if not permit("support:"+user,12):raise web.HTTPTooManyRequests(text="Please wait before sending another message.")
+            await db(store.state.update_one,{"_id":"websupport:"+user},{"$push":{"messages":{"$each":[{"from_owner":False,"message":message,"created":mf.now()}],"$slice":-100}},"$set":{"updated":mf.now(),"unread":True}},upsert=True)
+            raise web.HTTPSeeOther("/cinema/support")
+        thread=await db(store.state.find_one,{"_id":"websupport:"+user},max_time_ms=3000)
+        from zoneinfo import ZoneInfo
+        out='<section class="auth"><h1>💬 Live chat</h1><p class="note">Message the JK Cinema owner. Never share passwords, OTPs or payment PINs.</p><div class="support-messages">'
+        for item in (thread or {}).get("messages",[])[-100:]:
+            stamp=datetime.fromtimestamp(item.get("created",0),ZoneInfo("Asia/Kolkata")).strftime("%d %b %I:%M %p")
+            out+='<div class="support-bubble'+("" if item.get("from_owner") else " mine")+'"><small>'+("Owner" if item.get("from_owner") else "You")+' · '+esc(stamp)+'</small><p>'+esc(item.get("message",""))+'</p></div>'
+        out+=f'</div><form method="post" class="support-compose"><input type="hidden" name="csrf" value="{member_csrf(req)}"><textarea name="message" rows="3" maxlength="1500" required placeholder="Write your message…"></textarea><button class="primary">SEND →</button></form><div class="account-tools"><a class="secondary" href="/cinema/support">↻ REFRESH</a><a class="secondary" href="/cinema/profile">← BACK</a></div></section>'
+        return response(out,user)
+    server.router.add_get("/cinema/support",support)
+    server.router.add_post("/cinema/support",support)
     server.router.add_get("/cinema/watch/{ident}",watch)
     server.router.add_get("/cinema/media/{ident}",stream_file)
     server.router.add_get("/cinema/download/{ident}",stream_file)
