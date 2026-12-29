@@ -67,7 +67,7 @@ def thumbnail_file_id(media):
     return None
 
 
-async def history_worker(c, first, last, sql, channel, log_channel, access, admin_id, send_log, job, progress_message=None, transport=None, save_catalogue=None):
+async def history_worker(c, first, last, sql, channel, log_channel, access, admin_id, send_log, job, progress_message=None, transport=None, save_catalogue=None, record_failure=None):
     counts = dict(fetched=0, saved=0, duplicates=0, missing=0, nonmedia=0, unsupported=0, errors=0)
     cursor = first
     started = time.monotonic()
@@ -133,6 +133,8 @@ async def history_worker(c, first, last, sql, channel, log_channel, access, admi
         if final and paused:
             keyboard = [[InlineKeyboardButton("▶ Resume",callback_data=f"ixctl:resume:{job}"),
                          InlineKeyboardButton("❌ Cancel",callback_data=f"ixctl:cancel:{job}")]]
+        elif final and failure and record_failure is not None and not stopped:
+            keyboard = [[InlineKeyboardButton("⏸ Pause",callback_data=f"ixctl:pause:{job}"), InlineKeyboardButton("❌ Cancel",callback_data=f"ixctl:cancel:{job}")]]
         elif not final:
             keyboard = [[InlineKeyboardButton("⏸ Pause",callback_data=f"ixctl:pause:{job}"),
                          InlineKeyboardButton("❌ Cancel",callback_data=f"ixctl:cancel:{job}")]]
@@ -396,7 +398,7 @@ async def history_worker(c, first, last, sql, channel, log_channel, access, admi
     finally:
         if mt is not None and connected:
             try:
-                await mt.stop()
+                await asyncio.wait_for(mt.stop(),timeout=20)
             except Exception:
                 logging.warning("MTProto stop failed")
         if not cancelled_by_shutdown:
@@ -404,8 +406,12 @@ async def history_worker(c, first, last, sql, channel, log_channel, access, admi
                 if cursor>last:
                     await asyncio.to_thread(sql,"UPDATE index_checkpoint SET resume_enabled=FALSE,paused=FALSE WHERE id=1 AND job_key=%s",(job,))
                 elif not stopped:
-                    # A failed batch can safely be retried from the persisted checkpoint.
-                    await asyncio.to_thread(sql,"UPDATE index_checkpoint SET resume_enabled=FALSE,paused=TRUE WHERE id=1 AND job_key=%s",(job,))
+                    # Keep automatic retries enabled in Mongo; manual controls remain authoritative.
+                    if record_failure is not None:
+                        await asyncio.to_thread(record_failure,job,failure or "Index interrupted")
+                        logging.warning("History index will retry saved checkpoint: %s",failure or "Index interrupted")
+                    else:
+                        await asyncio.to_thread(sql,"UPDATE index_checkpoint SET resume_enabled=FALSE,paused=TRUE WHERE id=1 AND job_key=%s",(job,))
                 rows=await asyncio.to_thread(sql,"SELECT paused FROM index_checkpoint WHERE id=1 AND job_key=%s",(job,))
                 paused=bool(rows and rows[0][0])
             except Exception:
