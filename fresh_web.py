@@ -133,6 +133,7 @@ def register_routes(server,store,bot,base,stream=None):
         res=web.HTTPSeeOther("/cinema")
         cookie(res,sid,raw,SESSION_AGE)
         res.del_cookie(csrf,path="/cinema")
+        if signup:await mf.event_log(bot,"👤 WEBSITE NEW MEMBER • #NewUser\n━━━━━━━━━━━━━━━━\nAccount: "+name+"\n"+mf.log_stamp())
         return res
     async def logout(req):
         if req.headers.get("Origin","").rstrip("/")!=base.rstrip("/"):raise web.HTTPForbidden()
@@ -366,6 +367,7 @@ def register_routes(server,store,bot,base,stream=None):
         if enabled:
             result=await db(accounts.update_one,{"_id":user,"verification.digest":digest(token),"verification.expiry":{"$gt":mf.now()}},{"$max":{"verified_until":mf.now()+hours*3600},"$unset":{"verification":""}})
             if not result.modified_count:raise web.HTTPForbidden(text="Verification expired.")
+            await mf.event_log(bot,"✅ WEBSITE SHORTLINK VERIFIED • #Verification\n━━━━━━━━━━━━━━━━\nAccount: "+user+"\nVerified: "+mf.log_stamp()+"\nValid for "+str(hours)+" hours • SoftURL")
         return response("<h1>✅ Verification complete</h1><a class='button' href='/cinema'>Continue</a>",user)
     server.router.add_get("/cinema/watch/{ident}",watch)
     server.router.add_get("/cinema/media/{ident}",stream_file)

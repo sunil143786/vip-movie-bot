@@ -143,4 +143,40 @@ class PaymentsRestore(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(mf.approve_utr(store,"utr:test2",False))
             self.assertEqual(store.members.update_one.call_count,1)
 
+
+    async def test_event_log_private_channel_and_failure(self):
+        bot=NS(send_message=AsyncMock(),get_chat=AsyncMock(return_value=NS(type="channel",username=None,active_usernames=[])))
+        with patch.dict(os.environ,{"LOG_CHANNEL_ID":"-1001234567890"}),patch.object(mf,"_log_retry_at",0):
+            self.assertEqual(await mf.event_log(bot,"#NewUser"),"OK")
+            self.assertEqual(bot.send_message.await_args.kwargs["chat_id"],-1001234567890)
+            self.assertEqual(bot.send_message.await_args.kwargs["text"],"#NewUser")
+            bot.send_message.reset_mock()
+            bot.get_chat.return_value=NS(type="channel",username="public")
+            self.assertEqual(await mf.event_log(bot,"#Verification"),"NotPrivate")
+            bot.send_message.assert_not_awaited()
+            self.assertEqual(await mf.event_log(bot,"#Deploy"),"CoolingDown")
+            bot.get_chat.return_value=NS(type="channel",username=None)
+            self.assertEqual(await mf.event_log(bot,"#LogTest",force=True),"OK")
+            bot.send_message.side_effect=RuntimeError()
+            self.assertEqual(await mf.event_log(bot,"#BotStartup"),"RuntimeError")
+    def test_new_user_once_and_log_formats(self):
+        store=NS(users=Mock())
+        store.users.update_one.return_value=NS(upserted_id=123)
+        self.assertEqual(mf.register_referral(store,123,""),(True,False))
+        store.users.update_one.return_value=NS(upserted_id=None)
+        self.assertEqual(mf.register_referral(store,123,""),(False,False))
+        user=NS(id=123,full_name="Demo User",username="demo")
+        self.assertIn("#NewUser",mf.member_log_text(user,"test_bot","new"))
+        msg=mf.member_log_text(user,"test_bot","verify",expiry=mf.now()+3600)
+        self.assertIn("#Verification",msg);self.assertIn("SoftURL",msg);self.assertIn("IST",msg)
+    def test_verification_returns_expiry_only_on_consumed_token(self):
+        import sys
+        store=NS(users=Mock(),state=Mock())
+        store.state.find_one.return_value={"verify_enabled":True,"verify_hours":12}
+        store.users.find_one_and_update.return_value={"verification":{"target":"f_test"},"verified_until":0}
+        with patch.dict(sys.modules,{"pymongo":NS(ReturnDocument=NS(BEFORE=False))}),patch.object(mf,"now",return_value=100):
+            self.assertEqual(mf.complete_verification(store,123,"a"*32),("f_test",43300))
+            store.users.find_one_and_update.return_value=None
+            self.assertIsNone(mf.complete_verification(store,123,"a"*32))
+
 if __name__=="__main__":unittest.main()

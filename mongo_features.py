@@ -58,9 +58,10 @@ def complete_verification(store,uid,token):
     enabled,hours=verification_policy(store)
     if not enabled:return None
     from pymongo import ReturnDocument
+    expiry=now()+hours*3600
     row=store.users.find_one_and_update({"_id":uid,"verification.digest":digest(token),"verification.expiry":{"$gt":now()}},
-          {"$max":{"verified_until":now()+hours*3600},"$unset":{"verification":""}},return_document=ReturnDocument.BEFORE)
-    return row.get("verification",{}).get("target","") if row else None
+          {"$max":{"verified_until":expiry},"$unset":{"verification":""}},return_document=ReturnDocument.BEFORE)
+    return (row.get("verification",{}).get("target",""),max(expiry,row.get("verified_until",0))) if row else None
 def trial(store,uid):
     # Single transaction/document: repeated button presses never give a second trial.
     from pymongo.errors import DuplicateKeyError
@@ -205,6 +206,39 @@ def log_channel_id():
     raw=os.getenv("LOG_CHANNEL_ID","").strip()
     if re.fullmatch(r"-100[0-9]{1,16}",raw,re.ASCII) and -(2**63)<int(raw)<0:return int(raw)
     return None
+def log_stamp(epoch=None):
+    from zoneinfo import ZoneInfo
+    return datetime.fromtimestamp(now() if epoch is None else epoch,ZoneInfo("Asia/Kolkata")).strftime("%d-%m-%Y • %I:%M:%S %p IST")
+def member_log_text(user,bot_username,event,expiry=None,referred=False):
+    def clean(value,default="Not set",limit=100):
+        return (" ".join(str(value or "").split())[:limit] or default)
+    username=clean(getattr(user,"username",None),"",64)
+    header={"new":"👤 NEW MEMBER • #NewUser","verify":"✅ SHORTLINK VERIFIED • #Verification"}[event]
+    lines=[header,"━━━━━━━━━━━━━━━━",f"👤 Name: {clean(getattr(user,'full_name',None),'Member')}",
+           f"🔗 Username: {'@'+username if username else 'Not set'}",f"🆔 User ID: {user.id}",
+           f"🤖 Bot: @{clean(bot_username)}",f"🌐 Language: {clean(getattr(user,'language_code',None),limit=20)}"]
+    if event=="new":lines.extend([f"📅 Joined: {log_stamp()}",f"📥 Entry: {'Referral link' if referred else 'Bot start / file link'}"])
+    else:lines.extend([f"🕒 Verified: {log_stamp()}",f"⏳ Valid until: {log_stamp(expiry)}","🔓 Status: Verification successful • SoftURL"])
+    return "\n".join(lines)
+_log_retry_at=0
+async def event_log(bot,message,force=False):
+    """Bounded, best-effort private log; never block membership on Telegram errors."""
+    global _log_retry_at
+    channel=log_channel_id()
+    if not channel:return "NotConfigured"
+    if not force and time.monotonic()<_log_retry_at:return "CoolingDown"
+    try:
+        chat=await asyncio.wait_for(bot.get_chat(channel),timeout=4)
+        if chat.type not in ("channel","supergroup") or getattr(chat,"username",None) or getattr(chat,"active_usernames",None):
+            _log_retry_at=time.monotonic()+60
+            return "NotPrivate"
+        await asyncio.wait_for(bot.send_message(chat_id=channel,text=message[:4000],parse_mode=None),timeout=5)
+        _log_retry_at=0
+        return "OK"
+    except Exception as exc:
+        if time.monotonic()>=_log_retry_at:logging.getLogger(__name__).warning("Event log channel delivery failed (%s)",type(exc).__name__)
+        _log_retry_at=time.monotonic()+60
+        return type(exc).__name__
 def can_approve_payment(uid,chat_type,chat_id,admin_id):
     # No group admin or ordinary channel member may approve payments.
     return uid==admin_id and (chat_type=="private" or
@@ -273,7 +307,8 @@ def register_referral(store,uid,arg):
         if 0<candidate<2**63 and candidate!=uid and store.users.find_one({"_id":candidate}):ref=candidate
     fields={"joined":now()}
     if ref:fields.update({"referrer":ref,"qualified":False})
-    store.users.update_one({"_id":uid},{"$setOnInsert":fields},upsert=True)
+    result=store.users.update_one({"_id":uid},{"$setOnInsert":fields},upsert=True)
+    return (result.upserted_id is not None, bool(ref))
 def qualify_referral(store,uid):
     # 3 actual new members, each at least 10 minutes old, earns 1 VIP day.
     if not store.users.find_one({"_id":uid,"referrer":{"$exists":True},"qualified":False,"joined":{"$lte":now()-600}}):return None
