@@ -1,7 +1,7 @@
 # JK fresh MongoDB-only bot
 
 This deployment deliberately uses only MongoDB. The original Neon-backed source
-is retained in Git history and the compatibility module is kept for reference;
+is retained in Git history;
 running either `python mongo_bot.py` or `python bot.py` launches the new service.
 No PostgreSQL connection, schema change, data deletion or migration is attempted.
 
@@ -35,8 +35,15 @@ indexing for new channel posts, duplicate-safe IDs, search, private file deliver
 group result cleanup, and manually managed VIP. File links from the old catalogue
 do not work against the fresh catalogue.
 
-Payments, third-party verification, old VIP records, existing website/app,
-streaming, group moderation, coupons, and other legacy features are **not** ported.
+The Mongo-only website is available at /cinema. Visitors must create a new
+website account with a new username; old accounts and their membership remain
+in the untouched legacy database and are not connected. The new website uses
+separate Mongo account/session collections. It displays the new catalogue and
+attached Telegram thumbnails when downloadable; otherwise a placeholder. File
+buttons open Telegram, where free/VIP access is checked.
+
+Payments, third-party verification, old VIP records, Android app integration,
+browser streaming, group moderation, coupons, and other legacy features are **not** ported.
 No new payment is solicited or accepted. The fresh deployment does not carry old
 users or entitlements. Files must be reindexed as requested. The old Neon project
 remains untouched. Syntax/static checks and mocked store tests are not live

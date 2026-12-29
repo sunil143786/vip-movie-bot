@@ -1,0 +1,27 @@
+import unittest
+from fresh_web import card,image_type,password_hash,MAX_THUMB,NOTICE
+from mongo_catalog import file_id
+
+class WebTests(unittest.TestCase):
+    def test_escaping_and_thumbnail(self):
+        ident=file_id("sample")
+        result=card({"_id":ident,"name":"<script>alert(1)</script>","access":"vip","thumbnail_file_id":"private-thumb-id","file_id":"private-media-id"},"example_bot")
+        self.assertIn("&lt;script&gt;",result)
+        self.assertIn(f"/cinema/thumb/{ident}",result)
+        self.assertIn(f"?start=f_{ident}",result)
+        self.assertNotIn("private-thumb-id",result)
+        self.assertNotIn("private-media-id",result)
+    def test_missing_thumbnail(self):
+        result=card({"_id":file_id("sample"),"name":"Title"},"example_bot")
+        self.assertNotIn("<img",result)
+    def test_image_validation(self):
+        self.assertEqual(image_type(b"\xff\xd8\xff"+b"x"),"image/jpeg")
+        self.assertIsNone(image_type(b"<svg>"))
+        self.assertIsNone(image_type(b"\xff\xd8\xff"+b"x"*MAX_THUMB))
+    def test_hash(self):
+        self.assertNotEqual(password_hash("secret1234","0"*32),password_hash("secret1234","1"*32))
+        self.assertEqual(password_hash("secret1234","0"*32),password_hash("secret1234","0"*32))
+    def test_notice(self):
+        self.assertIn("new username",NOTICE)
+
+if __name__=="__main__":unittest.main()
