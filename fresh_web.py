@@ -260,12 +260,15 @@ def register_routes(server,store,bot,base,stream=None):
         vip=member.get("vip_expiry",0)>mf.now()
         verified=member.get("verified_until",0)>mf.now()
         access="Owner • Full access" if is_owner else "Website free access" if policy.get("web_free_mode") else "VIP active • verification-free" if vip else "Free access active" if verified or not policy.get("verify_enabled") else "Verification required"
+        verify_control='<a class="secondary" href="/cinema/verify">♻ VERIFY FREE ACCESS</a><a class="secondary" href="/cinema/vip">◆ GET VIP</a>' if access=="Verification required" else ""
+        if verified and not (is_owner or vip or policy.get("web_free_mode")):
+            access+=" · "+str(max(1,(member["verified_until"]-mf.now()+59)//60))+" min remaining"
         nav="".join(f'<a class="{"active" if mode==key else ""}" href="/cinema?mode={key}"><span>{symbol}</span>{label}</a>' for key,symbol,label in (("latest","▣","Movies"),("continue","▷","Continue Watching"),("history","↓","Download History"),("watchlist","★","Watchlist")))
         nav=nav.replace("</a><a", "</a><a href='/cinema/music'><span>♫</span>Music Zone</a><a",1)
         nav+='<a href="'+('/cinema/owner?view=support' if is_owner else '/cinema/support')+'"><span>☏</span>Live Chat</a>'
         logout_control=owner_logout(member) if is_owner else '<form method="post" action="/cinema/logout"><button class="secondary">↪ LOG OUT</button></form>'
         heading="Search results" if query else {"latest":"Latest uploads","trending":"Trending movies","continue":"Continue watching","history":"Download history","watchlist":"Your watchlist"}[mode]
-        body=f'<section class="royal-home"><section class="royal-hero"><div class="royal-hero-copy"><p class="eyebrow">WELCOME BACK, {("OWNER" if is_owner else esc(user.upper()))}</p><h1>Unlimited <em>Entertainment.</em></h1><p>Movies, series &amp; music. No Telegram required for supported browser media.</p><a class="primary royal-cta" href="#catalogue">▶ Explore Movies</a></div></section><div class="library-live royal-live"><span class="live-status static">CATALOGUE</span><div class="library-count"><span>Movies &amp; series files:</span><strong>{catalogue_count[1]:,}</strong></div></div><form class="search royal-search" action="/cinema" role="search"><span aria-hidden="true">⌕</span><input name="q" value="{esc(query)}" placeholder="Search movie or series" maxlength="150" aria-label="Search"><button>FIND</button></form><nav class="royal-nav" aria-label="Cinema navigation">{nav}</nav><section class="royal-access"><div class="hero-bottom"><span class="muted">Your access</span><strong>{access}</strong></div><a class="secondary" href="/cinema/verify">♻ VERIFY FREE ACCESS</a><a class="secondary" href="/cinema/coming">🗓 COMING SOON</a></section><div class="section-title" id="catalogue"><h2>{heading}</h2><div class="section-tools"><a class="text-button" href="/cinema?mode=trending">↗ Trending</a><a class="text-button" href="/cinema">↻ Refresh</a></div></div>'
+        body=f'<section class="royal-home"><section class="royal-hero"><div class="royal-hero-copy"><p class="eyebrow">WELCOME BACK, {("OWNER" if is_owner else esc(user.upper()))}</p><h1>Unlimited <em>Entertainment.</em></h1><p>Movies, series &amp; music. No Telegram required for supported browser media.</p><a class="primary royal-cta" href="#catalogue">▶ Explore Movies</a></div></section><div class="library-live royal-live"><span class="live-status static">CATALOGUE</span><div class="library-count"><span>Movies &amp; series files:</span><strong>{catalogue_count[1]:,}</strong></div></div><form class="search royal-search" action="/cinema" role="search"><span aria-hidden="true">⌕</span><input name="q" value="{esc(query)}" placeholder="Search movie or series" maxlength="150" aria-label="Search"><button>FIND</button></form><nav class="royal-nav" aria-label="Cinema navigation">{nav}</nav><section class="royal-access"><div class="hero-bottom"><span class="muted">Your access</span><strong>{access}</strong></div>{verify_control}<a class="secondary" href="/cinema/coming">🗓 COMING SOON</a></section><div class="section-title" id="catalogue"><h2>{heading}</h2><div class="section-tools"><a class="text-button" href="/cinema?mode=trending">↗ Trending</a><a class="text-button" href="/cinema">↻ Refresh</a></div></div>'
         if mode=="history":body+='<p class="small">Requested downloads, not confirmed completions.</p>'
         if mode=="continue":body+='<p class="small">Previously opened movies. Playback position is not stored.</p>'
         stream_enabled,_=mf.stream_policy(policy)
@@ -436,7 +439,7 @@ def register_routes(server,store,bot,base,stream=None):
     async def stream_file(req):
         if not stream or not mongo_stream.mtproto_configured():raise web.HTTPServiceUnavailable()
         async def authorize(r):
-            user,doc=await website_media(r)
+            user,doc=await website_media(r,screen=r.path.startswith("/cinema/download/") and not r.headers.get("Range"))
             if r.path.startswith("/cinema/download/") and not r.headers.get("Range") and r.method=="GET":
                 try:await remember(user,doc["_id"],"download_history")
                 except Exception:pass
@@ -499,9 +502,11 @@ def register_routes(server,store,bot,base,stream=None):
         user,row=await account(req)
         enabled,hours=await db(mf.verification_policy,store)
         if (await db(mf.settings,store)).get("web_free_mode") or not enabled or row.get("vip_expiry",0)>mf.now() or row.get("verified_until",0)>mf.now():
-            return response("<h1>✅ Access active</h1><a class='button' href='/cinema'>Continue</a>",user)
+            remaining=max(0,(row.get("verified_until",0)-mf.now()+59)//60)
+            note=f"<p>Verified access: {remaining} minutes remaining.</p>" if remaining else ""
+            return response("<h1>✅ Access active</h1>"+note+"<a class='button' href='/cinema'>Continue</a>",user)
         if req.method=="GET":
-            return response(f'<h1>🔐 Verification</h1><p>Free access for {hours} hours. Complete the verification to continue. Never install unknown apps or enter passwords or OTPs.</p><form method="post"><input type="hidden" name="csrf" value="{member_csrf(req)}"><button>Verify now</button></form><p><a href="/cinema/vip">Get VIP</a></p>',user)
+            return response(f'<section class="auth"><h1>🔐 Verification</h1><p>Free access for {hours} hours. Complete verification to continue. Never click ads, install unknown apps or enter passwords or OTPs.</p><form method="post"><input type="hidden" name="csrf" value="{member_csrf(req)}"><button class="primary">♻ VERIFY NOW</button></form><details class="notice"><summary>▶ HOW TO VERIFY</summary><video controls playsinline preload="none" style="width:100%;max-height:60vh;background:#000" src="/cinema/verification-guide.mp4"></video></details><div class="profile-actions"><a class="secondary" href="/cinema/vip">◆ GET VIP — SKIP VERIFICATION</a><a class="secondary" href="/cinema">← BACK</a></div></section>',user)
         await checked_form(req)
         api=os.getenv("SOFTURL_API","").strip()
         if not api or verify_slots.locked():raise web.HTTPServiceUnavailable()
@@ -530,7 +535,7 @@ def register_routes(server,store,bot,base,stream=None):
             result=await db(accounts.update_one,{"_id":user,"verification.digest":digest(token),"verification.expiry":{"$gt":mf.now()}},{"$max":{"verified_until":mf.now()+hours*3600},"$set":{"verified_at":mf.now()},"$unset":{"verification":""}})
             if not result.modified_count:raise web.HTTPForbidden(text="Verification expired.")
             await mf.event_log(bot,"✅ WEBSITE SHORTLINK VERIFIED • #Verification\n━━━━━━━━━━━━━━━━\nAccount: "+user+"\nVerified: "+mf.log_stamp()+"\nValid for "+str(hours)+" hours • SoftURL")
-        return response("<h1>✅ Verification complete</h1><a class='button' href='/cinema'>Continue</a>",user)
+        return response(f"<h1>✅ Verification complete</h1><p>{hours} hours of verified access.</p><a class='button' href='/cinema'>Continue</a>",user) if enabled else response("<h1>✅ Verification not required</h1><a class='button' href='/cinema'>Continue</a>",user)
     async def support(req):
         user,_=await account(req)
         if user==OWNER_ID:raise web.HTTPSeeOther("/cinema/owner?view=support")
@@ -561,7 +566,7 @@ def register_routes(server,store,bot,base,stream=None):
     server.router.add_post("/cinema/verify",verify_page)
     server.router.add_get("/cinema/verifyreturn/{token}",verify_return)
     from pathlib import Path
-    assets={"style.css":"web_portal.css","royal-hero.webp":"royal_hero.webp","cinema-entry.webp":"cinema_entry.webp","manifest.webmanifest":"web_manifest.json","icon-192.png":"royal_splash_192.png","icon-512.png":"royal_splash_512.png","royal-splash-192.png":"royal_splash_192.png","royal-splash-512.png":"royal_splash_512.png","cover-music.webp":"cover_music.webp"}
+    assets={"verification-guide.mp4":"verification_guide.mp4","style.css":"web_portal.css","royal-hero.webp":"royal_hero.webp","cinema-entry.webp":"cinema_entry.webp","manifest.webmanifest":"web_manifest.json","icon-192.png":"royal_splash_192.png","icon-512.png":"royal_splash_512.png","royal-splash-192.png":"royal_splash_192.png","royal-splash-512.png":"royal_splash_512.png","cover-music.webp":"cover_music.webp"}
     async def asset(req):
         name=assets.get(req.match_info["asset"])
         if not name:raise web.HTTPNotFound()
