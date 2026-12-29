@@ -96,8 +96,20 @@ class Store:
     def job(self):
         return self.state.find_one({"_id":"index"})
 
+    def recover_reported_checkpoint(self):
+        # One-time repair of the exact interrupted job reported by the owner.
+        # Never reactivate other jobs or a later explicit pause/cancel.
+        self.state.update_one({"_id":"index","channel":"-1002101778109","next_id":1501,
+            "last_id":861475,"paused":True,"resume_enabled":False,"owner_control":{"$exists":False},
+            "reported_recovery":{"$exists":False}},
+            {"$set":{"resume_enabled":True,"paused":False,"reported_recovery":True}})
+
+    def record_index_failure(self,job,reason):
+        self.state.update_one({"_id":"index","job_key":job,"resume_enabled":True,"paused":False},
+            {"$set":{"last_error":str(reason)[:160]}})
+
     def set_job_control(self,job,paused):
-        self.state.update_one({"_id":"index","job_key":job},{"$set":{"resume_enabled":False,"paused":bool(paused)}})
+        self.state.update_one({"_id":"index","job_key":job},{"$set":{"resume_enabled":False,"paused":bool(paused),"owner_control":True}})
 
     def schedule_delete(self,chat,mid,due,kind="group"):
         self.deletes.update_one({"_id":f"{chat}:{mid}"},{"$set":{"chat":chat,"mid":mid,"due":due,"kind":kind}},upsert=True)
@@ -108,7 +120,7 @@ class Store:
         if query=="SELECT id FROM index_checkpoint WHERE id=1 AND job_key=%s":
             return [(1,)] if self.state.find_one({**prefix,"job_key":args[0]}) else []
         if query=="UPDATE index_checkpoint SET next_id=%s WHERE id=1 AND job_key=%s RETURNING id":
-            r=self.state.update_one({**prefix,"job_key":args[1]},{"$max":{"next_id":int(args[0])}})
+            r=self.state.update_one({**prefix,"job_key":args[1]},{"$max":{"next_id":int(args[0])},"$unset":{"last_error":""}})
             return [(1,)] if r.matched_count else []
         if query in ("UPDATE index_checkpoint SET resume_enabled=FALSE,paused=FALSE WHERE id=1 AND job_key=%s","UPDATE index_checkpoint SET resume_enabled=FALSE,paused=TRUE WHERE id=1 AND job_key=%s"):
             self.set_job_control(args[0],"paused=TRUE" in query)
