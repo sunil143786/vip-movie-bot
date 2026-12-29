@@ -49,7 +49,9 @@ def general_queue(store,message,incoming=False):
         if chat.type!="private":return
     if excluded(store,chat.id):return
     enabled,minutes=mf.cleanup_policy(mf.settings(store))
-    if enabled:store.schedule_delete(chat.id,message.message_id,int(time.time())+minutes*60,GENERAL)
+    rows=getattr(getattr(message,"reply_markup",None),"inline_keyboard",()) or ()
+    delivered_file=not incoming and any((getattr(b,"callback_data","") or "").startswith("extra:save:") for row in rows for b in row)
+    if enabled:store.schedule_delete(chat.id,message.message_id,int(time.time())+(600 if delivered_file else minutes*60),GENERAL)
 
 async def queue(store,message,incoming=False):
     try:await asyncio.to_thread(general_queue,store,message,incoming)
@@ -119,13 +121,14 @@ async def cleanup(store,app):
         except Exception:logging.warning("Cleanup delayed")
         await asyncio.sleep(15)
 
-async def recover_index(resume,context):
+async def recover_index(resume,context,continuous=False):
     """Retry transient startup failures without reactivating paused/stopped jobs."""
     await asyncio.sleep(5)
     while True:
         try:
             await resume(context)
-            return
+            if not continuous:return
+            await asyncio.sleep(120)
         except asyncio.CancelledError:raise
         except Exception:
             logging.warning("Index startup resume waiting for channel/database access")

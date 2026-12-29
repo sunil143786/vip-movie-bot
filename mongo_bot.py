@@ -14,7 +14,7 @@ import mongo_posts as mp
 import koyeb_deploy
 from collections import deque
 import time
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlencode
 from html import escape
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -168,9 +168,15 @@ async def deliver_file(c,uid,doc):
     keys=await stream_buttons(uid,doc)
     rows=[list(row) for row in keys.inline_keyboard] if keys else []
     rows.append([btn("⭐ SAVE TO WATCHLIST",f"extra:save:{doc['_id']}")])
+    app_row=[btn("📲 Movie App",url=f"https://t.me/{c.bot.username}?start=movieapp")]
+    if not policy.get("protect_files",False):
+        link=f"https://t.me/{c.bot.username}?start=f_{doc['_id']}"
+        app_row.append(btn("🔗 Share File",url="https://t.me/share/url?"+urlencode({"url":link})))
+    rows.append(app_row)
     method=c.bot.send_video if doc["kind"]=="video" else c.bot.send_document
     key="video" if doc["kind"]=="video" else "document"
-    sent=await method(chat_id=uid,**{key:doc["file_id"]},caption=await file_caption(doc),reply_markup=markup(rows),protect_content=bool(policy.get("protect_files",False)))
+    caption=(await file_caption(doc))[:950]+"\n\n⏳ This message auto-deletes after 10 minutes." if mf.cleanup_policy(policy)[0] else await file_caption(doc)
+    sent=await method(chat_id=uid,**{key:doc["file_id"]},caption=caption,reply_markup=markup(rows),protect_content=bool(policy.get("protect_files",False)))
     try:await work(mf.list_add,STORE,uid,"history",doc["_id"])
     except Exception:LOG.warning("File history could not be saved")
 
@@ -952,11 +958,12 @@ async def search_results(m,c,query,offset=0,edit=False,selections=None):
         if v[0]<now:pages.pop(k,None)
     while len(pages)>=300:pages.pop(next(iter(pages)))
     token=secrets.token_hex(6)
-    text=f"<b>🔎 RESULTS FOR: {escape(query)}</b>\n\n"
+    text=f"<b>🎬 JK CINEMA • SEARCH RESULTS</b>\n━━━━━━━━━━━━━━\n🔎 <b>{escape(query)}</b>  •  {total:,} files\n\n"
     for i,r in enumerate(rows,offset+1):
-        label=escape(size_label(r.get("file_size"))+r["name"][:360])
-        text+=f'{"💎" if r.get("access")=="vip" else "♻️"} <a href="https://t.me/{c.bot.username}?start=f_{r["_id"]}">{label} ({i})</a>\n\n'
-    text+=f"<b>{offset+1 if total else 0}–{min(offset+8,total)} / {total}</b>" if rows else "No matching files. Change or reset the filters."
+        label=escape(" ".join(r["name"].replace("_"," ").split())[:300])
+        size=escape(size_label(r.get("file_size")).strip() or "Size unavailable")
+        text+=f'{i:02d}. {"💎" if r.get("access")=="vip" else "🎞"} <a href="https://t.me/{c.bot.username}?start=f_{r["_id"]}">{label}</a>\n      📦 {size}\n\n'
+    text+=f"━━━━━━━━━━━━━━\n<b>📄 {offset+1 if total else 0}–{min(offset+8,total)} / {total}</b>" if rows else "No matching files. Change or reset the filters."
     kwargs={"reply_markup":markup(page_controls(token,offset,total,selections,c.bot.username)),"parse_mode":"HTML","disable_web_page_preview":True}
     if edit:
         await m.edit_text(text,**kwargs)
@@ -1135,7 +1142,7 @@ async def launch(c,record,message=None):
     c.bot_data.update(index_running=True,index_stop=False,index_job=job)
     async def ignored(*args,**kwargs):pass
     c.bot_data["resume_task"]=asyncio.create_task(history_worker(c,record["next_id"],record["last_id"],STORE.history_state,
-        record["channel"],os.getenv("LOG_CHANNEL_ID",""),record["access"],ADMIN,ignored,job,message,record["transport"],save_catalogue=STORE.write))
+        record["channel"],os.getenv("LOG_CHANNEL_ID",""),record["access"],ADMIN,ignored,job,message,record["transport"],save_catalogue=STORE.write,record_failure=STORE.record_index_failure))
 
 async def resume(c,m=None,expected_job=None):
     async with INDEX_LOCK:
@@ -1148,7 +1155,10 @@ async def resume(c,m=None,expected_job=None):
             return
         if expected_job is not None and (old["job_key"]!=expected_job or not old.get("paused")):return
         if not m and (old.get("paused") or not old.get("resume_enabled")):return
-        await authorized(c.bot,int(old["channel"]))
+        try:await authorized(c.bot,int(old["channel"]))
+        except Exception as exc:
+            if not m:await work(STORE.record_index_failure,old["job_key"],"Channel check: "+type(exc).__name__)
+            raise
         claimed=await work(STORE.claim_resume,old,secrets.token_hex(8),transport(),m is None)
         if claimed:await launch(c,claimed,m)
 
@@ -1210,9 +1220,9 @@ async def index_button(c,m,action,job):
             c.bot_data["index_stop"]=True
             await work(STORE.set_job_control,job,action=="pause")
             await m.reply_text(("Pausing" if action=="pause" else "Cancelling")+" after current batch. Saved files kept.")
-        elif action=="cancel" and old.get("paused"):
-            await work(STORE.set_job_control,job,False)
-            await m.reply_text("Index cancelled. Saved files kept.")
+        elif action in ("pause","cancel") and (old.get("paused") or old.get("resume_enabled")):
+            await work(STORE.set_job_control,job,action=="pause")
+            await m.reply_text("Index paused. Saved files kept." if action=="pause" else "Index cancelled. Saved files kept.")
 
 async def index_control(u,c):
     if not admin(u):return
@@ -1250,7 +1260,10 @@ async def status(u,c):
     old=await work(STORE.job)
     n=await work(STORE.files.count_documents,{})
     v=await work(STORE.members.count_documents,{"expiry":{"$gt":int(time.time())}})
-    await u.message.reply_text(f"✅ MONGODB ONLY\nFiles: {n}\nActive VIP: {v}\nRunning: {bool(c.bot_data.get('index_running'))}\nCheckpoint: {old['next_id'] if old else '-'} / {old['last_id'] if old else '-'}\nNeon: disconnected")
+    running=bool(c.bot_data.get("index_running"))
+    state="🟢 Running" if running else ("⏳ Auto-retry pending" if old and old.get("resume_enabled") else "⏸ Paused" if old and old.get("paused") else "Stopped / complete")
+    issue=(old or {}).get("last_error")
+    await u.message.reply_text(f"📂 JK • INDEX STATUS\n━━━━━━━━━━━━━━\nDatabase: MongoDB\nFiles saved: {n:,}\nActive VIP: {v}\nStatus: {state}\nNext message: {old['next_id'] if old else '-'} / {old['last_id'] if old else '-'}"+(f"\nLast index issue: {issue}" if issue else ""))
 
 async def redeploy_command(u,c):
     if not koyeb_deploy.owner_private(u,ADMIN,False):
@@ -1314,7 +1327,9 @@ async def logtest_command(u,c):
 
 async def logs_command(u,c):
     if not admin(u):return
-    await u.effective_message.reply_text("🛠 BOT ERROR LOGS • current run\n\n"+("\n".join(list(RECENT_ERRORS)[-25:]) or "No warnings or errors recorded.")+"\n\nIndex running: "+str(bool(c.bot_data.get("index_running"))))
+    old=await work(STORE.job)
+    issue=(old or {}).get("last_error")
+    await u.effective_message.reply_text("🛠 BOT ERROR LOGS • current run\n\n"+("\n".join(list(RECENT_ERRORS)[-25:]) or "No warnings or errors recorded.")+"\n\nIndex running: "+str(bool(c.bot_data.get("index_running")))+(f"\nLast index issue: {issue}" if issue else ""))
 async def speed_command(u,c):
     if not admin(u):return
     t=time.monotonic()
@@ -1436,7 +1451,8 @@ async def startup(app):
     app.bot_data["cleanup_task"]=asyncio.create_task(mc.cleanup(STORE,app))
     app.bot_data["vip_reminder_task"]=asyncio.create_task(vip_reminders(app))
     from types import SimpleNamespace
-    app.bot_data["recover_task"]=asyncio.create_task(mc.recover_index(resume,SimpleNamespace(bot=app.bot,bot_data=app.bot_data)))
+    await work(STORE.recover_reported_checkpoint)
+    app.bot_data["recover_task"]=asyncio.create_task(mc.recover_index(resume,SimpleNamespace(bot=app.bot,bot_data=app.bot_data),continuous=True))
     await register_commands(app)
     LOG.info("Mongo-only startup ready")
 
