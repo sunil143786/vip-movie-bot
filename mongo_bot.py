@@ -9,6 +9,8 @@ import mongo_stream
 import mongo_reels
 import mongo_owner
 import mongo_group
+import mongo_cleanup as mc
+import mongo_posts as mp
 import koyeb_deploy
 from collections import deque
 import time
@@ -67,10 +69,18 @@ async def start(u,c):
     if u.effective_chat.type!="private":
         await u.effective_message.reply_text("✅ Type a movie or series title directly.",reply_markup=markup([[btn("🎬 MOVIE APP LINK",url=f"https://t.me/{c.bot.username}?start=movieapp",style="success")]]))
         return
+    c.user_data.pop("post_input",None)
     uid=u.effective_user.id
     new,referred=await work(mf.register_referral,STORE,uid,c.args[0] if c.args else "")
     if new:c.application.create_task(mf.event_log(c.bot,mf.member_log_text(u.effective_user,c.bot.username,"new",referred=referred)))
     await qualify(c,uid)
+    if c.args and c.args[0]=="premium":
+        await pay_menu(u,c);return
+    if c.args and c.args[0].startswith("post_"):
+        query=await work(mp.lookup,STORE,c.args[0][5:])
+        if not query:await u.message.reply_text("Post unavailable.");return
+        if await mf.access_reason(STORE,c.bot,uid) in ("banned","maintenance"):return
+        await search_results(u.message,c,query);return
     if c.args and c.args[0]=="movieapp":
         await movie_app_page(u,c);return
     if c.args and c.args[0].startswith("verify_"):
@@ -133,7 +143,7 @@ async def qualify(c,uid):
     except Exception:LOG.warning("Referral reward check unavailable")
 
 async def remove_join_notice(u,c):
-    if u.effective_chat.type in ("group","supergroup"):
+    if u.effective_chat.type in ("group","supergroup") and not await work(mc.excluded,STORE,u.effective_chat.id):
         try:await u.effective_message.delete()
         except (BadRequest,Forbidden):pass
 
@@ -161,10 +171,6 @@ async def deliver_file(c,uid,doc):
     method=c.bot.send_video if doc["kind"]=="video" else c.bot.send_document
     key="video" if doc["kind"]=="video" else "document"
     sent=await method(chat_id=uid,**{key:doc["file_id"]},caption=await file_caption(doc),reply_markup=markup(rows),protect_content=bool(policy.get("protect_files",False)))
-    enabled,minutes=mf.cleanup_policy(policy)
-    if enabled:
-        try:await work(STORE.schedule_delete,sent.chat_id,sent.message_id,int(time.time())+minutes*60,"private")
-        except Exception:LOG.warning("Private file cleanup delayed")
     try:await work(mf.list_add,STORE,uid,"history",doc["_id"])
     except Exception:LOG.warning("File history could not be saved")
 
@@ -590,7 +596,7 @@ async def feature_command(u,c):
                 await work(mf.set_pref,STORE,{"private_cleanup":command=="deleteon"})
                 if command=="deleteoff":await work(STORE.deletes.delete_many,{"kind":"private"})
             enabled,minutes=mf.cleanup_policy(await work(mf.settings,STORE))
-            await m.reply_text(f"Private file/search replies: {'ON' if enabled else 'OFF'} • {minutes} min. Group search remains 10 min.");return
+            await m.reply_text(f"General chat auto-delete: {'ON' if enabled else 'OFF'} • {minutes} min. Group search remains 10 min.");return
         elif command in ("streamon","streamoff","streamstatus","protecton","protectoff"):
             if command!="streamstatus":
                 await work(mf.stream_switch,STORE,"protect_files" if command.startswith("protect") else "stream_enabled",command.endswith("on"))
@@ -733,6 +739,7 @@ async def panel(u,c,text,rows,html=False):
                 except BadRequest:pass
     await m.reply_text(text,**kwargs)
 
+@mc.keep_welcome
 async def show_home(u,c):
     c.user_data.pop("receipt_until",None)
     hour=datetime.now(ZoneInfo("Asia/Kolkata")).hour
@@ -776,9 +783,10 @@ async def admin_panel(u,c):
     await panel(u,c,f"🛡️ JK • ADMIN PANEL\n\n👥 Users: {users:,}\n💎 VIP: {vip:,}\n🎬 Files: {files:,}\n⚡ Index: {'Running' if c.bot_data.get('index_running') else 'Idle'}\nDatabase: MongoDB",[
         [btn("🗄️ DATABASE MANAGEMENT","adm:db_page:0",style="success")],
         [btn("📥 INDEX","adm:index"),btn("📊 INDEX STATUS","adm:indexstatus")],
+        [btn("📢 CREATE POST","adm:post")],
         [switch("🔐 Verification","verify_enabled"),switch("👥 Force Sub","fsub_enabled",True)],
         [switch("🔎 Private Search","private_search",True),switch("🛡️ Protect","protect_files")],
-        [switch("▶ Streaming","stream_enabled",True),switch("🧹 Auto Delete","private_cleanup")],
+        [switch("▶ Streaming","stream_enabled",True),switch("🧹 Auto Delete","private_cleanup",True)],
         [btn("💳 PAYMENTS","pay:admin"),btn("👑 WEBSITE OWNER",url=website_url()+"/cinema/owner")],
         [btn("🛠 ADMIN COMMANDS","ui:admin"),btn("🔄 REFRESH","adm:refresh")],back_panel("features")])
 
@@ -810,6 +818,7 @@ async def admin_action(u,c,d):
     if not admin(u):return
     if d=="adm:refresh":await admin_panel(u,c)
     elif d=="adm:index":await index_command(u,c,menu=True)
+    elif d=="adm:post":await mp.command(STORE,u,c)
     elif d=="adm:indexstatus":await status(u,c)
     elif d.startswith("adm:db_page:"):
         clear_index_wizard(c)
@@ -825,7 +834,7 @@ async def admin_action(u,c,d):
         await panel(u,c,"Send channel ID (-100...) or forward a channel post. Bot must be admin." if d.endswith("add") else "Send channel ID to disable. Already indexed files will be kept.",[[btn("Cancel","adm:db_page:0")]])
     elif d.startswith("adm:toggle:"):
         key=d.rsplit(":",1)[-1]
-        defaults={"verify_enabled":False,"fsub_enabled":True,"private_search":True,"protect_files":False,"stream_enabled":True,"private_cleanup":False}
+        defaults={"verify_enabled":False,"fsub_enabled":True,"private_search":True,"protect_files":False,"stream_enabled":True,"private_cleanup":True}
         if key not in defaults:return
         state=await work(mf.settings,STORE)
         enabled=not state.get(key,defaults[key])
@@ -922,11 +931,7 @@ async def search_results(m,c,query,offset=0,edit=False,selections=None):
         rows,total=await work(STORE.search,query,offset,selections)
     if not rows and not edit:
         if m.chat.type in ("group","supergroup"):return
-        response=await m.reply_text("❌ No files found. Try another movie or series name.")
-        if m.chat.type in ("group","supergroup"):
-            await work(STORE.schedule_delete,response.chat_id,response.message_id,int(time.time())+600)
-            try:await m.delete()
-            except (BadRequest,Forbidden):pass
+        await m.reply_text("❌ No files found. Try another movie or series name.")
         return
     now=time.monotonic()
     pages=c.bot_data.setdefault("pages",{})
@@ -947,12 +952,7 @@ async def search_results(m,c,query,offset=0,edit=False,selections=None):
         result=await m.reply_text(text,**kwargs)
     pages[token]=(now+600,query,result.chat_id,offset,selections,result.message_id,total,tuple(r["_id"] for r in rows))
     if not edit and m.chat.type in ("group","supergroup"):
-        await work(STORE.schedule_delete,result.chat_id,result.message_id,int(time.time())+600)
-        try:await m.delete()
-        except (BadRequest,Forbidden):pass
-    elif not edit and m.chat.type=="private":
-        enabled,minutes=mf.cleanup_policy(await work(mf.settings,STORE))
-        if enabled:await work(STORE.schedule_delete,result.chat_id,result.message_id,int(time.time())+minutes*60,"private")
+        await mc.group_search(STORE,m,result)
 
 async def filter_page(q,c,token,data,kind,page):
     if kind not in FILTERS:return
@@ -1107,6 +1107,7 @@ async def incoming(u,c):
     if admin(u) and c.user_data.get("index_wizard"):
         await index_input(u,c,c.user_data["index_wizard"]);return
     if u.effective_message.text:
+        if admin(u) and await mp.input_text(STORE,u,c):return
         text=u.effective_message.text.strip()
         if u.effective_chat.type=="private" and re.fullmatch(r"[0-9]{12}",text):
             if c.user_data.get("receipt_until",0)>time.monotonic() or await work(mf.bot_quote,STORE,u.effective_user.id):
@@ -1135,10 +1136,8 @@ async def resume(c,m=None,expected_job=None):
         if expected_job is not None and (old["job_key"]!=expected_job or not old.get("paused")):return
         if not m and (old.get("paused") or not old.get("resume_enabled")):return
         await authorized(c.bot,int(old["channel"]))
-        old["job_key"]=secrets.token_hex(8)
-        old["transport"]=transport()
-        await work(STORE.new_job,old["channel"],old["next_id"],old["last_id"],old["job_key"],old["transport"],old["access"])
-        await launch(c,old,m)
+        claimed=await work(STORE.claim_resume,old,secrets.token_hex(8),transport(),m is None)
+        if claimed:await launch(c,claimed,m)
 
 async def callback(u,c):
     q=u.callback_query
@@ -1146,7 +1145,8 @@ async def callback(u,c):
     except BadRequest:return
     d=q.data or ""
     legacy_pay={"starplans":"pay:plans","payplan:month":"pay:stars","payhelp":"pay:help","oldpayment":"pay:receipt","bharatpe":"pay:rupees","utrplan:month":"pay:receipt30","bharatplan:month":"pay:rupees"}
-    if d in ("movieapp:open","movieapp:refresh"):await movie_app_page(u,c)
+    if d.startswith(("postpub:","postconfirm:","postchange:","postcancel:")) and admin(u):await mp.callback(STORE,u,c,d)
+    elif d in ("movieapp:open","movieapp:refresh"):await movie_app_page(u,c)
     elif d.startswith("adm:"):await admin_action(u,c,d)
     elif d.startswith(koyeb_deploy.PREFIX):await redeploy_callback(u,c)
     elif d.startswith("payplan:"):await payments_callback(u,c,"pay:stars:"+d.split(":")[-1])
@@ -1399,22 +1399,6 @@ async def auto_file(u,c):
     if name and media.file_id and media.file_unique_id:
         await work(STORE.write,[(name,cap,media.file_id,kind,channel.get("access","free"),media.file_unique_id,media.file_size,thumbnail_file_id(media))],m.chat_id)
 
-async def cleanup(app):
-    while True:
-        try:
-            due=await work(lambda:list(STORE.deletes.find({"due":{"$lte":int(time.time())}}).limit(50)))
-            for r in due:
-                try:await app.bot.delete_message(r["chat"],r["mid"])
-                except (BadRequest,Forbidden):pass
-                except RetryAfter as exc:
-                    delay=exc.retry_after.total_seconds() if hasattr(exc.retry_after,"total_seconds") else float(exc.retry_after)
-                    await asyncio.sleep(min(60,delay+1));break
-                except Exception:break
-                await work(STORE.deletes.delete_one,{"_id":r["_id"]})
-        except asyncio.CancelledError:raise
-        except Exception:LOG.warning("Cleanup delayed")
-        await asyncio.sleep(15)
-
 async def vip_reminders(app):
     await asyncio.sleep(60)
     while True:
@@ -1436,15 +1420,10 @@ async def startup(app):
         await work(mf.setup,STORE)
     except Exception:
         raise RuntimeError("MongoDB startup failed; check connection and database permissions") from None
-    app.bot_data["cleanup_task"]=asyncio.create_task(cleanup(app))
+    app.bot_data["cleanup_task"]=asyncio.create_task(mc.cleanup(STORE,app))
     app.bot_data["vip_reminder_task"]=asyncio.create_task(vip_reminders(app))
-    async def recover():
-        await asyncio.sleep(5)
-        try:
-            from types import SimpleNamespace
-            await resume(SimpleNamespace(bot=app.bot,bot_data=app.bot_data))
-        except Exception:LOG.warning("Index resume unavailable; use /indexresume")
-    app.bot_data["recover_task"]=asyncio.create_task(recover())
+    from types import SimpleNamespace
+    app.bot_data["recover_task"]=asyncio.create_task(mc.recover_index(resume,SimpleNamespace(bot=app.bot,bot_data=app.bot_data)))
     await register_commands(app)
     LOG.info("Mongo-only startup ready")
 
@@ -1535,13 +1514,17 @@ def main():
     logging.basicConfig(level=logging.INFO)
     logging.getLogger("httpx").setLevel(logging.WARNING)
     STORE=Store()
-    app=Application.builder().token(os.environ["BOT_TOKEN"]).updater(None).update_queue(asyncio.Queue(maxsize=256)).concurrent_updates(8).build()
+    app=Application.builder().bot(mc.make_bot(os.environ["BOT_TOKEN"],STORE)).updater(None).update_queue(asyncio.Queue(maxsize=256)).concurrent_updates(8).build()
     app.add_error_handler(error)
+    app.add_handler(MessageHandler(filters.UpdateType.MESSAGE & (filters.ChatType.PRIVATE | filters.ChatType.GROUPS),mc.incoming_handler(STORE)),group=-5)
     for names,handler in [("start",start),(["help","commands","allcommands"],help_command),("myid",myid),(["vip","plans","features","advanced","about","support"],direct_menu),(["channels","database","db"],channels),("channelremove",channel_remove),(["search","movies"],search),("index",index_command),(["indexpause","indexstop","indexcancel","indexresume"],index_control),("load",load_command),(["status","indexstatus","mongostatus","mongovipstatus"],status),(["deploy","redeploy"],redeploy_command),("logs",logs_command),("logtest",logtest_command),(["speed","dbhealth"],speed_command),(["members","users"],members_command),(["website","cinema","app"],website_command),(["autoindexon","autoindexoff"],auto_index_command),("admin",admin_command),(["addvip","removevip"],vip_admin)]:
         app.add_handler(CommandHandler(names,handler))
     app.add_handler(CallbackQueryHandler(callback))
     app.add_handler(ChatMemberHandler(joined_channel,ChatMemberHandler.CHAT_MEMBER))
     app.add_handler(PreCheckoutQueryHandler(precheckout))
+    async def post(u,c):
+        if admin(u):await mp.command(STORE,u,c)
+    app.add_handler(CommandHandler("post",post))
     app.add_handler(CommandHandler("reel",guarded_reel))
     app.add_handler(MessageHandler(filters.StatusUpdate.NEW_CHAT_MEMBERS,remove_join_notice))
     app.add_handler(MessageHandler(filters.SUCCESSFUL_PAYMENT,successful_payment))
