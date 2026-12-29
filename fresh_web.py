@@ -1,5 +1,8 @@
 """Mongo-only cinema portal. No PostgreSQL or legacy account access."""
 import asyncio
+import os
+import mongo_features as mf
+import mongo_stream
 import hashlib
 import hmac
 import html
@@ -32,12 +35,13 @@ NOTICE="Database update: old website accounts are not connected to this version.
 def page(body,user=None):
     right='<a href="/cinema/login">Login</a> &nbsp; <a href="/cinema/signup">Sign up</a>' if not user else f'<span>{esc(user)}</span> &nbsp; <form method="post" action="/cinema/logout" style="display:inline"><button type="submit">Logout</button></form>'
     return '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>JK Cinema Club</title><style>'+CSS+'</style><header><a href="/cinema"><b>JK <span>Cinema Club</span></b></a><div>'+right+'</div></header><main>'+body+'</main><footer>JK CINEMA CLUB · Authorized content only</footer></html>'
-def card(row,botname):
+def card(row,botname,stream=False):
     ident=row["_id"]
     name=esc(row.get("name","Untitled"))
     thumb=f'<img src="/cinema/thumb/{ident}" loading="lazy" alt="" onerror="this.hidden=true">' if row.get("thumbnail_file_id") else ""
     # An unavailable image must not obscure the fallback.
-    return f'<article class="item"><div class="art"><span aria-hidden="true">🎞</span>{thumb}</div><div class="details"><div class="name">{name}</div><span class="tag">{"VIP" if row.get("access")=="vip" else "Free"}</span><a class="button" href="https://t.me/{esc(botname)}?start=f_{ident}" rel="noopener noreferrer">Open in Telegram</a></div></article>'
+    watch=f'<a class="button" href="/cinema/watch/{ident}">▶ Watch / Download</a>' if stream and mongo_stream.eligible(row.get("name"),row.get("kind"),row.get("file_size")) else ""
+    return f'<article class="item"><div class="art"><span aria-hidden="true">🎞</span>{thumb}</div><div class="details"><div class="name">{name}</div><span class="tag">{"VIP" if row.get("access")=="vip" else "Free"}</span><a class="button" href="https://t.me/{esc(botname)}?start=f_{ident}" rel="noopener noreferrer">Open in Telegram</a>{watch}</div></article>'
 def setup(store):
     token=store.files.name.removeprefix("files_")
     accounts=store.db["web_accounts_"+token]
@@ -45,7 +49,7 @@ def setup(store):
     sessions.create_index("expires",expireAfterSeconds=0)
     return accounts,sessions
 
-def register_routes(server,store,bot,base):
+def register_routes(server,store,bot,base,stream=None):
     from aiohttp import web
     from datetime import datetime,timezone,timedelta
     from pymongo.errors import DuplicateKeyError
@@ -137,10 +141,10 @@ def register_routes(server,store,bot,base):
         except ValueError:p=1
         match=mongo_filter("all",query,{},True)
         def fetch():
-            return list(store.files.find(match,{"name":1,"access":1,"thumbnail_file_id":1}).sort("_id",-1).skip((p-1)*PAGE).limit(PAGE+1).max_time_ms(3000))
+            return list(store.files.find(match,{"name":1,"access":1,"thumbnail_file_id":1,"kind":1,"file_size":1}).sort("_id",-1).skip((p-1)*PAGE).limit(PAGE+1).max_time_ms(3000))
         rows=await db(fetch)
-        body=f'<h1>Movies &amp; series</h1><p>Explore the newly indexed catalogue.</p><form action="/cinema"><input name="q" value="{esc(query)}" placeholder="Search movies or series" aria-label="Search"><button>Search</button></form><p class="small">File access is checked by the Telegram bot. Browser playback and payments are temporarily unavailable.</p>'
-        body+='<div class="grid">'+''.join(card(r,bot.username) for r in rows[:PAGE])+'</div>' if rows else '<div class="notice">No results yet. Newly indexed files will appear here automatically.</div>'
+        body=f'<h1>Movies &amp; series</h1><p>Explore the newly indexed catalogue.</p><form action="/cinema"><input name="q" value="{esc(query)}" placeholder="Search movies or series" aria-label="Search"><button>Search</button></form><p class="small"><a class="button" href="/cinema/vip">💎 Get VIP</a> &nbsp; <a class="button" href="/cinema/verify">🔐 Verify</a></p>'
+        body+='<div class="grid">'+''.join(card(r,bot.username,bool(stream and mongo_stream.mtproto_configured())) for r in rows[:PAGE])+'</div>' if rows else '<div class="notice">No results yet. Newly indexed files will appear here automatically.</div>'
         path=lambda n:"/cinema?"+urlencode({"q":query,"p":n})
         body+='<nav class="nav">'+(f'<a class="button" href="{esc(path(p-1))}">Previous</a>' if p>1 else '<span></span>')+(f'<a class="button" href="{esc(path(p+1))}">Next</a>' if len(rows)>PAGE and p<1000 else '')+'</nav>'
         return response(body,user)
@@ -171,6 +175,120 @@ def register_routes(server,store,bot,base):
             while len(cache)>24:cache.popitem(last=False)
         finally:thumbslots.release()
         return web.Response(body=data,content_type=mime,headers={"Cache-Control":"private,max-age=300","X-Content-Type-Options":"nosniff"})
+
+    async def account(req):
+        user=await user_of(req)
+        if not user:raise web.HTTPSeeOther("/cinema/login")
+        row=await db(accounts.find_one,{"_id":user},{"vip_expiry":1,"verified_until":1,"banned":1},max_time_ms=3000)
+        if not row:raise web.HTTPUnauthorized()
+        if row.get("banned"):raise web.HTTPForbidden()
+        return user,row
+    async def website_media(req,screen=False):
+        user,row=await account(req)
+        ident=req.match_info["ident"]
+        if not re.fullmatch(r"[0-9]{18}",ident):raise web.HTTPNotFound()
+        doc=await db(store.get_file,int(ident))
+        if not doc or not mongo_stream.eligible(doc["name"],doc["kind"],doc.get("file_size")):raise web.HTTPNotFound()
+        policy=await db(mf.settings,store)
+        vip=row.get("vip_expiry",0)>mf.now()
+        if policy.get("maintenance"):raise web.HTTPServiceUnavailable()
+        reason="vip" if doc.get("access")=="vip" and not vip else ("verify" if policy.get("verify_enabled") and not vip and row.get("verified_until",0)<=mf.now() else None)
+        if reason:
+            if screen:raise web.HTTPSeeOther("/cinema/"+reason)
+            raise web.HTTPForbidden(text="VIP or verification required.")
+        return user,doc
+    async def watch(req):
+        if not stream or not mongo_stream.mtproto_configured():raise web.HTTPServiceUnavailable(text="Browser media not configured")
+        user,doc=await website_media(req,screen=True)
+        ident=doc["_id"]
+        body=f'<h1>{esc(doc["name"])}</h1><video controls playsinline preload="metadata" style="width:100%;max-height:70vh;background:#000" src="/cinema/media/{ident}"></video><p><a class="button" href="/cinema/download/{ident}">Download file</a> <a class="button" href="/cinema">Back</a></p><p>Some formats require a compatible player.</p>'
+        return response(body,user)
+    async def stream_file(req):
+        if not stream or not mongo_stream.mtproto_configured():raise web.HTTPServiceUnavailable()
+        async def authorize(r):
+            _,doc=await website_media(r)
+            return doc["name"],doc["file_id"],doc["kind"],doc["file_size"]
+        return await stream.transfer(req,authorize)
+    async def vip_page(req):
+        user,row=await account(req)
+        active=row.get("vip_expiry",0)>mf.now()
+        qr=os.getenv("BHARATPE_QR_FILE_ID","").strip()
+        enabled=os.getenv("BHARATPE_CHECKOUT","").lower()=="on" and bool(re.fullmatch(r"[A-Za-z0-9_-]{1,1024}",qr))
+        if req.method=="POST":
+            if not enabled:raise web.HTTPForbidden()
+            if req.headers.get("Origin","").rstrip("/")!=base.rstrip("/"):raise web.HTTPForbidden()
+            if req.content_length is None or req.content_length>4096:raise web.HTTPBadRequest()
+            data=await req.post()
+            key=await db(mf.submit_utr,store,str(data.get("utr","")),web_user=user)
+            if not key:return response("<h1>Invalid or previously submitted receipt.</h1><a href='/cinema/vip'>Back</a>",user,400)
+            # Notify the owner; if delivery fails /payments still lists it.
+            try:
+                from telegram import InlineKeyboardMarkup,InlineKeyboardButton
+                await bot.send_message(int(os.environ["ADMIN_ID"]),f"🧾 Website payment request • ₹99\nAccount: {user}\nUTR: {data['utr']}\nVerify actual funds before approval.",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Approve",callback_data="pay:approve:"+key,style="success"),InlineKeyboardButton("Reject",callback_data="pay:reject:"+key,style="danger")]]))
+            except Exception:pass
+            return response("<h1>Receipt submitted</h1><p>VIP activates only after the owner checks actual payment.</p><a class='button' href='/cinema'>Back</a>",user)
+        body=f'<h1>💎 VIP • 30 days</h1><p>{"Active" if active else "Not active"} · ₹99</p>'
+        if enabled:
+            body+='<img style="max-width:240px;width:100%" src="/cinema/paymentqr" alt="Payment QR"><p>Check the recipient and exact amount before paying. Enter the actual 12-digit UTR. Never share your UPI PIN or OTP.</p><form method="post"><input name="utr" pattern="[0-9]{12}" inputmode="numeric" minlength="12" maxlength="12" required placeholder="12-digit UTR"><button>Submit for approval</button></form>'
+        else:body+='<p>Website checkout is currently unavailable. Contact support.</p>'
+        return response(body+"<p><a class='button' href='/cinema'>Back</a></p>",user)
+    async def paymentqr(req):
+        await account(req)
+        if os.getenv("BHARATPE_CHECKOUT","").lower()!="on":raise web.HTTPNotFound()
+        fid=os.getenv("BHARATPE_QR_FILE_ID","").strip()
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,1024}",fid):raise web.HTTPNotFound()
+        try:
+            f=await asyncio.wait_for(bot.get_file(fid),timeout=8)
+            if not f.file_size or f.file_size>MAX_THUMB:raise ValueError()
+            data=bytes(await asyncio.wait_for(f.download_as_bytearray(),timeout=8))
+            mime=image_type(data)
+            if not mime:raise ValueError()
+        except Exception:raise web.HTTPNotFound() from None
+        return web.Response(body=data,content_type=mime,headers={"Cache-Control":"private,max-age=300","X-Content-Type-Options":"nosniff"})
+    verify_slots=asyncio.Semaphore(2)
+    async def verify_page(req):
+        user,row=await account(req)
+        enabled,hours=await db(mf.verification_policy,store)
+        if not enabled or row.get("vip_expiry",0)>mf.now() or row.get("verified_until",0)>mf.now():
+            return response("<h1>✅ Access active</h1><a class='button' href='/cinema'>Continue</a>",user)
+        if req.method=="GET":
+            return response(f'<h1>🔐 Verification</h1><p>Free access for {hours} hours. Complete the verification to continue. Never install unknown apps or enter passwords or OTPs.</p><form method="post"><button>Verify now</button></form><p><a href="/cinema/vip">Get VIP</a></p>',user)
+        if req.headers.get("Origin","").rstrip("/")!=base.rstrip("/"):raise web.HTTPForbidden()
+        api=os.getenv("SOFTURL_API","").strip()
+        if not api or verify_slots.locked():raise web.HTTPServiceUnavailable()
+        token=secrets.token_urlsafe(24)
+        import aiohttp
+        from urllib.parse import urlparse
+        async with verify_slots:
+            try:
+                async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15)) as client:
+                    async with client.get("https://softurl.in/api",params={"api":api,"url":base+"/cinema/verifyreturn/"+token},allow_redirects=False) as r:
+                        if r.status!=200:raise ValueError()
+                        data=await r.json(content_type=None)
+                link=data.get("shortenedUrl","")
+                parsed=urlparse(link)
+                if str(data.get("status","")).lower()!="success" or parsed.scheme!="https" or parsed.netloc.lower() not in ("softurl.in","www.softurl.in") or not parsed.path.strip("/"):raise ValueError()
+                await db(accounts.update_one,{"_id":user},{"$set":{"verification":{"digest":digest(token),"expiry":mf.now()+1800}}})
+            except Exception:raise web.HTTPServiceUnavailable(text="Verification unavailable. Retry shortly.") from None
+        raise web.HTTPSeeOther(link)
+    async def verify_return(req):
+        user,_=await account(req)
+        token=req.match_info["token"]
+        if not re.fullmatch(r"[A-Za-z0-9_-]{32}",token):raise web.HTTPNotFound()
+        enabled,hours=await db(mf.verification_policy,store)
+        if enabled:
+            result=await db(accounts.update_one,{"_id":user,"verification.digest":digest(token),"verification.expiry":{"$gt":mf.now()}},{"$max":{"verified_until":mf.now()+hours*3600},"$unset":{"verification":""}})
+            if not result.modified_count:raise web.HTTPForbidden(text="Verification expired.")
+        return response("<h1>✅ Verification complete</h1><a class='button' href='/cinema'>Continue</a>",user)
+    server.router.add_get("/cinema/watch/{ident}",watch)
+    server.router.add_get("/cinema/media/{ident}",stream_file)
+    server.router.add_get("/cinema/download/{ident}",stream_file)
+    server.router.add_get("/cinema/vip",vip_page)
+    server.router.add_post("/cinema/vip",vip_page)
+    server.router.add_get("/cinema/paymentqr",paymentqr)
+    server.router.add_get("/cinema/verify",verify_page)
+    server.router.add_post("/cinema/verify",verify_page)
+    server.router.add_get("/cinema/verifyreturn/{token}",verify_return)
     server.router.add_get("/cinema",catalog)
     server.router.add_get("/cinema/",catalog)
     for path in ("/cinema/login","/cinema/signup"):

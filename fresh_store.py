@@ -49,6 +49,7 @@ class Store:
             row["name"]=str(row["name"])[:500]
             row["description"]=str(row["description"] or "")[:4096]
             row["search_text"]=row["name"]+" "+row["description"]
+            row["indexed_at"]=int(time.time())
             row["_id"]=file_id(unique)
             if channel is not None: row["source_channel"]=int(channel)
             docs.setdefault(unique,row)

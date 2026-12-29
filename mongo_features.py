@@ -1,0 +1,170 @@
+"""MongoDB membership, verification, payment, and member tools."""
+import asyncio
+import hashlib
+import os
+import re
+import secrets
+import time
+from datetime import datetime,timezone,timedelta
+from urllib.parse import urlparse
+
+def digest(s):return hashlib.sha256(s.encode()).hexdigest()
+def now():return int(time.time())
+def owner(uid):return uid==int(os.environ["ADMIN_ID"])
+async def db(fn,*args,**kwargs):return await asyncio.to_thread(fn,*args,**kwargs)
+def settings(store):
+    return store.state.find_one({"_id":"settings"},max_time_ms=3000) or {}
+def verification_policy(store):
+    s=settings(store)
+    return bool(s.get("verify_enabled",False)),max(1,min(168,int(s.get("verify_hours",12))))
+def active(store,uid):
+    return owner(uid) or store.active_vip(uid)
+def verified(store,uid):
+    return bool(store.users.find_one({"_id":uid,"verified_until":{"$gt":now()}},max_time_ms=3000))
+async def access_reason(store,bot,uid,doc=None):
+    policy=await db(settings,store)
+    if not owner(uid):
+        if policy.get("maintenance"):return "maintenance"
+        if await db(store.users.find_one,{"_id":uid,"banned":True}):return "banned"
+        for cid in policy.get("fsub",[])[:5]:
+            try:
+                member=await bot.get_chat_member(cid,uid)
+                if member.status not in ("member","administrator","creator") and not (member.status=="restricted" and member.is_member):return "join"
+            except Exception:return "join"
+    premium=await db(active,store,uid)
+    if doc and doc.get("access")=="vip" and not premium:return "vip"
+    if policy.get("verify_enabled") and not premium and not await db(verified,store,uid):return "verify"
+    return None
+async def verify_link(store,bot,uid,target):
+    enabled,hours=await db(verification_policy,store)
+    if not enabled or await db(active,store,uid) or await db(verified,store,uid):return None,hours
+    api=os.getenv("SOFTURL_API","").strip()
+    if not api:raise ValueError("Shortener not configured")
+    token=secrets.token_urlsafe(24)
+    destination=f"https://t.me/{bot.username}?start=verify_{token}"
+    import aiohttp
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15)) as session:
+        async with session.get("https://softurl.in/api",params={"api":api,"url":destination},allow_redirects=False) as r:
+            if r.status!=200:raise ValueError("Verification provider unavailable")
+            data=await r.json(content_type=None)
+    link=data.get("shortenedUrl","")
+    parsed=urlparse(link)
+    if str(data.get("status","")).lower()!="success" or parsed.scheme!="https" or parsed.netloc.lower() not in ("softurl.in","www.softurl.in") or not parsed.path.strip("/"):raise ValueError("Invalid provider response")
+    await db(store.users.update_one,{"_id":uid},{"$set":{"verification":{"digest":digest(token),"expiry":now()+1800,"target":target}},"$setOnInsert":{"joined":now()}},upsert=True)
+    return link,hours
+def complete_verification(store,uid,token):
+    if not re.fullmatch(r"[A-Za-z0-9_-]{32}",token):return None
+    enabled,hours=verification_policy(store)
+    if not enabled:return None
+    from pymongo import ReturnDocument
+    row=store.users.find_one_and_update({"_id":uid,"verification.digest":digest(token),"verification.expiry":{"$gt":now()}},
+          {"$max":{"verified_until":now()+hours*3600},"$unset":{"verification":""}},return_document=ReturnDocument.BEFORE)
+    return row.get("verification",{}).get("target","") if row else None
+def trial(store,uid):
+    # Single transaction/document: repeated button presses never give a second trial.
+    from pymongo.errors import DuplicateKeyError
+    try:
+        result=store.members.update_one({"_id":uid,"trial_used":{"$ne":True}},
+          [{"$set":{"expiry":{"$add":[{"$max":[{"$ifNull":["$expiry",0]},now()]},300]},"trial_used":True}}],upsert=True)
+        return bool(result.matched_count or result.upserted_id is not None)
+    except DuplicateKeyError:return False
+def set_pref(store,fields):
+    store.state.update_one({"_id":"settings"},{"$set":fields},upsert=True)
+def setup(store):
+    # Add indexes only, never delete old/new data.
+    store.state.create_index("expire_at",expireAfterSeconds=0)
+    store.state.create_index("charge",unique=True,partialFilterExpression={"charge":{"$type":"string"}})
+def stars_price(store):
+    s=settings(store)
+    raw=s.get("stars_month",os.getenv("VIP_STARS_PRICE",""))
+    try:price=int(raw)
+    except (ValueError,TypeError):return 0
+    return price if 1<=price<=10000 else 0
+def create_order(store,uid):
+    amount=stars_price(store)
+    if not amount:return None
+    payload="jk_"+secrets.token_urlsafe(16)
+    store.state.insert_one({"_id":"order:"+payload,"uid":uid,"price":amount,"days":30,"status":"pending","created":now(),"expires":now()+3600})
+    return payload,amount
+def valid_order(store,uid,payload,amount,currency):
+    if currency!="XTR" or not re.fullmatch(r"jk_[A-Za-z0-9_-]{22}",payload):return False
+    return bool(store.state.find_one({"_id":"order:"+payload,"uid":uid,"price":amount,"status":"pending","expires":{"$gt":now()}}))
+def claim_checkout(store,uid,payload,amount,currency,checkout_id):
+    if not valid_order(store,uid,payload,amount,currency):return False
+    result=store.state.update_one({"_id":"order:"+payload,"uid":uid,"price":amount,"status":"pending","expires":{"$gt":now()},"$or":[{"checkout":{"$exists":False}},{"checkout":checkout_id}]},{"$set":{"checkout":checkout_id}})
+    return bool(result.matched_count)
+
+def grant_transaction(store,order_id,query,extra=None):
+    """Atomic paid-order claim + entitlement; retries cannot extend twice."""
+    def transaction(session):
+        from pymongo import ReturnDocument
+        row=store.state.find_one_and_update({"_id":order_id,"status":"pending",**query},{"$set":{"status":"approved","approved_at":now(),**(extra or {})}},session=session,return_document=ReturnDocument.BEFORE)
+        if not row:return False
+        if "web_user" in row:
+            accounts=store.db["web_accounts_"+store.files.name.removeprefix("files_")]
+            result=accounts.update_one({"_id":row["web_user"]},[{"$set":{"vip_expiry":{"$add":[{"$max":[{"$ifNull":["$vip_expiry",0]},now()]},row["days"]*86400]}}}],session=session)
+            if not result.matched_count:raise RuntimeError("Website account missing")
+        else:
+            store.members.update_one({"_id":row["uid"]},[{"$set":{"expiry":{"$add":[{"$max":[{"$ifNull":["$expiry",0]},now()]},row["days"]*86400]}}}],upsert=True,session=session)
+        return True
+    with store.db.client.start_session() as session:return session.with_transaction(transaction)
+def submit_utr(store,utr,uid=None,web_user=None):
+    if not re.fullmatch(r"[0-9]{12}",utr):return None
+    from pymongo.errors import DuplicateKeyError
+    key="utr:"+digest(utr)[:24]
+    row={"_id":key,"utr":utr,"price":99,"days":30,"status":"pending","created":now()}
+    row.update({"web_user":web_user} if web_user else {"uid":uid})
+    try:store.state.insert_one(row)
+    except DuplicateKeyError:return None
+    return key
+def approve_utr(store,key):return grant_transaction(store,key,{})
+def reject_utr(store,key):
+    return bool(store.state.update_one({"_id":key,"status":"pending"},{"$set":{"status":"rejected","approved_at":now()}}).modified_count)
+def settle_stars(store,p,uid):
+    if p.currency!="XTR" or not re.fullmatch(r"jk_[A-Za-z0-9_-]{22}",p.invoice_payload) or not p.telegram_payment_charge_id:return False
+    return grant_transaction(store,"order:"+p.invoice_payload,{"uid":uid,"price":p.total_amount,"checkout":{"$exists":True}},{"charge":p.telegram_payment_charge_id})
+def new_request(store,uid,title):
+    key="request:"+secrets.token_hex(8)
+    store.state.insert_one({"_id":key,"uid":uid,"title":title[:180],"status":"pending","created":now()})
+    return key
+def request_rows(store,uid):
+    return list(store.state.find({"uid":uid,"_id":{"$regex":"^request:"}},{"title":1,"status":1}).sort("created",-1).limit(15))
+def coupon_create(store,code,days):
+    from pymongo.errors import DuplicateKeyError
+    if not re.fullmatch(r"[A-Z0-9_-]{4,24}",code) or not 1<=days<=365:return False
+    try:store.state.insert_one({"_id":"coupon:"+digest(code),"days":days,"status":"pending"});return True
+    except DuplicateKeyError:return False
+def coupon_redeem(store,uid,code):
+    if not re.fullmatch(r"[A-Z0-9_-]{4,24}",code):return False
+    # Claim once, then grant in a transaction.
+    def transaction(session):
+        from pymongo import ReturnDocument
+        row=store.state.find_one_and_update({"_id":"coupon:"+digest(code),"status":"pending"},{"$set":{"status":"used","uid":uid}},session=session,return_document=ReturnDocument.BEFORE)
+        if not row:return False
+        store.members.update_one({"_id":uid},[{"$set":{"expiry":{"$add":[{"$max":[{"$ifNull":["$expiry",0]},now()]},row["days"]*86400]}}}],upsert=True,session=session)
+        return True
+    with store.db.client.start_session() as session:return session.with_transaction(transaction)
+
+def register_referral(store,uid,arg):
+    ref=None
+    if re.fullmatch(r"ref_[0-9]{1,19}",arg or ""):
+        candidate=int(arg[4:])
+        if 0<candidate<2**63 and candidate!=uid and store.users.find_one({"_id":candidate}):ref=candidate
+    fields={"joined":now()}
+    if ref:fields.update({"referrer":ref,"qualified":False})
+    store.users.update_one({"_id":uid},{"$setOnInsert":fields},upsert=True)
+def qualify_referral(store,uid):
+    # 3 actual new members, each at least 10 minutes old, earns 1 VIP day.
+    if not store.users.find_one({"_id":uid,"referrer":{"$exists":True},"qualified":False,"joined":{"$lte":now()-600}}):return None
+    def transaction(session):
+        from pymongo import ReturnDocument
+        row=store.users.find_one_and_update({"_id":uid,"referrer":{"$exists":True},"qualified":False,"joined":{"$lte":now()-600}},
+            {"$set":{"qualified":True}},session=session,return_document=ReturnDocument.BEFORE)
+        if not row:return None
+        ref=row["referrer"]
+        progress=store.users.find_one_and_update({"_id":ref},{"$inc":{"referral_count":1}},session=session,return_document=ReturnDocument.AFTER)
+        if progress and progress["referral_count"]%3==0:
+            store.members.update_one({"_id":ref},[{"$set":{"expiry":{"$add":[{"$max":[{"$ifNull":["$expiry",0]},now()]},86400]}}}],upsert=True,session=session)
+            return ref
+        return None
+    with store.db.client.start_session() as session:return session.with_transaction(transaction)
