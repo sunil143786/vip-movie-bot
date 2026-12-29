@@ -210,12 +210,23 @@ async def verification(u,c,target=""):
 
 async def pay_menu(u,c):
     c.user_data.pop("receipt_until",None)
-    rows=[[btn("⭐ TELEGRAM STARS","pay:plans",style="success")],
-          [btn("🧾 PREVIOUS BHARATPE RECEIPT","pay:receipt")],
-          [btn("👑 MY VIP","vipstatus",style="success"),btn("💬 PAYMENT HELP","pay:help")],
-          [btn("🎁 FREE TRIAL","extra:trial"),btn("🎟 COUPON","extra:coupon")]]
+    rows=[[btn("📲 BHARATPE QR • MANUAL APPROVAL","pay:rupees",style="success")],
+          [btn("💎 30D · ₹99 • WEBSITE VIP","pay:rupees",style="success")],
+          [btn("⭐ TELEGRAM STARS","pay:plans")],
+          [btn("🎟️ Redeem Code","extra:coupon")],
+          [btn("🏷️ Discount Coupon","extra:coupon"),btn("👑 My VIP","vipstatus",style="success")],
+          [btn("🎁 Free Trial","extra:trial",style="success")],
+          [btn("🧾 Previous BharatPe receipt / UTR","pay:receipt")],
+          [btn("💬 Payment Help","pay:help"),btn("‹ Back","home",style="success")]]
     if admin(u):rows.append([btn("⚙️ PAYMENT ADMIN","pay:admin",style="success")])
-    await panel(u,c,"👑 𝐉𝐊 • 𝐕𝐈𝐏 𝐏𝐀𝐘𝐌𝐄𝐍𝐓\n━━━━━━━━━━━━━━━━\n💎 30 DAYS VIP\n⚡ Skip verification • Exclusive access\n⭐ New bot VIP purchases: Telegram Stars\n🧾 Already paid? Submit your previous receipt for review.\n\nChoose a payment option.",rows+[back_panel()])
+    await panel(u,c,"👑 𝐕𝐈𝐏 • 𝐏𝐀𝐘𝐌𝐄𝐍𝐓 𝐂𝐋𝐔𝐁\n━━━━━━━━━━━━━━━━\n💎 Verification-free access\n⚡ Premium tools\n\n💎 Website VIP: 30 days · ₹99 (BharatPe)\n⭐ New Telegram bot VIP: Telegram Stars\n\n💳 𝐂𝐇𝐎𝐎𝐒𝐄 𝐏𝐀𝐘𝐌𝐄𝐍𝐓 𝐌𝐄𝐓𝐇𝐎𝐃",rows)
+
+async def rupee_menu(u,c):
+    c.user_data.pop("receipt_until",None)
+    await panel(u,c,"👑 𝐁𝐇𝐀𝐑𝐀𝐓𝐏𝐄 • 𝐕𝐈𝐏\n━━━━━━━━━━━━━━━━\n💎 30 Days · ₹99\n📲 Website VIP • QR & manual approval\n\nChoose the plan to open the JK Cinema website. Sign in to your website account, pay only using the displayed merchant QR, and submit the actual UTR for owner approval. This is a separate website membership, not a new Telegram bot VIP payment.",
+        [[btn("💎 30D · ₹99",url=website_url()+"/cinema/vip",style="success")],
+         [btn("🧾 Previous BharatPe receipt / UTR","pay:receipt")],
+         [btn("💬 Payment Help","pay:help"),btn("‹ Back","plans",style="success")]])
 
 async def stars_menu(u,c):
     c.user_data.pop("receipt_until",None)
@@ -247,12 +258,13 @@ async def submit_receipt(u,c,value):
 
 async def payment_help(u,c):
     c.user_data.pop("receipt_until",None)
-    await panel(u,c,"💳 𝐉𝐊 • 𝐏𝐀𝐘𝐌𝐄𝐍𝐓 𝐇𝐄𝐋𝐏\n━━━━━━━━━━━━━━━━\n⭐ Choose Stars and complete the invoice for new bot VIP.\n🧾 Already paid earlier? Submit the real receipt for manual review.\n👑 Check My VIP for activation or expiry.\nIf payment is deducted but activation fails, contact the owner with the receipt. Never share your PIN or OTP.",[[btn("⭐ TELEGRAM STARS","pay:plans",style="success"),btn("👑 MY VIP","vipstatus")],[btn("🧾 PREVIOUS RECEIPT","pay:receipt"),btn("📋 STATUS","pay:history")],[btn("💬 CONTACT OWNER","support",style="success")],back_panel("plans")])
+    await panel(u,c,"💳 𝐉𝐊 • 𝐏𝐀𝐘𝐌𝐄𝐍𝐓 𝐇𝐄𝐋𝐏\n━━━━━━━━━━━━━━━━\n⭐ Choose Stars and complete the invoice for new bot VIP.\n📲 Website VIP: ₹99 for 30 days, via QR and manual approval on the website.\n🧾 Already paid earlier? Submit the real receipt for manual review.\n👑 Check My VIP for activation or expiry.\nIf payment is deducted but activation fails, contact the owner with the receipt. Never share your PIN or OTP.",[[btn("⭐ TELEGRAM STARS","pay:plans",style="success"),btn("👑 MY VIP","vipstatus")],[btn("🧾 PREVIOUS RECEIPT","pay:receipt"),btn("📋 STATUS","pay:history")],[btn("💬 CONTACT OWNER","support",style="success")],back_panel("plans")])
 
 async def payments_callback(u,c,d):
     if u.effective_chat.type!="private":return
     uid=u.effective_user.id
     if d=="pay:plans":await stars_menu(u,c)
+    elif d=="pay:rupees":await rupee_menu(u,c)
     elif d=="pay:receipt":await receipt_menu(u,c)
     elif d=="pay:receipt30":await receipt_menu(u,c,True)
     elif d=="pay:help":await payment_help(u,c)
@@ -765,7 +777,7 @@ async def callback(u,c):
     try:await q.answer()
     except BadRequest:return
     d=q.data or ""
-    legacy_pay={"starplans":"pay:plans","payplan:month":"pay:stars","payhelp":"pay:help","oldpayment":"pay:receipt","bharatpe":"pay:receipt","utrplan:month":"pay:receipt30","bharatplan:month":"pay:receipt"}
+    legacy_pay={"starplans":"pay:plans","payplan:month":"pay:stars","payhelp":"pay:help","oldpayment":"pay:receipt","bharatpe":"pay:rupees","utrplan:month":"pay:receipt30","bharatplan:month":"pay:rupees"}
     if d.startswith(koyeb_deploy.PREFIX):await redeploy_callback(u,c)
     elif d in legacy_pay:await payments_callback(u,c,legacy_pay[d])
     elif d.startswith("pay:"):await payments_callback(u,c,d)
