@@ -29,19 +29,20 @@ def image_type(data):
     return None
 
 CSS="""
-*{box-sizing:border-box}body{margin:0;background:#10111a;color:#f5f4ff;font:16px system-ui,sans-serif}a{color:inherit;text-decoration:none}header{border-bottom:1px solid #303040;display:flex;align-items:center;justify-content:space-between;padding:18px 5%;gap:12px}header b{font-size:20px}header span{color:#a899ff}main{max-width:1050px;margin:auto;padding:28px 18px}h1{font-size:clamp(28px,5vw,42px);margin:0 0 12px}p{color:#b5b3c9;line-height:1.5}.notice{border:1px solid #6655a3;background:#20203a;padding:15px;border-radius:12px;margin:15px 0 24px}form{display:flex;gap:10px;flex-wrap:wrap}input{min-width:0;flex:1;background:#1c1d2a;color:white;border:1px solid #44445b;padding:13px;border-radius:9px;font:inherit}button,.button{border:0;border-radius:9px;background:#7861e9;color:white;font:inherit;font-weight:650;padding:13px 16px;display:inline-block;cursor:pointer}.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:15px;margin-top:24px}.item{background:#1b1c29;border:1px solid #303144;border-radius:13px;overflow:hidden;min-width:0}.art{aspect-ratio:16/10;background:linear-gradient(135deg,#29253b,#131a2e);display:grid;place-items:center;overflow:hidden;color:#a99bc6;font-size:36px;position:relative}.art img[hidden]{display:none}.art img{width:100%;height:100%;object-fit:cover;position:absolute;inset:0}.details{padding:12px}.name{font-size:14px;font-weight:650;overflow-wrap:anywhere;min-height:42px}.tag{font-size:12px;color:#b6a9ff;display:block;margin:8px 0}.item .button{font-size:13px;padding:10px;text-align:center;width:100%}.auth{max-width:440px;margin:35px auto;background:#1a1b29;border:1px solid #33344a;border-radius:16px;padding:22px}.auth form{display:grid}.auth label{font-size:14px;color:#d7d3e9}.auth input{width:100%}.nav{display:flex;justify-content:space-between;gap:10px;margin-top:25px}.error{color:#ffb6ba}footer{text-align:center;color:#9793aa;padding:25px;font-size:13px}.small{font-size:13px}@media(max-width:420px){.grid{grid-template-columns:repeat(2,minmax(0,1fr))}.details{padding:10px}header{padding:14px}}
+a{color:inherit;text-decoration:none}.header-tools{display:flex;gap:8px;align-items:center}.header-link{font-size:12px;color:var(--gold);font-weight:750}.notice{border:1px solid #63502e;background:#171923;padding:13px;border-radius:12px;margin:12px 0;color:#e8ddc5;font-size:13px;line-height:1.5}.auth-notice{font-size:11px;margin:10px 0}.primary,.secondary,.button,.vip-button{display:inline-block;text-align:center;cursor:pointer}.button{border:0;background:linear-gradient(120deg,#f9d77c,#e7b54f);color:#17130c;border-radius:10px;padding:11px 14px;font-size:13px;font-weight:750}.button:hover{filter:brightness(1.05)}.auth{max-width:470px;margin:20px auto;border:1px solid #62502e;background:#101722;border-radius:16px;padding:20px}.auth input:not([type=hidden]),main form:not(.search):not(#auth) input:not([type=hidden]){min-width:0;max-width:100%;border:1px solid #455065;border-radius:9px;background:#151d2b;color:white;padding:11px;font:inherit}.auth form{display:grid;gap:12px}.auth label{font-weight:650;font-size:13px}.error{color:#ffadb0;font-size:13px}.small{font-size:12px;color:#aab6ca}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:12px;margin:18px 0}.details.item{padding:15px;border-radius:10px;background:#151c2b;border:1px solid #343a45}.nav{display:flex;justify-content:space-between;gap:10px;margin-top:20px}.file-actions a{display:block;text-align:center;min-height:34px;border-radius:7px;font-weight:750;padding:8px 3px;font-size:11px}.tile img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;z-index:1}.tile img[hidden]{display:none}.brand{text-decoration:none}.auth-switch{display:block;text-align:center}.profile-actions{display:grid;gap:10px}.profile-actions>a,.profile-actions>form>button{width:100%}.profile-actions button{font-weight:750}.catalog-empty{padding:30px 12px;text-align:center;color:#9faac1}.royal-access .secondary{color:#f4d58c;text-decoration:none}.royal-home .tile{display:grid;place-items:center}.royal-home .item h3{margin:0 0 5px}.royal-home .file-actions a{overflow-wrap:anywhere}.live-status.static{color:#f2d18e}.live-status.static:before{background:#f2d18e;animation:none}.royal-nav{grid-template-columns:repeat(5,minmax(0,1fr))}.track{padding:12px;background:#101722;border:1px solid #343a45;border-radius:10px;margin:12px 0}.track audio{width:100%;margin-top:12px}.music-hero{background-image:url("/cinema/cover-music.webp")}.auth-title em{font-style:normal;color:var(--gold)}
 """
 NOTICE="Database update: old website accounts are not connected to this version. Please create a new account with a new username. Your old records have not been deleted. New website accounts do not transfer old VIP access."
 def page(body,user=None):
-    right='<a href="/cinema/login">Login</a> &nbsp; <a href="/cinema/signup">Sign up</a>' if not user else f'<span>{esc(user)}</span> &nbsp; <form method="post" action="/cinema/logout" style="display:inline"><button type="submit">Logout</button></form>'
-    return '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>JK Cinema Club</title><style>'+CSS+'</style><header><a href="/cinema"><b>JK <span>Cinema Club</span></b></a><div>'+right+'</div></header><main>'+body+'</main><footer>JK CINEMA CLUB · Authorized content only</footer></html>'
+    right='<a class="header-link" href="/cinema/login">LOGIN</a><a class="vip-button" href="/cinema/signup">CREATE ACCOUNT</a>' if not user else '<a class="vip-button" href="/cinema/vip">◆ VIP MEMBERSHIP</a><a class="account-icon" href="/cinema/profile" aria-label="My account" title="My account"></a>'
+    return '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#101827"><title>JK Cinema Club | Official Media Website</title><link rel="stylesheet" href="/cinema/style.css"><link rel="manifest" href="/cinema/manifest.webmanifest"><link rel="apple-touch-icon" href="/cinema/icon-192.png"><style>'+CSS+'</style></head><body><main class="shell"><header class="top"><a class="brand" href="/cinema"><span class="brand-mark">JK</span><div><strong>JK CINEMA</strong><small>CLUB</small></div></a><div class="header-tools">'+right+'</div></header>'+body+'<footer>JK CINEMA CLUB · Authorized content only</footer></main></body></html>'
 def card(row,botname,stream=False):
     ident=row["_id"]
     name=esc(row.get("name","Untitled"))
     thumb=f'<img src="/cinema/thumb/{ident}" loading="lazy" alt="" onerror="this.hidden=true">' if row.get("thumbnail_file_id") else ""
-    # An unavailable image must not obscure the fallback.
-    watch=f'<a class="button" href="/cinema/watch/{ident}">▶ Watch / Download</a>' if stream and mongo_stream.eligible(row.get("name"),row.get("kind"),row.get("file_size")) else ""
-    return f'<article class="item"><div class="art"><span aria-hidden="true">🎞</span>{thumb}</div><div class="details"><div class="name">{name}</div><span class="tag">{"VIP" if row.get("access")=="vip" else "Free"}</span><a class="button" href="https://t.me/{esc(botname)}?start=f_{ident}" rel="noopener noreferrer">Open in Telegram</a>{watch}</div></article>'
+    eligible=stream and mongo_stream.eligible(row.get("name"),row.get("kind"),row.get("file_size"))
+    actions=f'<a class="watch" href="/cinema/watch/{ident}">▶ WATCH</a><a class="get" href="/cinema/download/{ident}">↓ DOWNLOAD</a>' if eligible else f'<a class="get" href="https://t.me/{esc(botname)}?start=f_{ident}" rel="noopener noreferrer">Open in Telegram</a>'
+    # Keep the original Telegram fallback for non-browser-compatible media only.
+    return f'<article class="card"><div class="tile"><span aria-hidden="true">🎞</span>{thumb}</div><div class="item"><h3>{name}</h3><p>{"VIP" if row.get("access")=="vip" else "Free"}</p></div><div class="file-actions">{actions}</div></article>'
 def setup(store):
     token=store.files.name.removeprefix("files_")
     accounts=store.db["web_accounts_"+token]
@@ -57,6 +58,7 @@ def register_routes(server,store,bot,base,stream=None):
     # Use distinct cookie names; old website cookies never grant access.
     sid="jk_cinema_new_session"; csrf="jk_cinema_new_csrf"
     cache=OrderedDict()
+    catalogue_count=(0,0)
     limits=OrderedDict()
     dbslots=asyncio.Semaphore(3)
     thumbslots=asyncio.Semaphore(2)
@@ -80,7 +82,13 @@ def register_routes(server,store,bot,base,stream=None):
         mode="signup" if signup else "login"
         title="Create new account" if signup else "Login"
         alternative='<a href="/cinema/login">Already registered? Login</a>' if signup else '<a href="/cinema/signup">Create new account</a>'
-        body=f'<section class="auth"><h1>{title}</h1><div class="notice">{esc(NOTICE)}</div><p class="error">{esc(error)}</p><form method="post" action="/cinema/{mode}"><input type="hidden" name="csrf" value="{token}"><label for="username">Username</label><input id="username" name="username" autocomplete="username" required minlength="3" maxlength="32" placeholder="e.g. jkfan2026"><label for="password">Password</label><input id="password" name="password" type="password" autocomplete="{"new-password" if signup else "current-password"}" required minlength="10" maxlength="128"><button>{title}</button></form><p>{alternative}</p></section>'
+        title="Create New <em>Account.</em>" if signup else "Welcome <em>Back.</em>"
+        alternative='<a class="secondary auth-switch" href="/cinema/login">Already have an account? LOGIN →</a>' if signup else '<a class="secondary auth-switch" href="/cinema/signup">New member? CREATE ACCOUNT →</a>'
+        label="Choose Username" if signup else "Your Username"
+        passlabel="Create Password" if signup else "Your Password"
+        submit="CREATE NEW ACCOUNT →" if signup else "LOGIN →"
+        description="Create your own cinema account. Telegram is not required." if signup else "Sign in with your existing MongoDB website account."
+        body=f'<section id="login" class="login-panel cinema-entry"><header class="cinema-entry-banner"><span class="brand-mark">JK</span><div class="cinema-entry-name">JK CINEMA CLUB</div></header><div class="cinema-entry-body"><p id="login-kicker" class="eyebrow">YOUR CINEMA ACCOUNT</p><h1 id="login-title">{title}</h1><p id="login-description">{description}</p><div class="notice auth-notice">{esc(NOTICE)}</div><form id="auth" method="post" action="/cinema/{mode}">{alternative}<input type="hidden" name="csrf" value="{token}"><label for="username">{label}<input id="username" name="username" autocomplete="username" required minlength="3" maxlength="32" pattern="[A-Za-z0-9_]{{3,32}}" placeholder="e.g. rahul_2026"><small class="auth-help">3–32 letters, numbers or underscores</small></label><label for="password">{passlabel}<input id="password" name="password" type="password" autocomplete="{"new-password" if signup else "current-password"}" required minlength="10" maxlength="128" placeholder="Your password"><small class="auth-help">At least 10 characters.</small></label><button class="primary" type="submit">{submit}</button></form><p role="status" class="error">{esc(error)}</p><a class="secondary apk-download" href="https://github.com/sunil143786/vip-movie-bot/releases/download/jk-cinema-android-v1.0/JK-Cinema.apk" rel="noopener">↓ DOWNLOAD ANDROID APP</a><details class="owner-login"><summary>◆ Owner Login</summary><a class="secondary" href="/cinema/owner">PRIVATE OWNER LOGIN →</a></details></div></section>'
         res=response(body,status=400 if error else 200)
         cookie(res,csrf,token,1800)
         return res
@@ -134,19 +142,76 @@ def register_routes(server,store,bot,base,stream=None):
         res.del_cookie(sid,path="/cinema")
         return res
     async def catalog(req):
-        user,_=await account(req)
+        user,member=await account(req)
         query=req.query.get("q","").strip()[:150]
+        mode=req.query.get("mode","latest")
+        if mode not in ("latest","trending","continue","history"):mode="latest"
         try:p=max(1,min(1000,int(req.query.get("p","1"))))
         except ValueError:p=1
         match=mongo_filter("all",query,{},True)
+        projection={"name":1,"access":1,"thumbnail_file_id":1,"kind":1,"file_size":1}
         def fetch():
-            return list(store.files.find(match,{"name":1,"access":1,"thumbnail_file_id":1,"kind":1,"file_size":1}).sort("_id",-1).skip((p-1)*PAGE).limit(PAGE+1).max_time_ms(3000))
+            if mode in ("continue","history"):
+                history=(member.get("watch_history" if mode=="continue" else "download_history") or [])[:30]
+                ids=list(dict.fromkeys(e["file"] for e in history))
+                docs={r["_id"]:r for r in store.files.find({"$and":[match,{"_id":{"$in":ids}}]},projection).max_time_ms(3000)}
+                return [docs[i] for i in ids if i in docs][(p-1)*PAGE:p*PAGE+1]
+            if mode=="trending":match["web_views"]={"$gt":0}
+            return list(store.files.find(match,projection).sort("web_views" if mode=="trending" else "_id",-1).skip((p-1)*PAGE).limit(PAGE+1).max_time_ms(3000))
         rows=await db(fetch)
-        body=f'<h1>Movies &amp; series</h1><p>Explore the newly indexed catalogue.</p><form action="/cinema"><input name="q" value="{esc(query)}" placeholder="Search movies or series" aria-label="Search"><button>Search</button></form><p class="small"><a class="button" href="/cinema/vip">💎 Get VIP</a> &nbsp; <a class="button" href="/cinema/verify">🔐 Verify</a></p>'
-        body+='<div class="grid">'+''.join(card(r,bot.username,bool(stream and mongo_stream.mtproto_configured())) for r in rows[:PAGE])+'</div>' if rows else '<div class="notice">No results yet. Newly indexed files will appear here automatically.</div>'
-        path=lambda n:"/cinema?"+urlencode({"q":query,"p":n})
-        body+='<nav class="nav">'+(f'<a class="button" href="{esc(path(p-1))}">Previous</a>' if p>1 else '<span></span>')+(f'<a class="button" href="{esc(path(p+1))}">Next</a>' if len(rows)>PAGE and p<1000 else '')+'</nav>'
+        now=time.monotonic()
+        nonlocal catalogue_count
+        if catalogue_count[0]<now:
+            catalogue_count=(now+60,await db(store.files.estimated_document_count))
+        policy=await db(mf.settings,store)
+        vip=member.get("vip_expiry",0)>mf.now()
+        verified=member.get("verified_until",0)>mf.now()
+        access="VIP active • verification-free" if vip else "Free access active" if verified or not policy.get("verify_enabled") else "Verification required"
+        nav="".join(f'<a class="{"active" if mode==key else ""}" href="/cinema?mode={key}"><span>{symbol}</span>{label}</a>' for key,symbol,label in (("latest","▣","Movies"),("continue","▷","Continue Watching"),("history","↓","Download History")))+ '<a href="https://t.me/Mr_JkDev" rel="noopener"><span>☏</span>Support</a>'
+        nav=nav.replace("</a><a", "</a><a href='/cinema/music'><span>♫</span>Music</a><a",1)
+        heading="Search results" if query else {"latest":"Latest uploads","trending":"Trending movies","continue":"Continue watching","history":"Download history"}[mode]
+        body=f'<section class="royal-home"><section class="royal-hero"><div class="royal-hero-copy"><p class="eyebrow">WELCOME BACK, {esc(user.upper())}</p><h1>Unlimited <em>Entertainment.</em></h1><p>Movies and series. No Telegram required for supported browser media.</p><a class="primary royal-cta" href="#catalogue">▶ Explore Movies</a></div></section><div class="library-live royal-live"><span class="live-status static">CATALOGUE</span><div class="library-count"><span>Movies &amp; series files:</span><strong>{catalogue_count[1]:,}</strong></div></div><form class="search royal-search" action="/cinema" role="search"><span aria-hidden="true">⌕</span><input name="q" value="{esc(query)}" placeholder="Search movie or series" maxlength="150" aria-label="Search"><button>FIND</button></form><nav class="royal-nav" aria-label="Cinema navigation">{nav}</nav><section class="royal-access"><div class="hero-bottom"><span class="muted">Your access</span><strong>{access}</strong></div><a class="secondary" href="/cinema/verify">♻ VERIFY FREE ACCESS</a></section><div class="section-title" id="catalogue"><h2>{heading}</h2><div class="section-tools"><a class="text-button" href="/cinema?mode=trending">↗ Trending</a><a class="text-button" href="/cinema">↻ Refresh</a></div></div>'
+        if mode=="history":body+='<p class="small">Requested downloads, not confirmed completions.</p>'
+        if mode=="continue":body+='<p class="small">Previously opened movies. Playback position is not stored.</p>'
+        body+='<div class="results">'+''.join(card(r,bot.username,bool(stream and mongo_stream.mtproto_configured())) for r in rows[:PAGE])+'</div>' if rows else '<p class="catalogue-empty">No results yet.</p>'
+        path=lambda n:"/cinema?"+urlencode({"q":query,"mode":mode,"p":n})
+        body+='<nav class="nav">'+(f'<a class="button" href="{esc(path(p-1))}">Previous</a>' if p>1 else '<span></span>')+(f'<a class="button" href="{esc(path(p+1))}">Load more ↓</a>' if len(rows)>PAGE and p<1000 else '')+'</nav><details class="royal-settings"><summary>App &amp; account options</summary><div class="profile-actions"><a class="secondary" href="/cinema/profile">My Account</a><a class="secondary" href="https://github.com/sunil143786/vip-movie-bot/releases/download/jk-cinema-android-v1.0/JK-Cinema.apk">↓ DOWNLOAD ANDROID APP</a><form method="post" action="/cinema/logout"><button class="secondary">↪ LOG OUT</button></form></div></details></section>'
         return response(body,user)
+    async def music_page(req):
+        user,_=await account(req)
+        query=req.query.get("q","").strip()[:100]
+        music=store.db["music_"+store.files.name.removeprefix("files_")]
+        match={"$or":[{"title":{"$regex":re.escape(query),"$options":"i"}},{"artist":{"$regex":re.escape(query),"$options":"i"}}]} if query else {}
+        try:p=max(1,min(1000,int(req.query.get("p",1))))
+        except ValueError:p=1
+        rows=await db(lambda:list(music.find(match,{"title":1,"artist":1}).sort("created",-1).skip((p-1)*PAGE).limit(PAGE+1).max_time_ms(3000)))
+        body='<section class="royal-home"><section class="royal-hero music-hero"><div class="royal-hero-copy"><p class="eyebrow">JK MUSIC</p><h1>Feel the <em>Music.</em></h1><p>Listen to authorized audio from the JK library.</p><a class="primary royal-cta" href="/cinema">← Movies</a></div></section>'
+        body+=f'<form class="search royal-search" action="/cinema/music"><span>⌕</span><input name="q" value="{esc(query)}" placeholder="Search songs or artist"><button>FIND</button></form>'
+        if not stream or not mongo_stream.mtproto_configured():body+='<p class="notice">Audio streaming is not configured.</p>'
+        else:
+            for r in rows[:PAGE]:
+                body+=f'<article class="track"><b>{esc(r["title"])}</b><p class="small">{esc(r.get("artist",""))}</p><audio controls preload="none" src="/cinema/music/audio/{r["_id"]}"></audio></article>'
+        if not rows:body+='<p class="catalogue-empty">No songs uploaded yet.</p>'
+        if p>1:body+=f'<a class="button" href="/cinema/music?{esc(urlencode({"q":query,"p":p-1}))}">Previous</a> '
+        if len(rows)>PAGE:body+=f'<a class="button" href="/cinema/music?{esc(urlencode({"q":query,"p":p+1}))}">Load more</a>'
+        return response(body+'</section>',user)
+    async def music_audio(req):
+        if not stream or not mongo_stream.mtproto_configured():raise web.HTTPServiceUnavailable()
+        async def authorize(r):
+            await account(r)
+            if (await db(mf.settings,store)).get("maintenance"):raise web.HTTPServiceUnavailable()
+            ident=r.match_info["ident"]
+            if not re.fullmatch(r"[0-9]{18}",ident):raise web.HTTPNotFound()
+            row=await db(store.db["music_"+store.files.name.removeprefix("files_")].find_one,{"_id":int(ident)},max_time_ms=3000)
+            if not row or not mongo_stream.media_type(row["name"],"audio") or not isinstance(row["file_size"],int) or not 0<row["file_size"]<=100*1024**2:raise web.HTTPNotFound()
+            return row["name"],row["file_id"],"audio",row["file_size"]
+        return await stream.transfer(req,authorize)
+    async def profile(req):
+        user,row=await account(req)
+        active=row.get("vip_expiry",0)>mf.now()
+        from zoneinfo import ZoneInfo
+        expiry=datetime.fromtimestamp(row["vip_expiry"],ZoneInfo("Asia/Kolkata")).strftime("%d %b %Y, %I:%M %p IST") if active else "Free member"
+        return response(f'<section class="auth"><h1>👤 My account</h1><p>{esc(user)}</p><div class="notice">{"VIP until " if active else ""}{esc(expiry)}</div><div class="profile-actions"><a class="primary" href="/cinema/vip">◆ VIP MEMBERSHIP</a><a class="secondary" href="/cinema?mode=continue">Continue Watching</a><a class="secondary" href="/cinema?mode=history">Download History</a><a class="secondary" href="https://t.me/Mr_JkDev">Support</a><a class="secondary" href="https://github.com/sunil143786/vip-movie-bot/releases/download/jk-cinema-android-v1.0/JK-Cinema.apk">↓ DOWNLOAD ANDROID APP</a><form method="post" action="/cinema/logout"><button class="secondary">↪ LOG OUT</button></form><a class="secondary" href="/cinema">Back</a></div></section>',user)
     async def thumbnail(req):
         await account(req)
         ident=req.match_info["ident"]
@@ -178,7 +243,7 @@ def register_routes(server,store,bot,base,stream=None):
     async def account(req):
         user=await user_of(req)
         if not user:raise web.HTTPSeeOther("/cinema/login")
-        row=await db(accounts.find_one,{"_id":user},{"vip_expiry":1,"verified_until":1,"banned":1},max_time_ms=3000)
+        row=await db(accounts.find_one,{"_id":user},{"vip_expiry":1,"verified_until":1,"banned":1,"watch_history":1,"download_history":1},max_time_ms=3000)
         if not row:raise web.HTTPUnauthorized()
         if row.get("banned"):raise web.HTTPForbidden()
         return user,row
@@ -196,16 +261,26 @@ def register_routes(server,store,bot,base,stream=None):
             if screen:raise web.HTTPSeeOther("/cinema/"+reason)
             raise web.HTTPForbidden(text="VIP or verification required.")
         return user,doc
+    async def remember(user,ident,field):
+        # One per movie, 30 recent entries per account. This does not track completion.
+        await db(accounts.update_one,{"_id":user},[{"$set":{field:{"$slice":[{"$concatArrays":[[{"file":ident,"at":mf.now()}],{"$filter":{"input":{"$ifNull":["$"+field,[]]},"as":"entry","cond":{"$ne":["$$entry.file",ident]}}}]},30]}}}])
     async def watch(req):
         if not stream or not mongo_stream.mtproto_configured():raise web.HTTPServiceUnavailable(text="Browser media not configured")
         user,doc=await website_media(req,screen=True)
         ident=doc["_id"]
+        try:
+            await remember(user,ident,"watch_history")
+            await db(store.files.update_one,{"_id":ident},{"$inc":{"web_views":1}})
+        except Exception:pass
         body=f'<h1>{esc(doc["name"])}</h1><video controls playsinline preload="metadata" style="width:100%;max-height:70vh;background:#000" src="/cinema/media/{ident}"></video><p><a class="button" href="/cinema/download/{ident}">Download file</a> <a class="button" href="/cinema">Back</a></p><p>Some formats require a compatible player.</p>'
         return response(body,user)
     async def stream_file(req):
         if not stream or not mongo_stream.mtproto_configured():raise web.HTTPServiceUnavailable()
         async def authorize(r):
-            _,doc=await website_media(r)
+            user,doc=await website_media(r)
+            if r.path.startswith("/cinema/download/") and not r.headers.get("Range") and r.method=="GET":
+                try:await remember(user,doc["_id"],"download_history")
+                except Exception:pass
             return doc["name"],doc["file_id"],doc["kind"],doc["file_size"]
         return await stream.transfer(req,authorize)
     async def vip_page(req):
@@ -292,6 +367,17 @@ def register_routes(server,store,bot,base,stream=None):
     server.router.add_get("/cinema/verify",verify_page)
     server.router.add_post("/cinema/verify",verify_page)
     server.router.add_get("/cinema/verifyreturn/{token}",verify_return)
+    from pathlib import Path
+    assets={"style.css":"web_portal.css","royal-hero.webp":"royal_hero.webp","cinema-entry.webp":"cinema_entry.webp","manifest.webmanifest":"web_manifest.json","icon-192.png":"royal_splash_192.png","icon-512.png":"royal_splash_512.png","royal-splash-192.png":"royal_splash_192.png","royal-splash-512.png":"royal_splash_512.png","cover-music.webp":"cover_music.webp"}
+    async def asset(req):
+        name=assets.get(req.match_info["asset"])
+        if not name:raise web.HTTPNotFound()
+        file=Path(__file__).with_name(name)
+        if not file.is_file():raise web.HTTPNotFound()
+        return web.FileResponse(file,headers={"Cache-Control":"public,max-age=3600","X-Content-Type-Options":"nosniff"})
+    server.router.add_get("/cinema/music",music_page)
+    server.router.add_get("/cinema/music/audio/{ident}",music_audio)
+    server.router.add_get("/cinema/profile",profile)
     server.router.add_get("/cinema",catalog)
     server.router.add_get("/cinema/",catalog)
     for path in ("/cinema/login","/cinema/signup"):
@@ -300,3 +386,4 @@ def register_routes(server,store,bot,base,stream=None):
     server.router.add_get("/cinema/thumb/{ident}",thumbnail)
     from mongo_owner import register
     register(server,store,base,response,db)
+    server.router.add_get("/cinema/{asset}",asset)
