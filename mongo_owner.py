@@ -44,7 +44,7 @@ def login_csrf_valid(req,form):
     token=req.cookies.get(LOGIN_CSRF,"")
     supplied=form.get("csrf","")
     return bool(isinstance(supplied,str) and re.fullmatch(r"[a-f0-9]{64}",token) and hmac.compare_digest(token,supplied))
-def register(server,store,base,response,db):
+def register(server,store,base,response,db,bot=None):
     from aiohttp import web
     accounts=web_account_collection(store)
     authslot=asyncio.Semaphore(1)
@@ -93,7 +93,8 @@ def register(server,store,base,response,db):
             if not hmac.compare_digest(str(data.get("csrf","")),csrf):raise web.HTTPForbidden()
             action=str(data.get("action",""));name=str(data.get("name",""));receipt=str(data.get("receipt",""))
             if action in ("approve","reject") and re.fullmatch(r"utr:[a-f0-9]{24}",receipt):
-                await db(mf.approve_utr if action=="approve" else mf.reject_utr,store,receipt,True)
+                ok=await db(mf.approve_utr if action=="approve" else mf.reject_utr,store,receipt,True)
+                if ok and bot:await mf.event_log(bot,"💎 WEBSITE VIP • #Premium\nReceipt: "+receipt[-8:]+"\nOwner action: "+action+"\n"+mf.log_stamp())
             elif action=="vip" and re.fullmatch(r"[a-z0-9_]{3,32}",name):
                 try:days=int(data.get("days",0))
                 except ValueError:raise web.HTTPBadRequest() from None
@@ -102,6 +103,8 @@ def register(server,store,base,response,db):
             elif action in ("remove","ban","unban") and re.fullmatch(r"[a-z0-9_]{3,32}",name):
                 changes={"vip_expiry":0} if action=="remove" else {"banned":action=="ban"}
                 await db(accounts.update_one,{"_id":name},{"$set":changes})
+            elif action in ("webfree_on","webfree_off"):
+                await db(mf.set_pref,store,{"web_free_mode":action=="webfree_on"})
             elif action=="logout":
                 await db(store.state.delete_one,{"_id":state["_id"]})
                 res=web.HTTPSeeOther("/cinema/owner/login")
@@ -115,11 +118,14 @@ def register(server,store,base,response,db):
         files=await db(store.files.estimated_document_count)
         count=await db(accounts.estimated_document_count)
         premium=await db(accounts.count_documents,{"vip_expiry":{"$gt":mf.now()}},maxTimeMS=5000)
+        policy=await db(mf.settings,store)
         pending=await db(lambda:list(store.state.find({"_id":{"$regex":"^utr:"},"status":"pending",**mf.receipt_scope(True)}).sort("created",-1).limit(20)))
         rows=await db(lambda:list(accounts.find(query,{"_id":1,"vip_expiry":1,"banned":1}).sort("_id",1).skip((p-1)*30).limit(31).max_time_ms(5000)))
         def form(action,fields,label):
             return f'<form method="post" style="display:inline-flex;gap:6px"><input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="action" value="{action}">{fields}<button>{label}</button></form>'
         out=f'<h1>👑 Owner control panel</h1><div class="grid"><div class="details item"><h2>{files:,}</h2>Indexed files</div><div class="details item"><h2>{count:,}</h2>Website members</div><div class="details item"><h2>{premium:,}</h2>Active VIP</div></div><h2>Payment approvals</h2><p>Confirm actual funds and recipient before approving each receipt.</p>'
+        free=bool(policy.get("web_free_mode",False))
+        out+='<h2>Website access</h2><div class="notice">'+("FREE mode — purchase not required" if free else "VIP / verification rules active")+'<br>'+form("webfree_off" if free else "webfree_on","","Restore VIP rules" if free else "Enable free access")+'</div>'
         for r in pending:
             key=escape(r["_id"],quote=True)
             fields=f'<input type="hidden" name="receipt" value="{key}">'
