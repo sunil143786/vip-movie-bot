@@ -21,7 +21,7 @@ from zoneinfo import ZoneInfo
 from search_filters import FILTERS, filter_label
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, LabeledPrice, BotCommand, BotCommandScopeChat, BotCommandScopeAllPrivateChats, BotCommandScopeAllGroupChats
 from telegram.error import BadRequest, Forbidden, RetryAfter
-from telegram.ext import Application, CommandHandler, CallbackQueryHandler, MessageHandler, PreCheckoutQueryHandler, ChatMemberHandler, filters
+from telegram.ext import Application, CommandHandler, CallbackQueryHandler, MessageHandler, PreCheckoutQueryHandler, ChatMemberHandler, ChatJoinRequestHandler, filters
 from fresh_store import Store
 from index_wizard import classify_message, parse_reference, message_id, first_after_skip
 from history_index import history_worker, thumbnail_file_id
@@ -206,6 +206,36 @@ async def gate(u,c,reason,target=""):
         await panel(u,c,"Join the required channels to continue.",keys+[back_panel()]);return
     await u.effective_message.reply_text("Service temporarily unavailable." if reason=="maintenance" else "Access is restricted.")
 
+async def fsub_join_request(u,c):
+    event=u.chat_join_request
+    if event and not event.from_user.is_bot:
+        await work(mf.track_fsub_request,STORE,event.chat.id,event.from_user.id,int(event.date.timestamp()))
+
+async def delreq_command(u,c):
+    if not admin(u):return
+    m=u.effective_message
+    if c.bot_data.get("delreq_running"):
+        await m.reply_text("⏳ Pending request reset already running.");return
+    c.bot_data["delreq_running"]=True
+    cutoff=time.time()
+    async def run():
+        try:
+            r=await mf.reset_fsub_requests(STORE,c.bot,cutoff)
+            msg=(f"✅ JOIN REQUEST RESET\n\nDeclined pending requests: {r['reset']}\nAlready resolved: {r['resolved']}\nFailed (kept for retry): {r['failed']}\nChannels without access: {r.get('unavailable_channels',0)}\n\nExisting channel members were not removed.")
+            if r["rate_limited"]:msg+="\nTelegram rate limit reached. Wait before running again."
+            msg+="\nOnly requests recorded by this bot can be reset."
+            await m.reply_text(msg)
+        except Exception:
+            LOG.warning("Pending join request reset interrupted")
+            await m.reply_text("⚠️ Reset interrupted. Run again to retry remaining tracked requests.")
+        finally:c.bot_data.pop("delreq_running",None)
+    try:
+        await m.reply_text("⏳ Resetting recorded pending Force Sub requests. Existing members will stay joined.")
+        c.application.create_task(run())
+    except BaseException:
+        c.bot_data.pop("delreq_running",None)
+        raise
+
 async def joined_channel(u,c):
     event=u.chat_member
     if not event:return
@@ -214,7 +244,10 @@ async def joined_channel(u,c):
     uid=member.user.id
     if member.user.is_bot:return
     policy=await work(mf.settings,STORE)
-    if not policy.get("fsub_enabled",True) or event.chat.id not in policy.get("fsub",[]):return
+    if event.chat.id not in policy.get("fsub",[]):return
+    try:await work(mf.clear_joined_request,STORE,event.chat.id,uid,int(event.date.timestamp()))
+    except Exception:LOG.warning("Join request record cleanup delayed")
+    if not policy.get("fsub_enabled",True):return
     pending=await work(STORE.state.find_one,{"_id":"join:"+str(uid),"expire_at":{"$gt":datetime.now(ZoneInfo("UTC"))}})
     if not pending:return
     target=pending["target"]
@@ -1523,7 +1556,7 @@ async def serve(app,base,secret):
         for attempt in range(5):
             try:
                 await app.bot.set_webhook(url=base+"/telegram",secret_token=secret,drop_pending_updates=False,
-                    allowed_updates=["message","callback_query","channel_post","pre_checkout_query","chat_member"])
+                    allowed_updates=["message","callback_query","channel_post","pre_checkout_query","chat_member","chat_join_request"])
                 break
             except Exception:
                 if attempt==4:raise RuntimeError("Webhook registration failed") from None
@@ -1551,6 +1584,8 @@ def main():
         app.add_handler(CommandHandler(names,handler))
     app.add_handler(CallbackQueryHandler(callback))
     app.add_handler(ChatMemberHandler(joined_channel,ChatMemberHandler.CHAT_MEMBER))
+    app.add_handler(ChatJoinRequestHandler(fsub_join_request))
+    app.add_handler(CommandHandler("delreq",delreq_command))
     app.add_handler(PreCheckoutQueryHandler(precheckout))
     async def post(u,c):
         if admin(u):await mp.command(STORE,u,c)

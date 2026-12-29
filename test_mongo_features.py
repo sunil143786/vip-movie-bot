@@ -8,6 +8,56 @@ from fresh_web import card
 from mongo_catalog import file_id
 
 class FeaturesTests(unittest.IsolatedAsyncioTestCase):
+    def test_track_only_configured_fsub_channels(self):
+        s=NS(state=Mock())
+        s.state.find_one.return_value={"fsub":[-1001]}
+        self.assertFalse(mf.track_fsub_request(s,-1002,7,100))
+        s.state.update_one.assert_not_called()
+        self.assertTrue(mf.track_fsub_request(s,-1001,7,100))
+        selector,change=s.state.update_one.call_args.args
+        self.assertEqual(selector,{"_id":"fsubreq:-1001:7"})
+        self.assertEqual(change["$set"]["uid"],7)
+        self.assertNotIn("invite_link",change["$set"])
+        mf.clear_joined_request(s,-1001,7,101)
+        s.state.delete_one.assert_called_once_with({"_id":"fsubreq:-1001:7","request_at":{"$lte":101}})
+
+    async def test_delreq_declines_pending_only_and_keeps_failures(self):
+        import sys
+        class BadRequest(Exception):pass
+        class RetryAfter(Exception):pass
+        class Cursor(list):
+            def sort(self,*a):return self
+            def limit(self,*a):return self
+        s=NS(state=Mock())
+        s.state.find_one.side_effect=lambda q,*a,**kw:{"fsub":[-1001,-1002]} if q["_id"]=="settings" else {"_id":q["_id"]}
+        rows=[{"_id":f"fsubreq:-1001:{uid}","channel":-1001,"uid":uid,"revision":str(uid)} for uid in (1,2,3)]
+        s.state.find.side_effect=[Cursor(rows),Cursor()]
+        bot=NS(id=99,get_chat_member=AsyncMock(side_effect=[NS(status="administrator",can_invite_users=True),NS(status="administrator",can_invite_users=False)]),decline_chat_join_request=AsyncMock(side_effect=[True,BadRequest("HIDE_REQUESTER_MISSING"),RuntimeError("Network")]),ban_chat_member=AsyncMock())
+        with patch.dict(sys.modules,{"telegram.error":NS(BadRequest=BadRequest,RetryAfter=RetryAfter)}),patch.object(mf.asyncio,"sleep",AsyncMock()):
+            r=await mf.reset_fsub_requests(s,bot,123)
+        self.assertEqual((r["reset"],r["resolved"],r["failed"],r["unavailable_channels"]),(1,1,1,1))
+        self.assertEqual(s.state.delete_one.call_count,2)
+        self.assertEqual(s.state.find.call_args_list[0].args[0]["channel"],{"$in":[-1001]})
+        self.assertEqual(s.state.find.call_args_list[0].args[0]["recorded_at"],{"$lte":123})
+        bot.ban_chat_member.assert_not_called()
+        self.assertEqual(bot.decline_chat_join_request.await_count,3)
+
+    async def test_delreq_stops_on_telegram_rate_limit(self):
+        import sys
+        class BadRequest(Exception):pass
+        class RetryAfter(Exception):pass
+        class Cursor(list):
+            def sort(self,*a):return self
+            def limit(self,*a):return self
+        s=NS(state=Mock())
+        s.state.find_one.return_value={"fsub":[-1001]}
+        s.state.find.return_value=Cursor([{"_id":"fsubreq:-1001:1","channel":-1001,"uid":1,"revision":"a"}])
+        bot=NS(id=99,get_chat_member=AsyncMock(return_value=NS(status="administrator",can_invite_users=True)),decline_chat_join_request=AsyncMock(side_effect=RetryAfter()))
+        with patch.dict(sys.modules,{"telegram.error":NS(BadRequest=BadRequest,RetryAfter=RetryAfter)}),patch.object(mf.asyncio,"sleep",AsyncMock()):
+            r=await mf.reset_fsub_requests(s,bot,123)
+        self.assertTrue(r["rate_limited"])
+        s.state.delete_one.assert_not_called()
+
     def test_automatic_verification_restore_once(self):
         s=NS(state=Mock())
         s.state.update_one.return_value.modified_count=1
