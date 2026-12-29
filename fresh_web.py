@@ -12,6 +12,7 @@ import time
 from collections import OrderedDict
 from urllib.parse import urlencode
 from mongo_catalog import is_mongo_id, mongo_filter
+from search_filters import FILTERS, filter_label
 
 PAGE=12
 MAX_THUMB=512*1024
@@ -29,8 +30,9 @@ def image_type(data):
     return None
 
 CSS=mongo_stream.PLAYER_CSS+"""
-a{color:inherit;text-decoration:none}.header-tools{display:flex;gap:8px;align-items:center}.header-link{font-size:12px;color:var(--gold);font-weight:750}.notice{border:1px solid #63502e;background:#171923;padding:13px;border-radius:12px;margin:12px 0;color:#e8ddc5;font-size:13px;line-height:1.5}.auth-notice{font-size:11px;margin:10px 0}.primary,.secondary,.button,.vip-button{display:inline-block;text-align:center;cursor:pointer}.button{border:0;background:linear-gradient(120deg,#f9d77c,#e7b54f);color:#17130c;border-radius:10px;padding:11px 14px;font-size:13px;font-weight:750}.button:hover{filter:brightness(1.05)}.auth{max-width:470px;margin:20px auto;border:1px solid #62502e;background:#101722;border-radius:16px;padding:20px}.auth input:not([type=hidden]),main form:not(.search):not(#auth) input:not([type=hidden]){min-width:0;max-width:100%;border:1px solid #455065;border-radius:9px;background:#151d2b;color:white;padding:11px;font:inherit}.auth form{display:grid;gap:12px}.auth label{font-weight:650;font-size:13px}.error{color:#ffadb0;font-size:13px}.small{font-size:12px;color:#aab6ca}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:12px;margin:18px 0}.details.item{padding:15px;border-radius:10px;background:#151c2b;border:1px solid #343a45}.nav{display:flex;justify-content:space-between;gap:10px;margin-top:20px}.file-actions a{display:block;text-align:center;min-height:34px;border-radius:7px;font-weight:750;padding:8px 3px;font-size:11px}.tile img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;z-index:1}.tile img[hidden]{display:none}.brand{text-decoration:none}.auth-switch{display:block;text-align:center}.profile-actions{display:grid;gap:10px}.profile-actions>a,.profile-actions>form>button{width:100%}.profile-actions button{font-weight:750}.catalog-empty{padding:30px 12px;text-align:center;color:#9faac1}.royal-access .secondary{color:#f4d58c;text-decoration:none}.royal-home .tile{display:grid;place-items:center}.royal-home .item h3{margin:0 0 5px}.royal-home .file-actions a{overflow-wrap:anywhere}.live-status.static{color:#f2d18e}.live-status.static:before{background:#f2d18e;animation:none}.royal-nav{grid-template-columns:repeat(3,minmax(0,1fr))}@media(min-width:650px){.royal-nav{grid-template-columns:repeat(6,minmax(0,1fr))}}.track{padding:12px;background:#101722;border:1px solid #343a45;border-radius:10px;margin:12px 0}.track audio{width:100%;margin-top:12px}.music-hero{background-image:url("/cinema/cover-music.webp")}.auth-title em{font-style:normal;color:var(--gold)}
+a{color:inherit;text-decoration:none}.header-tools{display:flex;gap:8px;align-items:center}.header-link{font-size:12px;color:var(--gold);font-weight:750}.notice{border:1px solid #63502e;background:#171923;padding:13px;border-radius:12px;margin:12px 0;color:#e8ddc5;font-size:13px;line-height:1.5}.auth-notice{font-size:11px;margin:10px 0}.primary,.secondary,.button,.vip-button{display:inline-block;text-align:center;cursor:pointer}.button{border:0;background:linear-gradient(120deg,#f9d77c,#e7b54f);color:#17130c;border-radius:10px;padding:11px 14px;font-size:13px;font-weight:750}.button:hover{filter:brightness(1.05)}.auth{max-width:470px;margin:20px auto;border:1px solid #62502e;background:#101722;border-radius:16px;padding:20px}.auth input:not([type=hidden]),main form:not(.search):not(#auth) input:not([type=hidden]){min-width:0;max-width:100%;border:1px solid #455065;border-radius:9px;background:#151d2b;color:white;padding:11px;font:inherit}.auth form{display:grid;gap:12px}.auth label{font-weight:650;font-size:13px}.error{color:#ffadb0;font-size:13px}.small{font-size:12px;color:#aab6ca}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:12px;margin:18px 0}.details.item{padding:15px;border-radius:10px;background:#151c2b;border:1px solid #343a45}.nav{display:flex;justify-content:space-between;gap:10px;margin-top:20px}.file-actions a{display:block;text-align:center;min-height:34px;border-radius:7px;font-weight:750;padding:8px 3px;font-size:11px}.tile img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;z-index:1}.tile img[hidden]{display:none}.brand{text-decoration:none}.auth-switch{display:block;text-align:center}.profile-actions{display:grid;gap:10px}.profile-actions>a,.profile-actions>form>button{width:100%}.profile-actions button{font-weight:750}.catalog-empty{padding:30px 12px;text-align:center;color:#9faac1}.royal-access .secondary{color:#f4d58c;text-decoration:none}.royal-home .tile{display:grid;place-items:center}.royal-home .item h3{margin:0 0 5px}.royal-home .file-actions a{overflow-wrap:anywhere}.live-status.static{color:#f2d18e}.live-status.static:before{background:#f2d18e;animation:none}.royal-nav{grid-template-columns:repeat(3,minmax(0,1fr))}@media(min-width:650px){.royal-nav{grid-template-columns:repeat(6,minmax(0,1fr))}}.track{padding:12px;background:#101722;border:1px solid #343a45;border-radius:10px;margin:12px 0}.track audio{width:100%;margin-top:12px}.music-hero{background-image:url("/cinema/cover-music.webp")}.auth-title em{font-style:normal;color:var(--gold)}.catalogue-filters{display:grid;grid-template-columns:repeat(auto-fit,minmax(115px,1fr));gap:8px;margin:14px 0;align-items:end}.catalogue-filters label{display:grid;gap:5px;font-size:12px;color:#e8d4a2}.catalogue-filters select,.music-controls select{width:100%;min-width:0;color:#f4e8c7;background:#181f2d;border:1px solid #76623b;border-radius:9px;padding:9px;font:inherit}.version-choice[hidden]{display:none}.version-panel{margin:16px 0}.music-controls{display:flex;gap:8px;align-items:center;margin:14px 0;flex-wrap:wrap}.music-controls select{width:auto;max-width:100%}.song-row{display:flex;align-items:center;gap:12px;padding:12px;border:1px solid #3a3d45;border-radius:12px;background:#151c2b;margin:8px 0}.song-row .song-info{flex:1;min-width:0;overflow-wrap:anywhere}.song-row .button{flex-shrink:0}.music-now{position:sticky;bottom:8px;background:#151c2b;border:1px solid #b99a52;padding:14px;border-radius:14px;z-index:5;margin:16px 0;box-shadow:0 8px 25px #0008}.music-now[hidden]{display:none}.music-now audio{width:100%;margin-top:8px}
 """
+MUSIC_SCRIPT='''<script>(()=>{const form=document.getElementById("music-search"),lang=document.getElementById("music-language"),results=document.getElementById("music-results"),status=document.getElementById("music-status"),audio=document.getElementById("music-audio"),now=document.getElementById("music-now");let mode=new URLSearchParams(location.search).get("mode")==="trending"?"trending":"latest",serial=0,controller;function active(){document.querySelectorAll(".music-mode").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.mode===mode)));}active();const official=document.getElementById("official-music");official.addEventListener("click",()=>{official.href="https://www.youtube.com/results?"+new URLSearchParams({search_query:[form.elements.q.value,lang.value,"music"].filter(Boolean).join(" ")});});async function load(url){const seq=++serial;if(controller)controller.abort();controller=new AbortController();const u=new URL(url,location.href);u.searchParams.set("partial","1");status.textContent="Loading…";try{const r=await fetch(u,{signal:controller.signal,credentials:"same-origin"});if(!r.ok||r.redirected)throw Error();const html=await r.text();if(seq!==serial)return;results.innerHTML=html;u.searchParams.delete("partial");history.replaceState(null,"",u);status.textContent="";}catch(e){if(seq===serial&&e.name!=="AbortError")status.textContent="Unable to load. Try again."}}function search(){const p=new URLSearchParams({q:form.elements.q.value,language:lang.value,mode});load("/cinema/music?"+p)}form.addEventListener("submit",e=>{e.preventDefault();search()});lang.addEventListener("change",search);document.querySelectorAll(".music-mode").forEach(b=>b.addEventListener("click",()=>{mode=b.dataset.mode;active();search()}));results.addEventListener("click",e=>{const page=e.target.closest(".music-page");if(page){e.preventDefault();load(page.href);return;}const b=e.target.closest(".song-play");if(!b)return;document.getElementById("music-title").textContent=b.dataset.title;document.getElementById("music-artist").textContent=b.dataset.artist;now.hidden=false;if(audio.getAttribute("src")!==b.dataset.src)audio.src=b.dataset.src;audio.play().catch(()=>{status.textContent="Tap play to start audio.";});if("mediaSession" in navigator&&"MediaMetadata" in window){navigator.mediaSession.metadata=new MediaMetadata({title:b.dataset.title,artist:b.dataset.artist});}});})();</script>'''
 NOTICE="Database update: Old Neon website accounts are no longer active on this website. Purane users: Create New Account par jaakar new username aur password banayein. Old VIP access is not transferred automatically. Old records have not been deleted; contact support for previous VIP."
 def page(body,user=None,owner=False):
     from mongo_owner import OWNER_ID
@@ -115,6 +117,31 @@ def related_media(store,doc):
         elif key[0]=="episode" and candidate[:3]==key[:3]:episodes.append(row)
     episodes.sort(key=lambda r:series_tags(r["name"])[1])
     return variants[:12],episodes[:20]
+def catalogue_selections(params):
+    return {field:params.get(field,"all") for field,_,values in FILTERS.values()
+            if params.get(field,"all") in values and params.get(field,"all")!="all"}
+
+def catalogue_filter_form(query,mode,selections):
+    controls=[]
+    for key in ("lg","ql","yr","sn","ep"):
+        field,label,values=FILTERS[key]
+        options="".join(f'<option value="{esc(v)}"{" selected" if selections.get(field,"all")==v else ""}>{esc(filter_label(key,v))}</option>' for v in values)
+        controls.append(f'<label>{esc(label)}<select name="{field}">{options}</select></label>')
+    reset="/cinema?"+urlencode({"q":query,"mode":mode})+"#catalogue"
+    return f'<form class="catalogue-filters" action="/cinema#catalogue"><input type="hidden" name="q" value="{esc(query)}"><input type="hidden" name="mode" value="{esc(mode)}">'+"".join(controls)+f'<button class="button">Apply</button><a class="secondary" href="{esc(reset)}">Reset</a></form>'
+
+def versions_panel(doc,variants):
+    rows=[doc]+[r for r in variants if r["_id"]!=doc["_id"]]
+    options=set();cards=[]
+    for r in rows:
+        quality,languages=media_labels(r["name"])
+        options.update(languages)
+        label=" · ".join(filter(None,[quality or "Original file",", ".join(languages) or "Language not specified","VIP" if r.get("access")=="vip" else ""]))
+        cards.append(f'<a class="version-choice secondary" data-language="{esc("|".join(languages))}" data-quality="{esc(quality or "")}" href="/cinema/details/{r["_id"]}">{esc(label)}{" ✓" if r["_id"]==doc["_id"] else ""}</a>')
+    langs='<option value="">All languages</option>'+''.join(f'<option>{esc(x)}</option>' for x in sorted(options))
+    qualities='<option value="">All qualities</option>'+''.join(f'<option>{esc(x)}</option>' for x in sorted({media_labels(r["name"])[0] for r in rows if media_labels(r["name"])[0]}))
+    return '<section class="version-panel"><h2>Choose quality / language</h2><div class="catalogue-filters"><label>Language<select id="version-language">'+langs+'</select></label><label>Quality<select id="version-quality">'+qualities+'</select></label></div><div class="profile-actions">'+''.join(cards)+'</div><p id="version-empty" hidden>No files match these filters.</p></section><script>(()=>{const l=document.getElementById("version-language"),q=document.getElementById("version-quality"),rows=[...document.querySelectorAll(".version-choice")];function filter(){let count=0;for(const row of rows){row.hidden=!!((l.value&&!row.dataset.language.split("|").includes(l.value))||(q.value&&row.dataset.quality!==q.value));if(!row.hidden)count++;}document.getElementById("version-empty").hidden=count>0;}l.addEventListener("change",filter);q.addEventListener("change",filter);})();</script>'
+
 def card(row,botname,stream=False):
     ident=row["_id"]
     name=esc(row.get("name","Untitled"))
@@ -241,7 +268,8 @@ def register_routes(server,store,bot,base,stream=None):
         if mode not in ("latest","trending","continue","history","watchlist"):mode="latest"
         try:p=max(1,min(1000,int(req.query.get("p","1"))))
         except ValueError:p=1
-        match=mongo_filter("all",query,{},True)
+        selections=catalogue_selections(req.query)
+        match=mongo_filter("all",query,selections,True)
         projection={"name":1,"access":1,"thumbnail_file_id":1,"kind":1,"file_size":1}
         def fetch():
             if mode in ("continue","history","watchlist"):
@@ -269,30 +297,52 @@ def register_routes(server,store,bot,base,stream=None):
         logout_control=owner_logout(member) if is_owner else '<form method="post" action="/cinema/logout"><button class="secondary">↪ LOG OUT</button></form>'
         heading="Search results" if query else {"latest":"Latest uploads","trending":"Trending movies","continue":"Continue watching","history":"Download history","watchlist":"Your watchlist"}[mode]
         body=f'<section class="royal-home"><section class="royal-hero"><div class="royal-hero-copy"><p class="eyebrow">WELCOME BACK, {("OWNER" if is_owner else esc(user.upper()))}</p><h1>Unlimited <em>Entertainment.</em></h1><p>Movies, series &amp; music. No Telegram required for supported browser media.</p><a class="primary royal-cta" href="#catalogue">▶ Explore Movies</a></div></section><div class="library-live royal-live"><span class="live-status static">CATALOGUE</span><div class="library-count"><span>Movies &amp; series files:</span><strong>{catalogue_count[1]:,}</strong></div></div><form class="search royal-search" action="/cinema" role="search"><span aria-hidden="true">⌕</span><input name="q" value="{esc(query)}" placeholder="Search movie or series" maxlength="150" aria-label="Search"><button>FIND</button></form><nav class="royal-nav" aria-label="Cinema navigation">{nav}</nav><section class="royal-access"><div class="hero-bottom"><span class="muted">Your access</span><strong>{access}</strong></div>{verify_control}<a class="secondary" href="/cinema/coming">🗓 COMING SOON</a></section><div class="section-title" id="catalogue"><h2>{heading}</h2><div class="section-tools"><a class="text-button" href="/cinema?mode=trending">↗ Trending</a><a class="text-button" href="/cinema">↻ Refresh</a></div></div>'
+        body+=catalogue_filter_form(query,mode,selections)
         if mode=="history":body+='<p class="small">Requested downloads, not confirmed completions.</p>'
         if mode=="continue":body+='<p class="small">Previously opened movies. Playback position is not stored.</p>'
         stream_enabled,_=mf.stream_policy(policy)
         body+='<div class="results">'+''.join(card(r,bot.username,bool(stream_enabled and stream and mongo_stream.mtproto_configured())) for r in rows[:PAGE])+'</div>' if rows else '<p class="catalogue-empty">No results yet.</p>'
-        path=lambda n:"/cinema?"+urlencode({"q":query,"mode":mode,"p":n})
+        path=lambda n:"/cinema?"+urlencode({"q":query,"mode":mode,"p":n,**selections})
         body+='<nav class="nav">'+(f'<a class="button" href="{esc(path(p-1))}">Previous</a>' if p>1 else '<span></span>')+(f'<a class="button" href="{esc(path(p+1))}">Load more ↓</a>' if len(rows)>PAGE and p<1000 else '')+'</nav><details class="royal-settings"><summary>App &amp; account options</summary><div class="profile-actions"><a class="secondary" href="/cinema/profile">My Account</a><a class="secondary" href="https://github.com/sunil143786/vip-movie-bot/releases/download/jk-cinema-android-v1.0/JK-Cinema.apk">↓ DOWNLOAD ANDROID APP</a>'+logout_control+'</div></details></section>'
         return response(body,user)
     async def music_page(req):
         user,_=await account(req)
         query=req.query.get("q","").strip()[:100]
+        language=req.query.get("language","")
+        if language not in ("Hindi","Bhojpuri","Punjabi","Tamil","Telugu","Marathi","Bengali","English","Other"):language=""
+        mode=req.query.get("mode","latest")
+        if mode not in ("latest","trending"):mode="latest"
         music=store.db["music_"+store.files.name.removeprefix("files_")]
-        match={"$or":[{"title":{"$regex":re.escape(query),"$options":"i"}},{"artist":{"$regex":re.escape(query),"$options":"i"}}]} if query else {}
+        clauses=[]
+        if query:clauses.append({"$or":[{key:{"$regex":re.escape(query),"$options":"i"}} for key in ("title","artist","name")]})
+        if language:
+            tagged={"language":language}
+            if language!="Other":
+                literal={"$regex":r"(^|[^a-zA-Z])"+re.escape(language)+r"([^a-zA-Z]|$)","$options":"i"}
+                clauses.append({"$or":[tagged,{"title":literal},{"name":literal}]})
+            else:clauses.append({"$or":[tagged,{"language":{"$exists":False}}]})
+        if mode=="trending":clauses.append({"plays":{"$gt":0}})
+        match={"$and":clauses} if clauses else {}
         try:p=max(1,min(1000,int(req.query.get("p",1))))
         except ValueError:p=1
-        rows=await db(lambda:list(music.find(match,{"title":1,"artist":1}).sort("created",-1).skip((p-1)*PAGE).limit(PAGE+1).max_time_ms(3000)))
-        body='<section class="royal-home"><section class="royal-hero music-hero"><div class="royal-hero-copy"><p class="eyebrow">JK MUSIC</p><h1>Feel the <em>Music.</em></h1><p>Listen to authorized audio from the JK library.</p><a class="primary royal-cta" href="/cinema">← Movies</a></div></section>'
-        body+=f'<form class="search royal-search" action="/cinema/music"><span>⌕</span><input name="q" value="{esc(query)}" placeholder="Search songs or artist"><button>FIND</button></form>'
-        if not stream or not mongo_stream.mtproto_configured():body+='<p class="notice">Audio streaming is not configured.</p>'
-        else:
-            for r in rows[:PAGE]:
-                body+=f'<article class="track"><b>{esc(r["title"])}</b><p class="small">{esc(r.get("artist",""))}</p><audio controls preload="none" src="/cinema/music/audio/{r["_id"]}"></audio></article>'
-        if not rows:body+='<p class="catalogue-empty">No songs uploaded yet.</p>'
-        if p>1:body+=f'<a class="button" href="/cinema/music?{esc(urlencode({"q":query,"p":p-1}))}">Previous</a> '
-        if len(rows)>PAGE:body+=f'<a class="button" href="/cinema/music?{esc(urlencode({"q":query,"p":p+1}))}">Load more</a>'
+        rows=await db(lambda:list(music.find(match,{"title":1,"artist":1,"name":1}).sort("created" if mode=="latest" else "plays",-1).skip((p-1)*PAGE).limit(PAGE+1).max_time_ms(3000)))
+        enabled=bool(stream and mongo_stream.mtproto_configured())
+        results=""
+        if not enabled:results+='<p class="notice">Audio streaming is not configured.</p>'
+        for r in rows[:PAGE]:
+            title=esc(r.get("title") or r.get("name") or "Untitled")
+            artist=esc(r.get("artist") or "")
+            if not is_mongo_id(r.get("_id")):continue
+            play=f'<button type="button" class="button song-play" data-src="/cinema/music/audio/{r["_id"]}" data-title="{title}" data-artist="{artist}">▶ Play</button>' if enabled else ""
+            results+=f'<article class="song-row"><div class="song-info"><b>{title}</b><p class="small">{artist}</p></div>{play}</article>'
+        if not rows:results+='<p class="catalogue-empty">'+("No matching songs." if query or language else "No trending library songs yet." if mode=="trending" else "No songs uploaded yet.")+'</p>'
+        def link(n):return "/cinema/music?"+urlencode({"q":query,"language":language,"mode":mode,"p":n})
+        results+='<nav class="nav">'+(f'<a class="button music-page" href="{esc(link(p-1))}">Previous</a>' if p>1 else '<span></span>')+(f'<a class="button music-page" href="{esc(link(p+1))}">Load more</a>' if len(rows)>PAGE and p<1000 else '')+'</nav>'
+        if req.query.get("partial")=="1":return web.Response(text=results,content_type="text/html",headers={"Cache-Control":"no-store","X-Content-Type-Options":"nosniff"})
+        options='<option value="">All languages</option>'+''.join(f'<option{" selected" if x==language else ""}>{x}</option>' for x in ("Hindi","Bhojpuri","Punjabi","Tamil","Telugu","Marathi","Bengali","English","Other"))
+        body='<section class="royal-home"><section class="royal-hero music-hero"><div class="royal-hero-copy"><p class="eyebrow">JK MUSIC ZONE</p><h1>Feel the <em>Music.</em></h1><p>Your music library.</p><a class="primary royal-cta" href="/cinema">← Movies</a></div></section>'
+        body+=f'<form id="music-search" class="search royal-search" action="/cinema/music"><span>⌕</span><input name="q" value="{esc(query)}" maxlength="100" placeholder="Search songs or artist"><button>FIND</button></form><div class="music-controls"><button type="button" class="button music-mode" data-mode="latest">♫ Library</button><button type="button" class="button music-mode" data-mode="trending">↗ Trending</button><select id="music-language" aria-label="Language">{options}</select><a class="secondary" id="official-music" href="https://www.youtube.com/results?search_query=music" target="_blank" rel="noopener noreferrer">Search on YouTube ↗</a></div><p class="small" id="music-status" role="status"></p><div id="music-results">{results}</div><section class="music-now" id="music-now" hidden><strong id="music-title"></strong><p class="small" id="music-artist"></p><audio id="music-audio" controls preload="none"></audio></section>'
+        body+=MUSIC_SCRIPT
         return response(body+'</section>',user)
     async def music_audio(req):
         if not stream or not mongo_stream.mtproto_configured():raise web.HTTPServiceUnavailable()
@@ -304,7 +354,11 @@ def register_routes(server,store,bot,base,stream=None):
             row=await db(store.db["music_"+store.files.name.removeprefix("files_")].find_one,{"_id":int(ident)},max_time_ms=3000)
             if not row or not mongo_stream.media_type(row["name"],"audio") or not isinstance(row["file_size"],int) or not 0<row["file_size"]<=100*1024**2:raise web.HTTPNotFound()
             return row["name"],row["file_id"],"audio",row["file_size"]
-        return await stream.transfer(req,authorize)
+        result=await stream.transfer(req,authorize)
+        if req.method=="GET" and result.status in (200,206) and (not req.headers.get("Range") or req.headers.get("Range","").startswith("bytes=0-")):
+            try:await db(store.db["music_"+store.files.name.removeprefix("files_")].update_one,{"_id":int(req.match_info["ident"])},{"$inc":{"plays":1}})
+            except Exception:pass
+        return result
     def owner_logout(row):
         return f'<form method="post" action="/cinema/owner"><input type="hidden" name="csrf" value="{esc(row["owner_csrf"])}"><input type="hidden" name="action" value="logout"><button class="secondary">↪ LOG OUT</button></form>'
     async def profile(req):
@@ -410,13 +464,7 @@ def register_routes(server,store,bot,base,stream=None):
         body='<h1>'+esc(doc["name"])+'</h1>'+card(doc,bot.username,bool(mf.stream_policy(policy)[0] and stream and mongo_stream.mtproto_configured()))
         try:variants,episodes=await db(related_media,store,doc)
         except Exception:variants,episodes=[],[]
-        if variants:
-            body+='<h2>Choose quality / language</h2><div class="profile-actions">'
-            for r in variants:
-                quality,languages=media_labels(r["name"])
-                label=" · ".join(filter(None,[quality,", ".join(languages),"VIP" if r.get("access")=="vip" else ""]))
-                body+=f'<a class="button" href="/cinema/details/{r["_id"]}">{esc(label or r["name"][:60])}</a>'
-            body+='</div>'
+        body+=versions_panel(doc,variants)
         if episodes:
             body+='<h2>Episodes</h2><div class="profile-actions">'
             for r in episodes:
