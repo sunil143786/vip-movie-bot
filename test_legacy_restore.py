@@ -87,6 +87,31 @@ class RestoreTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(r.headers["Location"],"/cinema/login")
             self.assertFalse(accounts.delete_one.called)
 
+    async def test_verification_guide_and_vip_bypass(self):
+        import time
+        app=web.Application();store=test_store()
+        store.state.find_one.return_value={"verify_enabled":True,"verify_hours":12}
+        with patch.dict(sys.modules,fake_pymongo()):
+            register_routes(app,store,NS(username="example_bot"),"https://example.test")
+        async with TestClient(TestServer(app)) as client:
+            headers={"Cookie":"jk_cinema_new_session="+"a"*64}
+            r=await client.get("/cinema/verify",headers=headers)
+            body=await r.text()
+            self.assertIn("HOW TO VERIFY",body)
+            self.assertIn("12 hours",body)
+            self.assertIn("/cinema/verification-guide.mp4",body)
+            r=await client.get("/cinema/verification-guide.mp4",headers={"Range":"bytes=0-31"})
+            self.assertEqual(r.status,206)
+            self.assertIn("video/mp4",r.headers["Content-Type"])
+            self.assertEqual(len(await r.read()),32)
+            r=await client.get("/cinema",headers=headers)
+            self.assertIn("VERIFY FREE ACCESS",await r.text())
+            store.db["web_accounts_123"].find_one.return_value={"vip_expiry":int(time.time())+600}
+            r=await client.get("/cinema/verify",headers=headers)
+            self.assertNotIn("HOW TO VERIFY",await r.text())
+            r=await client.get("/cinema",headers=headers)
+            self.assertNotIn("VERIFY FREE ACCESS",await r.text())
+
     async def test_payment_plan_and_owner_login(self):
         app=web.Application();store=test_store()
         store.state.find_one.return_value={"web_qr_file_id":"abc","web_qr_enabled":True}
