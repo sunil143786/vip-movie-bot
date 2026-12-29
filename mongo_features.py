@@ -139,11 +139,22 @@ def vip_reminder_rows(store,limit=15):
     return list(store.members.find({"expiry":{"$gt":at,"$lte":at+86400},"$expr":{"$ne":[{"$ifNull":["$reminded_expiry",0]},"$expiry"]}},{"expiry":1}).sort("expiry",1).limit(limit).max_time_ms(3000))
 def claim_reminder(store,uid,expiry):
     return bool(store.members.update_one({"_id":uid,"expiry":expiry,"reminded_expiry":{"$ne":expiry}},{"$set":{"reminded_expiry":expiry}}).modified_count)
+def restore_verification_defaults(store):
+    """One-time restore after the Mongo migration, with explicit admin changes preserved thereafter."""
+    if not os.getenv("SOFTURL_API","").strip():
+        return False
+    result=store.state.update_one(
+        {"_id":"settings","verification_restore_v1":{"$ne":True}},
+        [{"$set":{"verify_enabled":True,"verify_hours":{"$ifNull":["$verify_hours",12]},
+                  "web_free_mode":False,"verification_restore_v1":True}}])
+    return bool(result.modified_count)
+
 def setup(store):
-    # Add indexes only, never delete old/new data.
+    # Restore verification once; keep later owner settings and never delete data.
     store.state.create_index("expire_at",expireAfterSeconds=0)
     store.members.create_index("expiry")
     store.state.create_index("charge",unique=True,partialFilterExpression={"charge":{"$type":"string"}})
+    restore_verification_defaults(store)
 # Original six plan defaults recovered from price_settings.py in the old bot.
 PLANS=(("week","7 days",7,9,10),("month","1 month",30,29,30),
        ("2month","2 months",60,59,60),("quarter","3 months",90,79,80),
