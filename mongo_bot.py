@@ -292,8 +292,7 @@ async def submit_receipt(u,c,value):
         await m.reply_text("This UTR was already submitted or is invalid. Check Payment Status or contact support.",reply_markup=markup([[btn("📋 MY RECEIPTS","pay:history")]]));return
     c.user_data.pop("receipt_until",None)
     if quote.get("source")=="bot_qr":await work(mf.clear_bot_quote,STORE,uid,quote["quote_id"])
-    try:await c.bot.send_message(ADMIN,f"🧾 Bot ₹{quote['price']} receipt • {quote['days']} days\nUser: {uid}\nUTR: {value}\nConfirm actual received funds, date and amount before approval.",reply_markup=markup([[btn("✅ APPROVE","pay:approve:"+key,style="success"),btn("❌ REJECT","pay:reject:"+key,style="danger")]]))
-    except Exception:LOG.warning("Receipt saved; owner notification failed")
+    await mf.notify_receipt(c.bot,ADMIN,key,quote,value,uid)
     await m.reply_text("✅ Receipt submitted • Pending verification. VIP activates only after the owner confirms payment.",reply_markup=markup([[btn("📋 PAYMENT STATUS","pay:history"),btn("💬 PAYMENT HELP","pay:help")],back_panel("plans")]))
 
 async def payment_help(u,c):
@@ -301,8 +300,12 @@ async def payment_help(u,c):
     await panel(u,c,"💳 𝐉𝐊 • 𝐏𝐀𝐘𝐌𝐄𝐍𝐓 𝐇𝐄𝐋𝐏\n━━━━━━━━━━━━━━━━\n⭐ Choose Stars and complete the invoice for new bot VIP.\n🧾 Already paid earlier? Submit the real receipt for manual review.\n👑 Check My VIP for activation or expiry.\nIf payment is deducted but activation fails, contact the owner with the receipt. Never share your PIN or OTP.",[[btn("⭐ TELEGRAM STARS","pay:plans",style="success"),btn("👑 MY VIP","vipstatus")],[btn("🧾 PREVIOUS RECEIPT","pay:receipt"),btn("📋 STATUS","pay:history")],[btn("💬 CONTACT OWNER","support",style="success")],back_panel("plans")])
 
 async def payments_callback(u,c,d):
-    if u.effective_chat.type!="private":return
     uid=u.effective_user.id
+    approval=d.startswith(("pay:approve:","pay:reject:","pay:webapprove:","pay:webreject:"))
+    chat=u.effective_chat
+    approver=mf.can_approve_payment(uid,chat.type,chat.id,ADMIN)
+    if approval and not approver:return
+    if chat.type!="private" and not (approval and approver):return
     if d=="pay:plans":await stars_menu(u,c)
     elif d=="pay:rupees":await rupee_menu(u,c)
     elif d.startswith("pay:qr:"):await bot_qr_checkout(u,c,d.split(":")[-1])
@@ -331,7 +334,7 @@ async def payments_callback(u,c,d):
         if not order:await u.effective_message.reply_text("Plan unavailable. Contact Payment Help.");return
         payload,price,days=order
         await c.bot.send_invoice(chat_id=uid,title=f"JK VIP • {days} days",description="One-time VIP purchase. No automatic renewal.",payload=payload,currency="XTR",prices=[LabeledPrice(f"{days}-day VIP",price)],provider_token="",start_parameter="vip")
-    elif d.startswith(("pay:approve:","pay:reject:","pay:webapprove:","pay:webreject:")) and admin(u):
+    elif approval and approver:
         action,key=d.split(":",2)[1:]
         if not re.fullmatch(r"utr:[a-f0-9]{24}",key):return
         website=action.startswith("web")
@@ -340,7 +343,11 @@ async def payments_callback(u,c,d):
         # Old approval messages had no scope. Do not approve a website receipt
         # from a bot-receipt button; use /webpayments to refresh old buttons.
         ok=await work(mf.approve_utr if approve else mf.reject_utr,STORE,key,website)
-        await u.effective_message.reply_text("✅ Payment "+("approved" if approve else "rejected") if ok else "Request already processed or missing.")
+        label="Website VIP" if website else "Bot VIP"
+        if ok and u.callback_query:
+            try:await u.callback_query.edit_message_reply_markup(reply_markup=None)
+            except Exception:pass
+        await u.effective_message.reply_text("✅ "+label+" payment "+("approved" if approve else "rejected") if ok else "Request already processed or missing. Use the correct payment list.")
         if ok and row and "uid" in row:
             try:await c.bot.send_message(row["uid"],"✅ Your VIP payment was approved." if approve else "Payment receipt rejected. Contact support.")
             except Exception:pass
@@ -401,7 +408,7 @@ async def set_payment_qr(u,c):
     await m.reply_text("Website QR saved. Checkout disabled until you preview with /paymentqr and explicitly enable /webcheckout on.")
 
 async def pending_receipts(u,c,website=False):
-    if not admin(u):return
+    if not admin(u) or u.effective_chat.type!="private":return
     rows=await work(lambda:list(STORE.state.find({"_id":{"$regex":"^utr:"},"status":"pending",**mf.receipt_scope(website)}).sort("created",-1).limit(15)))
     for row in rows:
         await u.effective_message.reply_text(f"🧾 ₹{row['price']} • {row['days']} days • {row.get('uid',row.get('web_user'))}\nUTR: {row['utr']}\nVerify actual received funds first.",reply_markup=markup([[btn("✅ APPROVE",("pay:webapprove:" if website else "pay:approve:")+row["_id"],style="success"),btn("❌ REJECT",("pay:webreject:" if website else "pay:reject:")+row["_id"],style="danger")]]))
