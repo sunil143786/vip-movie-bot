@@ -74,8 +74,11 @@ def configured():
     return not configuration_issue()
 
 
+AUDIO_TYPES={".mp3":"audio/mpeg",".m4a":"audio/mp4",".ogg":"audio/ogg",".wav":"audio/wav",".flac":"audio/flac"}
+
 def media_type(name,kind):
     suffix=os.path.splitext((name or "").strip())[1].casefold()
+    if kind=="audio":return AUDIO_TYPES.get(suffix)
     return VIDEO_TYPES.get(suffix) or ("video/mp4" if kind=="video" else None)
 
 
@@ -128,7 +131,7 @@ def media_headers(name,kind,size,start,end,partial,attachment=False):
         "X-Robots-Tag":"noindex, nofollow",
     }
     # The ASCII filename fallback is fixed, never include untrusted extension data.
-    ext=next((ext for ext,typ in VIDEO_TYPES.items() if typ==mime),".bin")
+    ext=next((ext for ext,typ in {**VIDEO_TYPES,**AUDIO_TYPES}.items() if typ==mime),".bin")
     headers["Content-Disposition"]=("attachment" if attachment else "inline")+f"; filename=\"media{ext}\"; filename*=UTF-8''"+quote(filename,safe="")
     if partial:
         headers["Content-Range"]=f"bytes {start}-{end}/{size}"
@@ -263,7 +266,7 @@ class PersistentMediaReader:
         from pyrogram import raw
         from pyrogram.file_id import FileId,FileType
         decoded=FileId.decode(file_id)
-        if decoded.dc_id not in range(1,6) or decoded.file_type not in (FileType.VIDEO,FileType.DOCUMENT,FileType.ANIMATION,FileType.DOCUMENT_AS_FILE):
+        if decoded.dc_id not in range(1,6) or decoded.file_type not in (FileType.VIDEO,FileType.DOCUMENT,FileType.ANIMATION,FileType.DOCUMENT_AS_FILE,FileType.AUDIO):
             async for chunk in self.client.stream_media(file_id,offset=offset,limit=limit):
                 yield chunk
             return

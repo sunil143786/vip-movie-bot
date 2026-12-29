@@ -9,13 +9,15 @@ import mongo_stream
 import mongo_reels
 import mongo_owner
 import mongo_group
+import koyeb_deploy
+from collections import deque
 import time
 from urllib.parse import urlparse
 from html import escape
 from datetime import datetime
 from zoneinfo import ZoneInfo
 from search_filters import FILTERS, filter_label
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, LabeledPrice
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, LabeledPrice, BotCommand, BotCommandScopeChat, BotCommandScopeAllPrivateChats, BotCommandScopeAllGroupChats
 from telegram.error import BadRequest, Forbidden, RetryAfter
 from telegram.ext import Application, CommandHandler, CallbackQueryHandler, MessageHandler, PreCheckoutQueryHandler, filters
 from fresh_store import Store
@@ -23,6 +25,37 @@ from index_wizard import classify_message, parse_reference, message_id
 from history_index import history_worker, thumbnail_file_id
 
 LOG=logging.getLogger("jk")
+RECENT_ERRORS=deque(maxlen=50)
+class SafeErrorBuffer(logging.Handler):
+    def emit(self,record):
+        kind=type(record.exc_info[1]).__name__ if record.exc_info and record.exc_info[1] else "Warning/Error"
+        RECENT_ERRORS.append(f"{datetime.now(ZoneInfo('Asia/Kolkata')):%H:%M:%S} IST | {record.levelname} | {record.funcName} | {kind}")
+logging.getLogger().addHandler(SafeErrorBuffer(level=logging.WARNING))
+MEMBER_COMMANDS=[
+    ("start","Main menu"),("search","Find movie or series"),("plans","VIP payment methods"),
+    ("vipstatus","My VIP status"),("verify","Verify free access"),("trial","5-minute free trial"),
+    ("refer","Refer and earn"),("redeem","Redeem coupon"),("request","Request a movie"),
+    ("requests","My requests"),("reel","Reels tools"),("website","JK Cinema website"),
+    ("app","Cinema Android app"),("paymentstatus","Previous payment status"),("paysupport","Payment help"),
+    ("support","Contact support"),("features","Features"),("advanced","Advanced features"),
+    ("about","About JK Cinema"),("myid","Your Telegram ID"),("commands","All available commands")]
+ADMIN_COMMANDS=[
+    ("admin","Admin panel"),("deploy","Confirm Koyeb redeploy"),("logs","Recent safe error logs"),
+    ("load","Live load"),("status","MongoDB and index status"),("speed","DB health latency"),
+    ("index","Start channel index"),("indexstatus","Index status"),("indexpause","Pause index"),
+    ("indexresume","Resume index"),("indexstop","Stop index"),("channels","Index channels"),
+    ("channelremove","Disable index source"),("autoindexon","Enable new file indexing"),("autoindexoff","Pause new file indexing"),
+    ("addvip","Grant VIP: user ID and days"),("removevip","Remove VIP"),("members","Membership counts"),
+    ("payments","Pending payment approvals"),("setstars","Configure monthly Stars price"),("paymentqr","Preview website QR"),
+    ("webcheckout","Website QR checkout on/off"),("ownerpasscode","Set website owner passcode"),
+    ("webmembers","Website members"),("webvip","Grant website VIP"),("webremovevip","Remove website VIP"),
+    ("verifyon","Enable verification"),("verifyoff","Disable verification"),("verifystatus","Verification status"),
+    ("maintenanceon","Enable maintenance"),("maintenanceoff","Disable maintenance"),
+    ("ban","Ban user"),("unban","Unban user"),("fsubadd","Force subscription channel"),
+    ("fsubremove","Remove required channel"),("coupon","Create coupon"),("requestdone","Complete request"),
+    ("setwelcome","Set welcome message"),("resetwelcome","Reset welcome"),("setcaption","Set file caption"),("resetcaption","Reset file caption")]
+GROUP_COMMANDS=[("search","Find movie or series"),("groupguard","Group moderation controls"),("groupbad","Blocked words"),("grouptop","Top members"),("groupinactive","Observed inactive members"),("groupmod","Warn, mute, ban or unban"),("help","Commands")]
+
 ADMIN=int(os.environ["ADMIN_ID"])
 STORE=None
 STREAM=None
@@ -263,6 +296,18 @@ async def payment_qr(u,c):
     try:await u.effective_message.reply_photo(fid,caption="Website BharatPe QR • Admin preview only.\nCheckout: "+("ON" if enabled else "OFF")+"\nConfirm the displayed recipient before enabling.",protect_content=True)
     except Exception:await u.effective_message.reply_text("QR unavailable. Send the current QR photo with caption /setpaymentqr.")
 
+async def add_music(u,c):
+    if not admin(u):return
+    m=u.effective_message;audio=m.audio
+    if not audio or getattr(m,"has_protected_content",False):return
+    name=audio.file_name or (audio.title or "Track")+".mp3"
+    if not mongo_stream.media_type(name,"audio") or not isinstance(audio.file_size,int) or not 0<audio.file_size<=100*1024**2:
+        await m.reply_text("Use an authorized audio file (MP3, M4A, OGG, WAV, FLAC), up to 100 MiB.");return
+    from mongo_catalog import file_id
+    collection=STORE.db["music_"+STORE.files.name.removeprefix("files_")]
+    await asyncio.to_thread(collection.update_one,{"_id":file_id(audio.file_unique_id)},{"$set":{"name":name[:200],"title":(audio.title or name)[:180],"artist":(audio.performer or "")[:100],"file_id":audio.file_id,"file_size":audio.file_size,"created":int(time.time())}},upsert=True)
+    await m.reply_text("✅ Authorized audio added to the website Music section.")
+
 async def set_payment_qr(u,c):
     if not admin(u):return
     m=u.effective_message
@@ -333,7 +378,7 @@ async def feature_command(u,c):
     if command=="vipstatus":await menu_action(u,c,"vipstatus");return
     if command=="refer":await extra_menu(u,c,"extra:refer");return
     if command=="trial":await extra_menu(u,c,"extra:trial");return
-    if command=="requests":await extra_menu(u,c,"extra:history");return
+    if command in ("requests","myrequests"):await extra_menu(u,c,"extra:history");return
     if command=="redeem":
         ok=bool(args) and await work(mf.coupon_redeem,STORE,uid,args[0].upper())
         await m.reply_text("✅ Code redeemed." if ok else "Invalid or used code. /redeem CODE");return
@@ -355,10 +400,10 @@ async def feature_command(u,c):
     if command=="oldpayment":await receipt_menu(u,c);return
     if command=="paymentstatus":await payments_callback(u,c,"pay:history");return
     if command=="paymentqr":await payment_qr(u,c);return
-    if command=="payments":await pending_receipts(u,c);return
+    if command in ("payments","webpayments"):await pending_receipts(u,c);return
     if not admin(u):return
     try:
-        if command in ("ownerpasscode","setownerpasscode"):
+        if command in ("ownerpasscode","setownerpasscode","setownercode","webownercode"):
             code=args[0] if args else f"{secrets.randbelow(10**8):08d}"
             await work(mongo_owner.set_code,STORE,code)
             if args:
@@ -525,7 +570,7 @@ async def menu_action(u,c,d):
     if d=="ui:group":
         await panel(u,c,"👥 GROUP COMMANDS\n\nSend a movie or series name to search.\n/search TITLE — Search files\n\nGROUP ADMIN\n/groupguard on|off — Moderation\n/groupguard activity on|off\n/groupbad add|remove WORD\n/grouptop • /groupinactive\n/groupmod warn|mute|unmute|ban|unban",[back_panel("features")]);return
     if d=="ui:admin" and admin(u):
-        await panel(u,c,"🛡️ BOT ADMIN COMMANDS\n\n/index — Index files\n/indexstatus — Index status\n/indexpause — Pause\n/indexresume — Resume\n/indexstop — Stop\n/channels — List channels\n/channelremove ID — Disable source\n/addvip UID DAYS — Grant VIP\n/removevip UID — Remove VIP\n/verifyon HOURS • /verifyoff\n/setstars month AMOUNT\n/payments • /ban UID • /unban UID\n/maintenanceon • /maintenanceoff\n/fsubadd ID • /fsubremove ID\n/coupon CODE DAYS • /requestdone ID\n/setwelcome TEXT • /setcaption TEXT\n/resetwelcome • /resetcaption\n/ownerpasscode — Generate new website owner code",[[btn("👑 WEBSITE OWNER",url=website_url()+"/cinema/owner",style="success")],back_panel("features")]);return
+        await panel(u,c,"🛡️ BOT ADMIN COMMANDS\n\n/deploy • /logs • /load • /commands\n/index — Index files\n/indexstatus — Index status\n/indexpause — Pause\n/indexresume — Resume\n/indexstop — Stop\n/channels — List channels\n/channelremove ID — Disable source\n/addvip UID DAYS — Grant VIP\n/removevip UID — Remove VIP\n/verifyon HOURS • /verifyoff\n/setstars month AMOUNT\n/payments • /ban UID • /unban UID\n/maintenanceon • /maintenanceoff\n/fsubadd ID • /fsubremove ID\n/coupon CODE DAYS • /requestdone ID\n/setwelcome TEXT • /setcaption TEXT\n/resetwelcome • /resetcaption\n/ownerpasscode — Generate new website owner code",[[btn("👑 WEBSITE OWNER",url=website_url()+"/cinema/owner",style="success")],back_panel("features")]);return
     if d=="ui:search":
         await panel(u,c,"🔎 Send a movie or series name to search.",[back_panel("advanced")]);return
     if d=="ui:myid":
@@ -721,7 +766,8 @@ async def callback(u,c):
     except BadRequest:return
     d=q.data or ""
     legacy_pay={"starplans":"pay:plans","payplan:month":"pay:stars","payhelp":"pay:help","oldpayment":"pay:receipt","bharatpe":"pay:receipt","utrplan:month":"pay:receipt30","bharatplan:month":"pay:receipt"}
-    if d in legacy_pay:await payments_callback(u,c,legacy_pay[d])
+    if d.startswith(koyeb_deploy.PREFIX):await redeploy_callback(u,c)
+    elif d in legacy_pay:await payments_callback(u,c,legacy_pay[d])
     elif d.startswith("pay:"):await payments_callback(u,c,d)
     elif d.startswith("extra:"):await extra_menu(u,c,d)
     elif d in ("home","plans","vipstatus","about","features","advanced","support","reelmenu","about:stats","about:disclaimer") or d.startswith("ui:"):
@@ -803,10 +849,97 @@ async def status(u,c):
     v=await work(STORE.members.count_documents,{"expiry":{"$gt":int(time.time())}})
     await u.message.reply_text(f"✅ MONGODB ONLY\nFiles: {n}\nActive VIP: {v}\nRunning: {bool(c.bot_data.get('index_running'))}\nCheckpoint: {old['next_id'] if old else '-'} / {old['last_id'] if old else '-'}\nNeon: disconnected")
 
-async def help_command(u,c):
-    await u.effective_message.reply_text("/start • Open bot\n/search TITLE • Search\n/myid • Your Telegram ID"
-        + ("\n\nADMIN\n/index • Forward last channel post\n/indexstatus • Status\n/indexpause • Pause\n/indexresume • Resume\n/indexstop • Stop\n/channels • List index channels\n/channelremove ID • Disable a source\n/addvip UID DAYS • Grant VIP\n/removevip UID • Revoke VIP" if admin(u) else ""))
+async def redeploy_command(u,c):
+    if not koyeb_deploy.owner_private(u,ADMIN,False):
+        return
+    if c.args:
+        await u.effective_message.reply_text("Use /deploy without arguments.")
+        return
+    if not koyeb_deploy.config():
+        await u.effective_message.reply_text(
+            "⚠️ Redeploy is not configured. Set KOYEB_API_TOKEN as a private Koyeb secret. "
+            "KOYEB_SERVICE_ID is provided by Koyeb. Activate the setting with one dashboard deployment.")
+        return
+    wait=koyeb_deploy.remaining(c.bot_data)
+    if wait:
+        await u.effective_message.reply_text(f"⏳ A redeploy was requested recently. Wait {wait}s and check Koyeb.")
+        return
+    nonce=koyeb_deploy.issue(c.user_data)
+    await u.effective_message.reply_text(
+        "🚀 REDEPLOY BOT?\n\nThis rebuilds the configured Koyeb service. "
+        "The bot may briefly be unavailable. Confirm within 60 seconds.",
+        reply_markup=InlineKeyboardMarkup([
+            [InlineKeyboardButton("🚀 Confirm Deploy",callback_data=koyeb_deploy.PREFIX+"go:"+nonce)],
+            [InlineKeyboardButton("Cancel",callback_data=koyeb_deploy.PREFIX+"cancel:"+nonce)]
+        ]))
 
+
+async def redeploy_callback(u,c):
+    if not koyeb_deploy.owner_private(u,ADMIN,False):
+        return
+    q=u.callback_query
+    decision=koyeb_deploy.consume(c.user_data,q.data)
+    if decision is None:
+        await q.edit_message_text("Confirmation expired or already used. Use /deploy again.")
+        return
+    if decision=="cancel":
+        await q.edit_message_text("❌ Redeploy cancelled.")
+        return
+    credentials=koyeb_deploy.config()
+    if not credentials:
+        await q.edit_message_text("⚠️ Redeploy is not configured.")
+        return
+    if not koyeb_deploy.reserve(c.bot_data):
+        await q.edit_message_text("⏳ A redeploy was requested recently. Check Koyeb and wait.")
+        return
+    await q.edit_message_text("⏳ Sending redeploy request to Koyeb…")
+    result,status=await koyeb_deploy.trigger(credentials)
+    if result=="accepted":
+        message="✅ Redeploy request accepted by Koyeb. Build is pending; check the dashboard for completion."
+    elif result=="uncertain":
+        message="⚠️ Koyeb did not confirm the result. Check the dashboard before trying again."
+    else:
+        message=f"❌ Koyeb rejected redeploy (HTTP {status}). Check the service and API token permissions."
+    await q.edit_message_text(message)
+
+
+async def logs_command(u,c):
+    if not admin(u):return
+    await u.effective_message.reply_text("🛠 BOT ERROR LOGS • current run\n\n"+("\n".join(list(RECENT_ERRORS)[-25:]) or "No warnings or errors recorded.")+"\n\nIndex running: "+str(bool(c.bot_data.get("index_running"))))
+async def speed_command(u,c):
+    if not admin(u):return
+    t=time.monotonic()
+    try:await work(STORE.db.command,"ping")
+    except Exception:await u.effective_message.reply_text("MongoDB unavailable. Check Atlas and Koyeb.");return
+    await u.effective_message.reply_text(f"✅ MongoDB ping: {(time.monotonic()-t)*1000:.0f} ms (request snapshot, not media transfer speed)")
+async def members_command(u,c):
+    if not admin(u):return
+    users=await work(STORE.users.estimated_document_count)
+    active=await work(STORE.members.count_documents,{"expiry":{"$gt":int(time.time())}})
+    await u.effective_message.reply_text(f"👥 Registered bot users: {users:,}\n💎 Active VIP: {active:,}")
+async def website_command(u,c):
+    if u.effective_chat.type!="private":return
+    await u.effective_message.reply_text("🎬 JK CINEMA CLUB",reply_markup=markup([[btn("▶ OPEN WEBSITE",url=website_url()+"/cinema",style="success")],[btn("↓ ANDROID APP",url="https://github.com/sunil143786/vip-movie-bot/releases/download/jk-cinema-android-v1.0/JK-Cinema.apk")]]))
+async def auto_index_command(u,c):
+    if not admin(u):return
+    cmd=u.effective_message.text.split()[0].split("@")[0].lower()
+    value=cmd=="/autoindexon"
+    await work(mf.set_pref,STORE,{"auto_index":value})
+    await u.effective_message.reply_text("✅ Auto-index for new channel posts: "+("ON" if value else "OFF")+". Existing files unchanged.")
+async def admin_command(u,c):
+    if admin(u):await menu_action(u,c,"ui:admin")
+async def register_commands(app):
+    scope_sets=[(BotCommandScopeAllPrivateChats(),MEMBER_COMMANDS),(BotCommandScopeAllGroupChats(),GROUP_COMMANDS),(BotCommandScopeChat(ADMIN),MEMBER_COMMANDS+ADMIN_COMMANDS)]
+    for scope,commands in scope_sets:
+        try:await app.bot.set_my_commands([BotCommand(name,desc) for name,desc in commands],scope=scope)
+        except Exception:LOG.warning("Telegram command menu registration unavailable")
+
+async def help_command(u,c):
+    def lines(rows):return "\n".join(f"/{key} — {desc}" for key,desc in rows)
+    if u.effective_chat.type!="private":
+        await u.effective_message.reply_text("👥 JK • GROUP COMMANDS\n\n"+lines(GROUP_COMMANDS));return
+    await u.effective_message.reply_text("⚙️ JK • MEMBER COMMANDS\n\n"+lines(MEMBER_COMMANDS))
+    if admin(u):await u.effective_message.reply_text("🛡 JK • ADMIN COMMANDS\n\n"+lines(ADMIN_COMMANDS)+"\n/musicadd — Caption on an authorized audio upload for Music\n/setpaymentqr — Caption on website QR photo")
 async def guarded_reel(u,c):
     if u.effective_user and await mf.access_reason(STORE,c.bot,u.effective_user.id) in ("maintenance","banned"):return
     await mongo_reels.reel_command(u,c)
@@ -894,6 +1027,7 @@ async def startup(app):
             await resume(SimpleNamespace(bot=app.bot,bot_data=app.bot_data))
         except Exception:LOG.warning("Index resume unavailable; use /indexresume")
     app.bot_data["recover_task"]=asyncio.create_task(recover())
+    await register_commands(app)
     LOG.info("Mongo-only startup ready")
 
 async def shutdown(app):
@@ -984,15 +1118,16 @@ def main():
     STORE=Store()
     app=Application.builder().token(os.environ["BOT_TOKEN"]).updater(None).update_queue(asyncio.Queue(maxsize=256)).concurrent_updates(8).build()
     app.add_error_handler(error)
-    for names,handler in [("start",start),(["help","commands"],help_command),("myid",myid),(["vip","plans","features","advanced","about","support"],direct_menu),("channels",channels),("channelremove",channel_remove),(["search","movies"],search),("index",index_command),(["indexpause","indexstop","indexcancel","indexresume"],index_control),("load",load_command),(["status","indexstatus","mongostatus"],status),(["addvip","removevip"],vip_admin)]:
+    for names,handler in [("start",start),(["help","commands","allcommands"],help_command),("myid",myid),(["vip","plans","features","advanced","about","support"],direct_menu),("channels",channels),("channelremove",channel_remove),(["search","movies"],search),("index",index_command),(["indexpause","indexstop","indexcancel","indexresume"],index_control),("load",load_command),(["status","indexstatus","mongostatus","mongovipstatus"],status),(["deploy","redeploy"],redeploy_command),("logs",logs_command),(["speed","dbhealth"],speed_command),(["members","users"],members_command),(["website","cinema","app"],website_command),(["autoindexon","autoindexoff"],auto_index_command),("admin",admin_command),(["addvip","removevip"],vip_admin)]:
         app.add_handler(CommandHandler(names,handler))
     app.add_handler(CallbackQueryHandler(callback))
     app.add_handler(PreCheckoutQueryHandler(precheckout))
     app.add_handler(CommandHandler("reel",guarded_reel))
     app.add_handler(MessageHandler(filters.StatusUpdate.NEW_CHAT_MEMBERS,remove_join_notice))
     app.add_handler(MessageHandler(filters.SUCCESSFUL_PAYMENT,successful_payment))
-    app.add_handler(CommandHandler(["verify","verifyon","verifyoff","verifystatus","vipstatus","trial","refer","setstars","ban","unban","maintenanceon","maintenanceoff","fsubadd","fsubremove","coupon","redeem","request","requests","requestdone","utr","payments","paysupport","paymenthelp","starplans","oldpayment","paymentstatus","paymentqr","webcheckout","webvip","webremovevip","webmembers","ownerpasscode","setownerpasscode","setwelcome","setcaption","resetwelcome","resetcaption"],feature_command))
+    app.add_handler(CommandHandler(["verify","verifyon","verifyoff","verifystatus","vipstatus","trial","refer","setstars","ban","unban","maintenanceon","maintenanceoff","fsubadd","fsubremove","coupon","redeem","request","requests","myrequests","requestdone","utr","payments","webpayments","paysupport","paymenthelp","starplans","oldpayment","paymentstatus","paymentqr","webcheckout","webvip","webremovevip","webmembers","ownerpasscode","setownerpasscode","setownercode","webownercode","setwelcome","setcaption","resetwelcome","resetcaption"],feature_command))
     app.add_handler(CommandHandler(["groupguard","groupbad","grouptop","groupinactive","groupmod"],group_command))
+    app.add_handler(MessageHandler(filters.UpdateType.MESSAGE & filters.AUDIO & filters.CaptionRegex(r"^/musicadd(?:@\w+)?$"),add_music))
     app.add_handler(MessageHandler(filters.UpdateType.MESSAGE & filters.PHOTO & filters.CaptionRegex(r"^/setpaymentqr(?:@\w+)?$"),set_payment_qr))
     app.add_handler(MessageHandler(filters.UpdateType.CHANNEL_POST,auto_file))
     app.add_handler(MessageHandler(filters.UpdateType.MESSAGE & (filters.TEXT | filters.VIDEO | filters.Document.ALL | filters.PHOTO | filters.AUDIO | filters.VOICE | filters.ANIMATION) & ~filters.COMMAND,incoming))
