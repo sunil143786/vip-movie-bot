@@ -7,7 +7,8 @@ import re
 import secrets
 from datetime import datetime,timezone,timedelta
 from html import escape
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlencode
+from zoneinfo import ZoneInfo
 import mongo_features as mf
 
 COOKIE="jk_cinema_owner"
@@ -57,7 +58,7 @@ def register(server,store,base,response,db,bot=None):
         return row if credential else None
     def login_page(message="",status=200):
         token=secrets.token_hex(32)
-        res=response(f'<div class="auth"><h1>🔒 Private owner login</h1><p>{escape(message)}</p><form method="post" action="/cinema/owner/login"><input type="hidden" name="csrf" value="{token}"><input type="password" inputmode="numeric" name="code" pattern="[0-9]{{8}}" minlength="8" maxlength="8" placeholder="8-digit owner passcode" required><button>Login</button></form><p>Configure or rotate the owner passcode privately in the bot.</p></div>',status=status)
+        res=response(f'<section class="login-panel cinema-entry"><header class="cinema-entry-banner"><span class="brand-mark">JK</span><div class="cinema-entry-name">JK CINEMA CLUB</div></header><div class="cinema-entry-body"><p class="eyebrow">PRIVATE OWNER</p><h1>Owner <em>Login.</em></h1><p>Enter your private 8-digit owner passcode.</p><form id="auth" method="post" action="/cinema/owner/login"><input type="hidden" name="csrf" value="{token}"><label>Owner passcode<input type="password" inputmode="numeric" autocomplete="current-password" name="code" pattern="[0-9]{{8}}" minlength="8" maxlength="8" placeholder="8-digit owner passcode" required></label><button class="primary">OWNER LOGIN →</button></form><p class="error" role="status">{escape(message)}</p><a class="secondary auth-switch" href="/cinema/login">← MEMBER LOGIN</a></div></section>',status=status)
         res.set_cookie(LOGIN_CSRF,token,secure=True,httponly=True,samesite="Strict",path="/cinema/owner",max_age=1800)
         return res
     async def login(req):
@@ -83,65 +84,147 @@ def register(server,store,base,response,db,bot=None):
             res.set_cookie(COOKIE,raw,secure=True,httponly=True,samesite="Strict",path="/cinema/owner",max_age=14400)
             res.del_cookie(LOGIN_CSRF,path="/cinema/owner")
             return res
+    def owner_url(**args):
+        return "/cinema/owner"+("?" + escape(urlencode(args),quote=True) if args else "")
+    def date(value):
+        return datetime.fromtimestamp(value,ZoneInfo("Asia/Kolkata")).strftime("%d %b %Y, %I:%M %p IST") if value else "—"
+    async def aggregate_value(collection,pipeline,key):
+        rows=await db(lambda:list(collection.aggregate(pipeline,maxTimeMS=4000)))
+        return rows[0].get(key,0) if rows else 0
     async def dashboard(req):
         state=await session(req)
         if not state:raise web.HTTPSeeOther("/cinema/owner/login")
         csrf=state["csrf"]
+        view=req.query.get("view","overview")
+        if view not in ("overview","members","payments","support"):view="overview"
+        selected=req.query.get("member","")
+        if not re.fullmatch(r"[a-z0-9_]{3,32}",selected):selected=""
+        payment_status=req.query.get("status","pending")
+        if payment_status not in ("pending","approved","rejected"):payment_status="pending"
+        q=req.query.get("q","").strip().lower()[:32]
+        try:p=max(1,min(10000,int(req.query.get("p",1))))
+        except ValueError:p=1
         if req.method=="POST":
             if not check_origin(req,base) or req.content_length is None or req.content_length>4096:raise web.HTTPForbidden()
             data=await req.post()
             if not hmac.compare_digest(str(data.get("csrf","")),csrf):raise web.HTTPForbidden()
             action=str(data.get("action",""));name=str(data.get("name",""));receipt=str(data.get("receipt",""))
+            target="/cinema/owner"
             if action in ("approve","reject") and re.fullmatch(r"utr:[a-f0-9]{24}",receipt):
+                if action=="approve" and data.get("verified")!="yes":raise web.HTTPBadRequest(text="Verify actual received funds and UTR before approval.")
                 ok=await db(mf.approve_utr if action=="approve" else mf.reject_utr,store,receipt,True)
                 if ok and bot:await mf.event_log(bot,"💎 WEBSITE VIP • #Premium\nReceipt: "+receipt[-8:]+"\nOwner action: "+action+"\n"+mf.log_stamp())
+                target+="?view=payments&result="+("saved" if ok else "unavailable")
             elif action=="vip" and re.fullmatch(r"[a-z0-9_]{3,32}",name):
                 try:days=int(data.get("days",0))
                 except ValueError:raise web.HTTPBadRequest() from None
                 if not 1<=days<=3650:raise web.HTTPBadRequest()
                 await db(grant_web,store,name,days)
+                target+="?"+urlencode({"view":"members","member":name})
             elif action in ("remove","ban","unban") and re.fullmatch(r"[a-z0-9_]{3,32}",name):
                 changes={"vip_expiry":0} if action=="remove" else {"banned":action=="ban"}
                 await db(accounts.update_one,{"_id":name},{"$set":changes})
+                target+="?"+urlencode({"view":"members","member":name})
             elif action in ("webfree_on","webfree_off"):
                 await db(mf.set_pref,store,{"web_free_mode":action=="webfree_on"})
+            elif action=="reply" and re.fullmatch(r"[a-z0-9_]{3,32}",name):
+                message=str(data.get("message","")).strip()
+                if not 1<=len(message)<=1500:raise web.HTTPBadRequest()
+                result=await db(store.state.update_one,{"_id":"websupport:"+name},{"$push":{"messages":{"$each":[{"from_owner":True,"message":message,"created":mf.now()}],"$slice":-100}},"$set":{"updated":mf.now(),"unread":False}})
+                if not result.matched_count:raise web.HTTPNotFound()
+                target+="?"+urlencode({"view":"support","member":name})
             elif action=="logout":
                 await db(store.state.delete_one,{"_id":state["_id"]})
                 res=web.HTTPSeeOther("/cinema/owner/login")
                 res.del_cookie(COOKIE,path="/cinema/owner");return res
             else:raise web.HTTPBadRequest()
-            raise web.HTTPSeeOther("/cinema/owner")
-        q=req.query.get("q","").strip().lower()[:32]
-        query={"_id":{"$regex":re.escape(q)}} if q else {}
-        try:p=max(1,min(10000,int(req.query.get("p",1))))
-        except ValueError:p=1
-        files=await db(store.files.estimated_document_count)
-        count=await db(accounts.estimated_document_count)
-        premium=await db(accounts.count_documents,{"vip_expiry":{"$gt":mf.now()}},maxTimeMS=5000)
-        policy=await db(mf.settings,store)
-        pending=await db(lambda:list(store.state.find({"_id":{"$regex":"^utr:"},"status":"pending",**mf.receipt_scope(True)}).sort("created",-1).limit(20)))
-        rows=await db(lambda:list(accounts.find(query,{"_id":1,"vip_expiry":1,"banned":1}).sort("_id",1).skip((p-1)*30).limit(31).max_time_ms(5000)))
-        def form(action,fields,label):
-            return f'<form method="post" style="display:inline-flex;gap:6px"><input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="action" value="{action}">{fields}<button>{label}</button></form>'
-        out=f'<h1>👑 Owner control panel</h1><div class="grid"><div class="details item"><h2>{files:,}</h2>Indexed files</div><div class="details item"><h2>{count:,}</h2>Website members</div><div class="details item"><h2>{premium:,}</h2>Active VIP</div></div><h2>Payment approvals</h2><p>Confirm actual funds and recipient before approving each receipt.</p>'
-        free=bool(policy.get("web_free_mode",False))
-        out+='<h2>Website access</h2><div class="notice">'+("FREE mode — purchase not required" if free else "VIP / verification rules active")+'<br>'+form("webfree_off" if free else "webfree_on","","Restore VIP rules" if free else "Enable free access")+'</div>'
-        for r in pending:
-            key=escape(r["_id"],quote=True)
-            fields=f'<input type="hidden" name="receipt" value="{key}">'
-            out+=f'<div class="notice">{escape(str(r.get("web_user",r.get("uid"))))} · ₹{r["price"]} · {r["days"]} days · UTR: {escape(r["utr"])}<br>'+form("approve",fields,"Approve")+form("reject",fields,"Reject")+'</div>'
-        if not pending:out+='<p>No pending receipts.</p>'
-        out+='<h2>Website members</h2><form method="get"><input name="q" placeholder="Search username" value="'+escape(q,quote=True)+'"><button>Search</button></form>'
-        for r in rows[:30]:
-            name=escape(r["_id"],quote=True);fields=f'<input type="hidden" name="name" value="{name}">'
-            expiry=r.get("vip_expiry",0)
-            status="Banned" if r.get("banned") else ("VIP until "+datetime.fromtimestamp(expiry,timezone.utc).strftime("%d %b %Y %H:%M UTC") if expiry>mf.now() else "Free")
-            out+=f'<div class="notice"><b>{name}</b> · {status}<br>'+form("vip",fields+'<input name="days" type="number" min="1" max="3650" value="30" required style="width:80px">',"Grant VIP")+form("remove",fields,"Remove VIP")+form("unban" if r.get("banned") else "ban",fields,"Unban" if r.get("banned") else "Ban")+"</div>"
-        from urllib.parse import urlencode
-        if p>1:out+=f'<p><a href="/cinema/owner?{escape(urlencode({"q":q,"p":p-1}),quote=True)}">Previous</a></p>'
-        if len(rows)>30:out+=f'<p><a href="/cinema/owner?{escape(urlencode({"q":q,"p":p+1}),quote=True)}">Next</a></p>'
-        out+=form("logout","","Logout")
-        return response(out)
+            raise web.HTTPSeeOther(target)
+        def form(action,fields,label,kind="secondary"):
+            return f'<form method="post" class="owner-action"><input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="action" value="{action}">{fields}<button class="{kind}">{label}</button></form>'
+        def link(label,kind="secondary",**args):
+            return f'<a class="{kind}" href="{owner_url(**args)}">{label}</a>'
+        def grid(values):
+            return '<div class="owner-grid">'+''.join(f'<div><strong>{escape(str(value))}</strong><small>{escape(label)}</small></div>' for label,value in values)+'</div>'
+        def number(value):
+            return f"{value:,}" if isinstance(value,int) else str(value)
+        async def metric(fn,*args,**kwargs):
+            try:return number(await db(fn,*args,**kwargs))
+            except Exception:return "Unavailable"
+        def nav(more,**args):
+            return '<div class="nav">'+(link("← Previous",p=p-1,**args) if p>1 else "")+(link("Next →",p=p+1,**args) if more else "")+'</div>'
+        out='<section class="owner-shell"><div class="owner-heading"><div><p class="eyebrow">◆ OWNER</p><h1>Private owner</h1></div>'+form("logout","","LOG OUT")+'</div><nav class="owner-nav">'+link("OVERVIEW","primary" if view=="overview" else "secondary")+link("◆ MANAGE MEMBERS","primary" if view=="members" else "secondary",view="members")+link("₹ PAYMENT APPROVALS","primary" if view=="payments" else "secondary",view="payments")+link("LIVE CHAT INBOX","primary" if view=="support" else "secondary",view="support")+'</nav>'
+        if view=="overview":
+            policy=await db(mf.settings,store)
+            free=bool(policy.get("web_free_mode",False));now=mf.now()
+            out+='<div class="notice"><strong>Website access · '+("FREE" if free else "VIP / verification")+'</strong>'+form("webfree_off" if free else "webfree_on","","RESTORE VIP RULES" if free else "ENABLE FREE ACCESS")+'</div>'
+            scope={"_id":{"$regex":"^utr:"},**mf.receipt_scope(True)}
+            registered=await metric(accounts.estimated_document_count)
+            vip=await metric(accounts.count_documents,{"vip_expiry":{"$gt":now},"banned":{"$ne":True}},maxTimeMS=5000)
+            pending=await metric(store.state.count_documents,{**scope,"status":"pending"},maxTimeMS=5000)
+            approved=await metric(store.state.count_documents,{**scope,"status":"approved"},maxTimeMS=5000)
+            try:amount="₹"+number(await aggregate_value(store.state,[{"$match":{**scope,"status":"approved"}},{"$group":{"_id":None,"total":{"$sum":"$price"}}}],"total"))
+            except Exception:amount="Unavailable"
+            sessions=store.db["web_sessions_"+store.files.name.removeprefix("files_")]
+            async def session_count(extra):
+                try:return number(await aggregate_value(sessions,[{"$match":{"expires":{"$gt":datetime.now(timezone.utc)},**extra}},{"$group":{"_id":"$user"}},{"$count":"total"}],"total"))
+                except Exception:return "Unavailable"
+            signed=await session_count({})
+            online=await session_count({"last_seen":{"$gt":now-300}})
+            try:
+                history=await db(lambda:list(accounts.aggregate([{"$group":{"_id":None,"downloads":{"$sum":{"$size":{"$ifNull":["$download_history",[]]}}},"watched":{"$sum":{"$size":{"$ifNull":["$watch_history",[]]}}}}}],maxTimeMS=4000)))
+                downloads=number(history[0]["downloads"] if history else 0);watched=number(history[0]["watched"] if history else 0)
+            except Exception:downloads=watched="Unavailable"
+            verified=await metric(accounts.count_documents,{"verified_until":{"$gt":now}},maxTimeMS=5000)
+            latest=await db(lambda:list(accounts.find({"verified_until":{"$gt":now}},{"_id":1,"verified_until":1,"verified_at":1}).sort("verified_at",-1).limit(1).max_time_ms(3000)))
+            last=(escape(str(latest[0]["_id"]))+" · valid until "+date(latest[0]["verified_until"])) if latest else "No active verified members"
+            out+='<section class="live-verification"><div class="verification-head"><h3>🔐 Live verification</h3><span class="verification-badge">● '+("ON" if policy.get("verify_enabled") else "OFF")+'</span></div>'+grid([("Verified access active",verified)])+'<p class="note">'+last+'</p>'+link("↻ REFRESH")+'</section>'
+            out+=grid([("Registered",registered),("Signed in",signed),("Active 5 min",online),("Active VIP",vip),("Pending payments",pending),("Approved payments",approved),("Approved amount",amount),("Recent download titles",downloads),("Recent watched titles",watched),("Catalogue files",await metric(store.files.estimated_document_count))])
+            out+='<p class="note">Website-only statistics. Watch/download history is limited to the last 30 distinct titles per member, not completed transfers. Activity tracking begins with this update.</p>'
+        elif view=="members":
+            out+='<h2>Manage members</h2><form class="member-search" method="get"><input type="hidden" name="view" value="members"><input name="q" placeholder="Search username" value="'+escape(q,quote=True)+'"><button>SEARCH</button></form>'
+            if selected:
+                r=await db(accounts.find_one,{"_id":selected},{"_id":1,"vip_expiry":1,"banned":1,"verified_until":1},max_time_ms=3000)
+                if r:
+                    fields=f'<input type="hidden" name="name" value="{escape(selected,quote=True)}">'
+                    expiry=r.get("vip_expiry",0)
+                    out+=f'<section class="member-row"><h3>{escape(selected)}</h3><p>VIP expiry: {date(expiry)} · {"Banned" if r.get("banned") else "Active account"}</p><p>Verification until: {date(r.get("verified_until",0))}</p>'+form("vip",fields+'<label>VIP days <input name="days" type="number" min="1" max="3650" value="30" required></label>',"GRANT VIP","primary")+form("remove",fields,"REMOVE VIP")+form("unban" if r.get("banned") else "ban",fields,"UNBAN" if r.get("banned") else "BAN")+'</section>'
+            query={"_id":{"$regex":re.escape(q)}} if q else {}
+            rows=await db(lambda:list(accounts.find(query,{"_id":1,"vip_expiry":1,"banned":1}).sort("_id",1).skip((p-1)*30).limit(31).max_time_ms(5000)))
+            out+='<div class="member-list">'
+            for r in rows[:30]:
+                name=str(r["_id"]);expiry=r.get("vip_expiry",0);label="BANNED" if r.get("banned") else "VIP · "+date(expiry) if expiry>mf.now() else "FREE"
+                out+=f'<div class="member-row"><div class="member-row-top"><div><strong>{escape(name)}</strong><small>{escape(label)}</small></div>'+link("MANAGE",view="members",member=name,q=q,p=p)+'</div></div>'
+            if not rows:out+='<p>No matching website members.</p>'
+            out+='</div>'+nav(len(rows)>30,view="members",q=q)
+        elif view=="payments":
+            out+='<h2>Payment approvals</h2><div class="payment-tabs">'+''.join(link(label,"primary" if status==payment_status else "secondary",view="payments",status=status) for status,label in (("pending","Pending"),("approved","Approved"),("rejected","Rejected")))+'</div>'+link("↻ REFRESH",view="payments",status=payment_status,p=p)
+            result=req.query.get("result")
+            if result in ("saved","unavailable"):out+='<p class="notice">'+("Payment decision saved." if result=="saved" else "Receipt already processed or unavailable.")+'</p>'
+            if payment_status=="pending":out+='<p class="note">Verify that you received the exact BharatPe amount and UTR before approval. A submitted UTR alone is not proof of payment.</p>'
+            rows=await db(lambda:list(store.state.find({"_id":{"$regex":"^utr:"},"status":payment_status,**mf.receipt_scope(True)}).sort("created",-1).skip((p-1)*30).limit(31).max_time_ms(5000)))
+            for r in rows[:30]:
+                key=escape(r["_id"],quote=True);fields=f'<input type="hidden" name="receipt" value="{key}">'
+                out+=f'<article class="member-row"><div class="member-row-top"><strong>{escape(str(r.get("web_user","")))}</strong><span class="member-link">{payment_status.upper()}</span></div><h3>₹{r["price"]} · {r["days"]} days</h3><p>UTR: {escape(str(r["utr"]))}</p>'
+                if payment_status=="pending":out+=form("approve",fields+'<label class="owner-check"><input type="checkbox" name="verified" value="yes" required> Payment received and verified</label>',"✓ APPROVE","primary")+form("reject",fields,"✕ REJECT")
+                out+='</article>'
+            if not rows:out+='<p>No '+payment_status+' website payments.</p>'
+            out+=nav(len(rows)>30,view="payments",status=payment_status)
+        else:
+            out+='<h2>Live chat inbox</h2>'+link("↻ REFRESH",view="support",member=selected,p=p)
+            if selected:
+                thread=await db(store.state.find_one,{"_id":"websupport:"+selected},max_time_ms=3000)
+                if thread:
+                    out+=f'<h3>{escape(selected)}</h3><div class="support-messages">'
+                    for item in thread.get("messages",[])[-100:]:
+                        out+='<div class="support-bubble'+(" mine" if item.get("from_owner") else "")+'"><small>'+("Owner" if item.get("from_owner") else "Member")+' · '+date(item.get("created",0))+'</small><p>'+escape(str(item.get("message","")))+'</p></div>'
+                    out+='</div>'+form("reply",f'<input type="hidden" name="name" value="{escape(selected,quote=True)}"><textarea name="message" maxlength="1500" rows="3" required placeholder="Reply to member"></textarea>',"SEND →","primary")
+            threads=await db(lambda:list(store.state.find({"_id":{"$regex":"^websupport:"}},{"_id":1,"updated":1,"unread":1}).sort("updated",-1).skip((p-1)*30).limit(31).max_time_ms(5000)))
+            for thread in threads[:30]:
+                name=thread["_id"].removeprefix("websupport:")
+                out+=f'<article class="member-row"><strong>{escape(name)}</strong> · '+("New message" if thread.get("unread") else "Replied")+link("OPEN CHAT",view="support",member=name)+'</article>'
+            if not threads:out+='<p>No website chats yet.</p>'
+            out+=nav(len(threads)>30,view="support")
+        return response(out+'</section>',owner=True)
     server.router.add_get("/cinema/owner/login",login)
     server.router.add_post("/cinema/owner/login",login)
     server.router.add_get("/cinema/owner",dashboard)

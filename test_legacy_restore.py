@@ -90,6 +90,65 @@ class RestoreTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(r.status,403)
                 r=await client.post("/cinema/owner/login",data={"code":"12345678"},headers=headers,allow_redirects=False)
                 self.assertEqual(r.status,403)
+    async def test_restored_owner_sections_and_approval_guard(self):
+        import mongo_owner
+        app=web.Application();store=test_store()
+        accounts=store.db["web_accounts_123"]
+        accounts.estimated_document_count.return_value=3
+        accounts.count_documents.return_value=1
+        accounts.aggregate.return_value=Cursor([{"downloads":2,"watched":1}])
+        accounts.find.return_value=Cursor([])
+        store.db["web_sessions_123"].aggregate.return_value=Cursor([{"total":1}])
+        store.state.count_documents.return_value=1
+        store.state.aggregate.return_value=Cursor([{"total":29}])
+        store.state.find_one.return_value={"_id":"owner:session","version":"v1","csrf":"owner-csrf"}
+        store.state.find.return_value=Cursor([])
+        with patch.dict(sys.modules,fake_pymongo()):
+            register_routes(app,store,NS(username="example_bot"),"https://example.test")
+        async with TestClient(TestServer(app)) as client:
+            r=await client.get("/cinema/owner",allow_redirects=False)
+            self.assertEqual(r.status,303)
+            headers={"Cookie":mongo_owner.COOKIE+"="+"a"*64}
+            r=await client.get("/cinema/owner",headers=headers)
+            self.assertEqual(r.status,200)
+            body=await r.text()
+            for label in ("Private owner","MANAGE MEMBERS","PAYMENT APPROVALS","LIVE CHAT INBOX","Active 5 min","Approved amount","Live verification"):self.assertIn(label,body)
+            for path,label in (("members","Manage members"),("payments","Payment approvals"),("support","Live chat inbox")):
+                r=await client.get("/cinema/owner?view="+path,headers=headers)
+                self.assertEqual(r.status,200)
+                self.assertIn(label,await r.text())
+            with patch("mongo_features.approve_utr",return_value=True) as approve:
+                data={"csrf":"owner-csrf","action":"approve","receipt":"utr:"+"a"*24}
+                r=await client.post("/cinema/owner",data=data,headers=headers,allow_redirects=False)
+                self.assertEqual(r.status,400);approve.assert_not_called()
+                data["verified"]="yes"
+                r=await client.post("/cinema/owner",data=data,headers={**headers,"Origin":"https://evil.example"},allow_redirects=False)
+                self.assertEqual(r.status,403);approve.assert_not_called()
+                r=await client.post("/cinema/owner",data=data,headers=headers,allow_redirects=False)
+                self.assertEqual(r.status,303);approve.assert_called_once_with(store,"utr:"+"a"*24,True)
+
+    async def test_member_support_is_private_and_csrf_protected(self):
+        import fresh_web
+        app=web.Application();store=test_store()
+        store.state.find_one.return_value={"messages":[{"message":"<script>not code</script>","created":1,"from_owner":True}]}
+        with patch.dict(sys.modules,fake_pymongo()):
+            register_routes(app,store,NS(username="example_bot"),"https://example.test")
+        async with TestClient(TestServer(app)) as client:
+            r=await client.get("/cinema/support",allow_redirects=False)
+            self.assertEqual(r.status,303)
+            token="a"*64;headers={"Cookie":"jk_cinema_new_session="+token}
+            r=await client.get("/cinema/support",headers=headers)
+            self.assertEqual(r.status,200)
+            body=await r.text()
+            self.assertIn("&lt;script&gt;not code&lt;/script&gt;",body)
+            r=await client.post("/cinema/support",data={"message":"Hello"},headers=headers,allow_redirects=False)
+            self.assertEqual(r.status,403)
+            r=await client.post("/cinema/support",data={"message":"Hello","csrf":fresh_web.digest("member-action:"+token)},headers=headers,allow_redirects=False)
+            self.assertEqual(r.status,303)
+            args=store.state.update_one.call_args.args
+            self.assertEqual(args[0],{"_id":"websupport:demo"})
+            self.assertEqual(args[1]["$push"]["messages"]["$each"][0]["message"],"Hello")
+
     def test_music_mime(self):
         self.assertEqual(media_type("track.mp3","audio"),"audio/mpeg")
         self.assertIsNone(media_type("track.html","audio"))
