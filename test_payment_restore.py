@@ -25,12 +25,13 @@ class PaymentsRestore(unittest.IsolatedAsyncioTestCase):
         ctx=NS(user_data={})
         await env["pay_menu"](NS(),ctx)
         rows=env["panel"].await_args.args[3]
-        self.assertIn(("📲 BHARATPE QR • MANUAL APPROVAL","pay:rupees"),rows[0])
-        self.assertIn(("⭐ TELEGRAM STARS","pay:plans"),rows[1])
+        self.assertIn(("⭐ TELEGRAM STARS","pay:plans"),rows[0])
+        self.assertIn(("🧾 BHARATPE • PREVIOUS UTR","pay:rupees"),rows[1])
         await env["rupee_menu"](NS(),ctx)
         rows=env["panel"].await_args.args[3]
-        self.assertEqual(rows[0],[("💎 7D · ₹9",),("💎 30D · ₹29",)])
-        self.assertEqual(rows[2],[("💎 180D · ₹149",),("💎 365D · ₹299",)])
+        self.assertEqual(rows[0],[("💎 7D · ₹9","pay:receipt:week"),("💎 30D · ₹29","pay:receipt:month")])
+        self.assertEqual(rows[2],[("💎 180D · ₹149","pay:receipt:6month"),("💎 365D · ₹299","pay:receipt:year")])
+        self.assertIn("No website login required",env["panel"].await_args.args[2])
         await env["receipt_menu"](NS(),ctx,"quarter")
         self.assertEqual(ctx.user_data["receipt_quote"]["days"],90)
         self.assertGreater(ctx.user_data["receipt_until"],time.monotonic())
