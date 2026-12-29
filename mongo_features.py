@@ -22,16 +22,61 @@ def active(store,uid):
     return owner(uid) or store.active_vip(uid)
 def verified(store,uid):
     return bool(store.users.find_one({"_id":uid,"verified_until":{"$gt":now()}},max_time_ms=3000))
+def fsub_environment():
+    """Deployment-managed channel stays independent of manually saved channels."""
+    raw=os.getenv("AUTH_CHANNEL","").strip() or os.getenv("AUTH_CHANNEL_ID","").strip()
+    link=os.getenv("AUTH_CHANNEL_LINK","").strip()
+    if not raw:return None,None,("AUTH_CHANNEL is missing" if link else None)
+    if not re.fullmatch(r"-[0-9]{1,16}",raw) or int(raw)>=0:
+        return None,None,"AUTH_CHANNEL must be a negative numeric chat ID"
+    if link and not valid_fsub_link(link):
+        return int(raw),None,"AUTH_CHANNEL_LINK is invalid"
+    return int(raw),link or None,None
+
+def valid_fsub_link(link):
+    return bool(isinstance(link,str) and re.fullmatch(r"https://t\.me/(?:\+[A-Za-z0-9_-]+|joinchat/[A-Za-z0-9_-]+|[A-Za-z][A-Za-z0-9_]{3,31})/?",link))
+
+def fsub_channels(policy):
+    env,_,_=fsub_environment()
+    manual=[cid for cid in policy.get("fsub",[]) if type(cid) is int and cid<0][:5]
+    return list(dict.fromkeys(([env] if env is not None else [])+manual))
+
+def fsub_link(policy,cid):
+    env,link,_=fsub_environment()
+    if cid==env and link:return link
+    links=policy.get("fsub_links") or {}
+    value=links.get(str(cid))
+    return value if valid_fsub_link(value) else None
+
+async def resolve_fsub(bot,cid,link=None):
+    chat=await bot.get_chat(cid)
+    if chat.type not in ("channel","supergroup","group"):raise ValueError("Use a channel or group ID.")
+    member=await bot.get_chat_member(cid,bot.id)
+    if member.status not in ("administrator","creator"):raise ValueError("Make the bot an admin in this channel.")
+    if link and not valid_fsub_link(link):raise ValueError("Use a valid https://t.me/ invite link.")
+    username=getattr(chat,"username",None)
+    if link and username and not ("/+" in link or "/joinchat/" in link) and link.rstrip("/").split("/")[-1].casefold()!=username.casefold():
+        raise ValueError("Public invite link does not match the channel.")
+    if not link:
+        link="https://t.me/"+username if username else getattr(chat,"invite_link",None)
+        if not link and (member.status=="creator" or getattr(member,"can_invite_users",False)):
+            link=(await bot.create_chat_invite_link(cid,name="JK Force Subscribe")).invite_link
+    if not valid_fsub_link(link):raise ValueError("Set a matching channel invite link, or grant bot invite permission.")
+    return link
+
 async def access_reason(store,bot,uid,doc=None):
     policy=await db(settings,store)
     if not owner(uid):
         if policy.get("maintenance"):return "maintenance"
         if await db(store.users.find_one,{"_id":uid,"banned":True}):return "banned"
-        for cid in (policy.get("fsub",[])[:5] if policy.get("fsub_enabled",True) else []):
+        if policy.get("fsub_enabled",True):
+            env,_,issue=fsub_environment()
+            if issue and env is None:return "join_config"
+        for cid in (fsub_channels(policy) if policy.get("fsub_enabled",True) else []):
             try:
                 member=await bot.get_chat_member(cid,uid)
                 if member.status not in ("member","administrator","creator") and not (member.status=="restricted" and member.is_member):return "join"
-            except Exception:return "join"
+            except Exception:return "join_config"
     premium=await db(active,store,uid)
     if doc and doc.get("access")=="vip" and not premium:return "vip"
     if policy.get("verify_enabled") and not premium and not await db(verified,store,uid):return "verify"
@@ -138,7 +183,7 @@ def fsub_request_key(cid,uid):
     return f"fsubreq:{cid}:{uid}"
 
 def track_fsub_request(store,cid,uid,request_at):
-    if cid not in settings(store).get("fsub",[])[:5]:return False
+    if cid not in fsub_channels(settings(store)):return False
     # No invite URLs, names or bios are retained.
     store.state.update_one({"_id":fsub_request_key(cid,uid)},
         {"$set":{"channel":cid,"uid":uid,"request_at":request_at,
@@ -152,7 +197,7 @@ async def reset_fsub_requests(store,bot,cutoff):
     """Decline only tracked, still-pending requests; never remove members."""
     from telegram.error import BadRequest,RetryAfter
     result={"reset":0,"resolved":0,"failed":0,"rate_limited":False}
-    channels=(await db(settings,store)).get("fsub",[])[:5]
+    channels=fsub_channels(await db(settings,store))
     if not channels:return result
     permitted=[]
     for cid in channels:
@@ -168,7 +213,7 @@ async def reset_fsub_requests(store,bot,cutoff):
     if not permitted:return result
     cursor="fsubreq:"
     while True:
-        active=(await db(settings,store)).get("fsub",[])[:5]
+        active=fsub_channels(await db(settings,store))
         allowed=[cid for cid in permitted if cid in active]
         if not allowed:break
         def batch():
