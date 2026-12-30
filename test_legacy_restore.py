@@ -110,6 +110,7 @@ class RestoreTests(unittest.IsolatedAsyncioTestCase):
             r=await client.get("/cinema/verify",headers=headers)
             body=await r.text()
             self.assertIn("HOW TO VERIFY",body)
+            self.assertIn("window.location.assign(u.href)",body)
             self.assertIn("12 hours",body)
             self.assertIn("/cinema/verification-guide.mp4",body)
             r=await client.get("/cinema/verification-guide.mp4",headers={"Range":"bytes=0-31"})
@@ -142,16 +143,32 @@ class RestoreTests(unittest.IsolatedAsyncioTestCase):
             http_response=transport.__aenter__.return_value.get.return_value.__aenter__.return_value
             http_response.status=200
             http_response.json=AsyncMock(return_value={"status":"success","shortenedUrl":"https://softurl.in/example"})
-            with patch("aiohttp.ClientSession",return_value=transport),patch.dict("os.environ",{"SOFTURL_API":"fake","WEB_SOFTURL_API":""}),patch("fresh_web.secrets.token_urlsafe",return_value="x"*32):
-                r=await client.post("/cinema/verify",data={"csrf":digest("member-action:"+"a"*64)},headers=headers,allow_redirects=False)
+            with patch("aiohttp.ClientSession",return_value=transport),patch.dict("os.environ",{"SOFTURL_API":"fake","WEB_SOFTURL_API":"unused-other-key"}),patch("fresh_web.secrets.token_urlsafe",return_value="x"*43):
+                r=await client.post("/cinema/verify",data={"csrf":digest("member-action:"+"a"*64)},headers={**headers,"Accept":"application/json"},allow_redirects=False)
             self.assertEqual(r.status,200)
-            self.assertIn('href="https://softurl.in/example"',await r.text())
-            self.assertEqual(transport.__aenter__.return_value.get.call_args.kwargs["params"]["url"],"https://example.test/cinema/verify/"+"x"*32)
+            self.assertEqual(await r.json(),{"url":"https://softurl.in/example"})
+            self.assertEqual(transport.__aenter__.return_value.get.call_args.kwargs["params"],{"api":"fake","url":"https://example.test/cinema/verify/"+"x"*43})
             with patch("fresh_web.mf.event_log",AsyncMock()):
-                r=await client.get("/cinema/verify/"+"x"*32,headers=headers,allow_redirects=False)
+                r=await client.get("/cinema/verify/"+"x"*43,headers=headers,allow_redirects=False)
             self.assertEqual(r.status,303)
             self.assertEqual(r.headers["Location"],"/cinema")
             self.assertEqual(accounts.update_one.call_args.args[0]["_id"],"demo")
+            # Non-JS clients still navigate to a validated SoftURL, not a bot.
+            with patch("aiohttp.ClientSession",return_value=transport),patch.dict("os.environ",{"SOFTURL_API":"fake"}),patch("fresh_web.secrets.token_urlsafe",return_value="y"*43):
+                r=await client.post("/cinema/verify",data={"csrf":digest("member-action:"+"a"*64)},headers=headers,allow_redirects=False)
+            self.assertEqual(r.status,303)
+            self.assertEqual(r.headers["Location"],"https://softurl.in/example")
+            accounts.update_one.reset_mock()
+            http_response.json=AsyncMock(return_value={"status":"success","shortenedUrl":"https://t.me/example_bot?startapp=verify"})
+            with patch("aiohttp.ClientSession",return_value=transport),patch.dict("os.environ",{"SOFTURL_API":"fake"}):
+                r=await client.post("/cinema/verify",data={"csrf":digest("member-action:"+"a"*64)},headers={**headers,"Accept":"application/json"},allow_redirects=False)
+            self.assertEqual(r.status,503)
+            accounts.update_one.assert_not_called()
+            # Previously issued 32-character callback links continue to work.
+            with patch("fresh_web.mf.event_log",AsyncMock()):
+                r=await client.get("/cinema/verifyreturn/"+"x"*32,headers=headers,allow_redirects=False)
+            self.assertEqual(r.status,303)
+            self.assertEqual(r.headers["Location"],"/cinema")
 
     async def test_website_spelling_corrects_and_offers_choices(self):
         app=web.Application();store=test_store()

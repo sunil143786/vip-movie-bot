@@ -739,17 +739,25 @@ def register_routes(server,store,bot,base,stream=None):
     async def verify_page(req):
         user,row=await account(req)
         enabled,hours=await db(mf.verification_policy,store)
+        json_request=req.method=="POST" and req.headers.get("Accept")=="application/json"
+        def verify_json(data):
+            return web.json_response(data,headers={"Cache-Control":"no-store","Referrer-Policy":"no-referrer","X-Content-Type-Options":"nosniff"})
         if (await db(mf.settings,store)).get("web_free_mode") or not enabled or row.get("vip_expiry",0)>mf.now() or row.get("verified_until",0)>mf.now():
+            if json_request:return verify_json({"ok":True})
             remaining=max(0,(row.get("verified_until",0)-mf.now()+59)//60)
             note=f"<p>Verified access: {remaining} minutes remaining.</p>" if remaining else ""
             return response("<h1>✅ Access active</h1>"+note+"<a class='button' href='/cinema'>Continue</a>",user)
         if req.method=="GET":
-            return response(f'<section class="auth"><h1>🔐 Verification</h1><p>Free access for {hours} hours. Complete SoftURL verification in this browser and return to JK Cinema. Telegram is not required. Never click ads, install unknown apps or enter passwords or OTPs.</p><form method="post" action="/cinema/verify" target="_self"><input type="hidden" name="csrf" value="{member_csrf(req)}"><button class="primary">♻ VERIFY NOW</button></form><details class="notice"><summary>▶ HOW TO VERIFY</summary><p>Follow the SoftURL steps only. On this website, the final link returns to JK Cinema.</p><video controls playsinline preload="none" style="width:100%;max-height:60vh;background:#000" src="/cinema/verification-guide.mp4"></video></details><div class="profile-actions"><a class="secondary" href="/cinema/vip">◆ GET VIP — SKIP VERIFICATION</a><a class="secondary" href="/cinema">← BACK</a></div></section>',user)
+            body=f'<section class="auth"><h1>🔐 Verification</h1><p>Free access for {hours} hours. Complete verification in your browser and return to JK Cinema. Never click advertisements, install unknown apps or enter passwords or OTPs.</p><form id="web-verify-form" method="post" action="/cinema/verify" target="_self"><input type="hidden" name="csrf" value="{member_csrf(req)}"><button id="web-verify-start" class="primary">♻ VERIFY NOW</button></form><p id="web-verify-status" role="status" aria-live="polite"></p><details class="notice"><summary>▶ HOW TO VERIFY</summary><video controls playsinline preload="none" style="width:100%;max-height:60vh;background:#000" src="/cinema/verification-guide.mp4"></video></details><div class="profile-actions"><a class="secondary" href="/cinema/vip">◆ GET VIP — SKIP VERIFICATION</a><a class="secondary" href="/cinema">← BACK</a></div></section>'
+            # Same first-party JSON + location.assign flow as the original website.
+            body+='''<script>(()=>{const form=document.getElementById("web-verify-form"),start=document.getElementById("web-verify-start"),status=document.getElementById("web-verify-status");form.addEventListener("submit",async e=>{e.preventDefault();if(start.disabled)return;start.disabled=true;status.textContent="Preparing verification…";try{const res=await fetch(form.action,{method:"POST",headers:{"Accept":"application/json"},body:new URLSearchParams(new FormData(form)),credentials:"same-origin",redirect:"error",cache:"no-store"});if(!res.ok)throw Error();const r=await res.json();if(r.ok){window.location.assign("/cinema");return;}const u=new URL(r.url);if(u.protocol!=="https:"||!["softurl.in","www.softurl.in"].includes(u.host)||u.username||u.password||!u.pathname.split("/").join(""))throw Error();window.location.assign(u.href);}catch(e){status.textContent="Verification link unavailable. Try again or open JK Cinema in Chrome.";}finally{start.disabled=false;}});})();</script>'''
+            return response(body,user)
         await checked_form(req)
-        api=os.getenv("WEB_SOFTURL_API","").strip() or os.getenv("SOFTURL_API","").strip()
+        # The pre-migration website and Telegram bot used the same SoftURL key.
+        api=os.getenv("SOFTURL_API","").strip()
         if not api or verify_slots.locked():raise web.HTTPServiceUnavailable()
         if not permit("verify:"+user,3):raise web.HTTPTooManyRequests(text="Please wait before requesting another verification link.")
-        token=secrets.token_urlsafe(24)
+        token=secrets.token_urlsafe(32)
         import aiohttp
         from urllib.parse import urlparse
         async with verify_slots:
@@ -766,11 +774,13 @@ def register_routes(server,store,bot,base,stream=None):
                 if str(data.get("status","")).lower()!="success" or parsed.scheme!="https" or parsed.netloc.lower() not in ("softurl.in","www.softurl.in") or not parsed.path.strip("/"):raise ValueError()
                 await db((store.state if user==OWNER_ID else accounts).update_one,{"_id":user},{"$set":{"verification":{"digest":digest(token),"expiry":mf.now()+1800}}},upsert=user==OWNER_ID)
             except Exception:raise web.HTTPServiceUnavailable(text="Verification unavailable. Retry shortly.") from None
-        return response(f'<section class="auth"><h1>🔐 SoftURL verification</h1><p>Open the link below in this browser. After completing SoftURL, return to JK Cinema. No Telegram bot or Mini App is needed.</p><a class="primary" href="{esc(link)}" rel="noopener noreferrer">CONTINUE TO SOFTURL →</a><p class="small">If opened inside Telegram, use the browser menu to open in Chrome and sign into the same JK Cinema account first.</p><a class="secondary" href="/cinema/verify">← Back</a></section>',user)
+        if json_request:return verify_json({"url":link})
+        # Normal-browser fallback when JavaScript is disabled.
+        raise web.HTTPSeeOther(link,headers={"Cache-Control":"no-store","Referrer-Policy":"no-referrer"})
     async def verify_return(req):
         user,_=await account(req)
         token=req.match_info["token"]
-        if not re.fullmatch(r"[A-Za-z0-9_-]{32}",token):raise web.HTTPNotFound()
+        if not re.fullmatch(r"(?:[A-Za-z0-9_-]{43}|[A-Za-z0-9_-]{32})",token):raise web.HTTPNotFound()
         enabled,hours=await db(mf.verification_policy,store)
         if enabled:
             result=await db((store.state if user==OWNER_ID else accounts).update_one,{"_id":user,"verification.digest":digest(token),"verification.expiry":{"$gt":mf.now()}},{"$max":{"verified_until":mf.now()+hours*3600},"$set":{"verified_at":mf.now()},"$unset":{"verification":""}})
