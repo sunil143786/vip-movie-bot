@@ -15,6 +15,50 @@ from mongo_catalog import is_mongo_id, mongo_filter
 from search_filters import FILTERS, filter_label
 from fresh_store import spelling_candidates
 
+CATALOGUE_PAGING_SCRIPT="""<script>
+(()=> {
+  const cards=document.getElementById("catalogue-results");
+  const nav=document.getElementById("catalogue-pagination");
+  const status=document.getElementById("catalogue-load-status");
+  if(!cards||!nav||!status)return;
+  let busy=false;
+  nav.addEventListener("click",async e=>{
+    const more=e.target.closest("[data-catalogue-more]");
+    if(!more||e.ctrlKey||e.metaKey||e.shiftKey||e.altKey)return;
+    e.preventDefault();
+    if(busy)return;
+    busy=true;
+    more.setAttribute("aria-disabled","true");
+    more.textContent="Loading…";
+    status.textContent="";
+    try{
+      const res=await fetch(more.href,{credentials:"same-origin",cache:"no-store"});
+      if(!res.ok)throw Error("Request failed");
+      const doc=new DOMParser().parseFromString(await res.text(),"text/html");
+      const incoming=doc.getElementById("catalogue-results");
+      const nextNav=doc.getElementById("catalogue-pagination");
+      if(!nextNav)throw Error("Session expired");
+      const scrollTop=window.scrollY;
+      more.blur();
+      const seen=new Set(Array.from(cards.children,c=>c.dataset.fileId));
+      for(const card of incoming?Array.from(incoming.children):[]){
+        if(!seen.has(card.dataset.fileId)){
+          seen.add(card.dataset.fileId);
+          cards.appendChild(card);
+        }
+      }
+      const next=nextNav.querySelector("[data-catalogue-more]");
+      if(next){more.href=next.getAttribute("href");more.textContent="Load more ↓";}
+      else{more.remove();status.textContent="You have reached the end.";}
+      window.scrollTo({top:scrollTop,behavior:"instant"});
+    }catch(err){
+      more.textContent="Load more ↓";
+      status.textContent="Could not load more. Tap again to retry.";
+    }finally{busy=false;more.removeAttribute("aria-disabled");}
+  });
+})();
+</script>"""
+
 PAGE=12
 MAX_THUMB=512*1024
 SESSION_AGE=7*86400
@@ -52,8 +96,9 @@ def youtube_cards(payload,search):
         if not isinstance(title,str) or not isinstance(channel,str):continue
         seen.add(ident)
         allowed=search or item.get("status",{}).get("embeddable") is True
-        play=f'<button type="button" class="button youtube-play" data-video="{ident}" data-title="{esc(html.unescape(title[:300]))}">▶ Play here</button>' if allowed else ""
-        cards.append(f'<article class="song-row youtube-song"><img loading="lazy" width="104" height="59" src="https://i.ytimg.com/vi/{ident}/mqdefault.jpg" alt=""><div class="song-info"><b>{esc(html.unescape(title[:300]))}</b><p class="small">{esc(html.unescape(channel[:150]))} · YouTube</p>{play}<a class="secondary" href="https://www.youtube.com/watch?v={ident}" target="_blank" rel="noopener noreferrer">Open on YouTube ↗</a></div></article>')
+        play=f'<button type="button" class="button youtube-play" data-video="{ident}" data-title="{esc(html.unescape(title[:300]))}">▶ PLAY</button>' if allowed else ""
+        action=play or f'<a class="secondary" href="https://www.youtube.com/watch?v={ident}" target="_blank" rel="noopener noreferrer">YouTube ↗</a>'
+        cards.append(f'<article class="song-row youtube-song"><img loading="lazy" width="104" height="59" src="https://i.ytimg.com/vi/{ident}/mqdefault.jpg" alt=""><div class="song-info"><b>{esc(html.unescape(title[:300]))}</b><p class="small">{esc(html.unescape(channel[:150]))} · YouTube</p></div><div class="music-buttons">{action}</div></article>')
     return "".join(cards)
 
 class YoutubeMusic:
@@ -115,9 +160,9 @@ def image_type(data):
 CSS=mongo_stream.PLAYER_CSS+"""
 .youtube-song img{width:104px;height:59px;object-fit:cover;border-radius:8px;flex-shrink:0}.youtube-song .button{margin-top:3px}.youtube-results{margin-top:22px}.access-popup{position:fixed;top:14px;left:50%;transform:translateX(-50%);width:min(420px,calc(100% - 28px));z-index:1000;display:flex;gap:12px;align-items:flex-start;padding:16px;color:#f5ebd2;background:#151e25;border:1px solid #d3b16c;border-radius:14px;box-shadow:0 12px 36px #0009}.access-popup[hidden]{display:none}.access-popup-icon{font-size:24px}.access-popup strong{color:#f6d68b;font-size:16px}.access-popup p{margin:4px 0;font-size:13px}.access-popup small{font-size:12px;color:#b9c5d0}.access-popup button{margin-left:auto;background:transparent;color:#e5d9bc;border:0;font-size:24px;cursor:pointer;line-height:1;padding:4px}
 
-a{color:inherit;text-decoration:none}.header-tools{display:flex;gap:8px;align-items:center}.header-link{font-size:12px;color:var(--gold);font-weight:750}.notice{border:1px solid #63502e;background:#171923;padding:13px;border-radius:12px;margin:12px 0;color:#e8ddc5;font-size:13px;line-height:1.5}.auth-notice{font-size:11px;margin:10px 0}.primary,.secondary,.button,.vip-button{display:inline-block;text-align:center;cursor:pointer}.button{border:0;background:linear-gradient(120deg,#f9d77c,#e7b54f);color:#17130c;border-radius:10px;padding:11px 14px;font-size:13px;font-weight:750}.button:hover{filter:brightness(1.05)}.auth{max-width:470px;margin:20px auto;border:1px solid #62502e;background:#101722;border-radius:16px;padding:20px}.auth input:not([type=hidden]),main form:not(.search):not(#auth) input:not([type=hidden]){min-width:0;max-width:100%;border:1px solid #455065;border-radius:9px;background:#151d2b;color:white;padding:11px;font:inherit}.auth form{display:grid;gap:12px}.auth label{font-weight:650;font-size:13px}.error{color:#ffadb0;font-size:13px}.small{font-size:12px;color:#aab6ca}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:12px;margin:18px 0}.details.item{padding:15px;border-radius:10px;background:#151c2b;border:1px solid #343a45}.nav{display:flex;justify-content:space-between;gap:10px;margin-top:20px}.file-actions a{display:block;text-align:center;min-height:34px;border-radius:7px;font-weight:750;padding:8px 3px;font-size:11px}.tile img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;z-index:1}.tile img[hidden]{display:none}.brand{text-decoration:none}.auth-switch{display:block;text-align:center}.profile-actions{display:grid;gap:10px}.profile-actions>a,.profile-actions>form>button{width:100%}.profile-actions button{font-weight:750}.catalog-empty{padding:30px 12px;text-align:center;color:#9faac1}.royal-access .secondary{color:#f4d58c;text-decoration:none}.royal-home .tile{display:grid;place-items:center}.royal-home .item h3{margin:0 0 5px}.royal-home .file-actions a{overflow-wrap:anywhere}.live-status.static{color:#f2d18e}.live-status.static:before{background:#f2d18e;animation:none}.royal-nav{grid-template-columns:repeat(3,minmax(0,1fr))}@media(min-width:650px){.royal-nav{grid-template-columns:repeat(6,minmax(0,1fr))}}.track{padding:12px;background:#101722;border:1px solid #343a45;border-radius:10px;margin:12px 0}.track audio{width:100%;margin-top:12px}.music-hero{background-image:url("/cinema/cover-music.webp")}.auth-title em{font-style:normal;color:var(--gold)}.catalogue-filters{display:grid;grid-template-columns:repeat(auto-fit,minmax(115px,1fr));gap:8px;margin:14px 0;align-items:end}.catalogue-filters label{display:grid;gap:5px;font-size:12px;color:#e8d4a2}.catalogue-filters select,.music-controls select{width:100%;min-width:0;color:#f4e8c7;background:#181f2d;border:1px solid #76623b;border-radius:9px;padding:9px;font:inherit}.version-choice[hidden]{display:none}.version-panel{margin:16px 0}.music-controls{display:flex;gap:8px;align-items:center;margin:14px 0;flex-wrap:wrap}.music-controls select{width:auto;max-width:100%}.song-row{display:flex;align-items:center;gap:12px;padding:12px;border:1px solid #3a3d45;border-radius:12px;background:#151c2b;margin:8px 0}.song-row .song-info{flex:1;min-width:0;overflow-wrap:anywhere}.song-row .button{flex-shrink:0}.music-now{position:sticky;bottom:8px;background:#151c2b;border:1px solid #b99a52;padding:14px;border-radius:14px;z-index:5;margin:16px 0;box-shadow:0 8px 25px #0008}.music-now[hidden]{display:none}.music-now audio{width:100%;margin-top:8px}
+a{color:inherit;text-decoration:none}.header-tools{display:flex;gap:8px;align-items:center}.header-link{font-size:12px;color:var(--gold);font-weight:750}.notice{border:1px solid #63502e;background:#171923;padding:13px;border-radius:12px;margin:12px 0;color:#e8ddc5;font-size:13px;line-height:1.5}.auth-notice{font-size:11px;margin:10px 0}.primary,.secondary,.button,.vip-button{display:inline-block;text-align:center;cursor:pointer}.button{border:0;background:linear-gradient(120deg,#f9d77c,#e7b54f);color:#17130c;border-radius:10px;padding:11px 14px;font-size:13px;font-weight:750}.button:hover{filter:brightness(1.05)}.auth{max-width:470px;margin:20px auto;border:1px solid #62502e;background:#101722;border-radius:16px;padding:20px}.auth input:not([type=hidden]),main form:not(.search):not(#auth) input:not([type=hidden]){min-width:0;max-width:100%;border:1px solid #455065;border-radius:9px;background:#151d2b;color:white;padding:11px;font:inherit}.auth form{display:grid;gap:12px}.auth label{font-weight:650;font-size:13px}.error{color:#ffadb0;font-size:13px}.small{font-size:12px;color:#aab6ca}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:12px;margin:18px 0}.details.item{padding:15px;border-radius:10px;background:#151c2b;border:1px solid #343a45}.nav{display:flex;justify-content:space-between;gap:10px;margin-top:20px}.file-actions a{display:block;text-align:center;min-height:34px;border-radius:7px;font-weight:750;padding:8px 3px;font-size:11px}.tile img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;z-index:1}.tile img[hidden]{display:none}.brand{text-decoration:none}.auth-switch{display:block;text-align:center}.profile-actions{display:grid;gap:10px}.profile-actions>a,.profile-actions>form>button{width:100%}.profile-actions button{font-weight:750}.catalog-empty{padding:30px 12px;text-align:center;color:#9faac1}.royal-access .secondary{color:#f4d58c;text-decoration:none}.royal-home .tile{display:grid;place-items:center}.royal-home .item h3{margin:0 0 5px}.royal-home .file-actions a{overflow-wrap:anywhere}.live-status.static{color:#f2d18e}.live-status.static:before{background:#f2d18e;animation:none}.royal-nav{grid-template-columns:repeat(3,minmax(0,1fr))}@media(min-width:650px){.royal-nav{grid-template-columns:repeat(6,minmax(0,1fr))}}.track{padding:12px;background:#101722;border:1px solid #343a45;border-radius:10px;margin:12px 0}.track audio{width:100%;margin-top:12px}.music-hero{background-image:url("/cinema/cover-music.webp")}.auth-title em{font-style:normal;color:var(--gold)}.catalogue-filters{display:grid;grid-template-columns:repeat(auto-fit,minmax(115px,1fr));gap:8px;margin:14px 0;align-items:end}.catalogue-filters label{display:grid;gap:5px;font-size:12px;color:#e8d4a2}.catalogue-filters select,.music-controls select{width:100%;min-width:0;color:#f4e8c7;background:#181f2d;border:1px solid #76623b;border-radius:9px;padding:9px;font:inherit}.version-choice[hidden]{display:none}.version-panel{margin:16px 0}.music-controls{display:flex;gap:8px;align-items:center;margin:14px 0;flex-wrap:wrap}.music-controls select{width:auto;max-width:100%}.song-row{display:flex;align-items:center;gap:12px;padding:12px;border:1px solid #3a3d45;border-radius:12px;background:#151c2b;margin:8px 0}.song-row .song-info{flex:1;min-width:0;overflow-wrap:anywhere}.song-row .button{flex-shrink:0}.youtube-song{gap:10px;padding:10px}.youtube-song img{width:76px;height:auto;aspect-ratio:16/9;object-fit:cover;border-radius:8px}.youtube-song .song-info b{font-size:14px;line-height:1.35;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}.youtube-song .song-info p{font-size:12px;margin:4px 0}.music-buttons .button,.music-buttons .secondary{font-size:12px;padding:9px 12px;white-space:nowrap}.youtube-song .music-buttons{flex-shrink:0}.music-mode[aria-pressed=true]{outline:2px solid #f4ce76;outline-offset:2px}@media(max-width:360px){.youtube-song img{width:58px}.music-buttons .button{padding:8px}}#catalogue-results,#catalogue-pagination{overflow-anchor:none}.music-now{position:sticky;bottom:8px;background:#151c2b;border:1px solid #b99a52;padding:14px;border-radius:14px;z-index:5;margin:16px 0;box-shadow:0 8px 25px #0008}.music-now[hidden]{display:none}.music-now audio{width:100%;margin-top:8px}
 """
-MUSIC_SCRIPT='''<script>(()=>{const form=document.getElementById("music-search"),lang=document.getElementById("music-language"),results=document.getElementById("music-results"),status=document.getElementById("music-status"),audio=document.getElementById("music-audio"),now=document.getElementById("music-now");let mode=new URLSearchParams(location.search).get("mode")==="trending"?"trending":"latest",serial=0,controller;function active(){document.querySelectorAll(".music-mode").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.mode===mode)));}active();const yt=document.getElementById("youtube-now"),frame=document.getElementById("youtube-frame");function closeVideo(){frame.removeAttribute("src");yt.hidden=true;}document.getElementById("youtube-close").addEventListener("click",closeVideo);async function load(url){const seq=++serial;if(controller)controller.abort();controller=new AbortController();const u=new URL(url,location.href);u.searchParams.set("partial","1");status.textContent="Loading…";try{const r=await fetch(u,{signal:controller.signal,credentials:"same-origin"});if(!r.ok||r.redirected)throw Error();const html=await r.text();if(seq!==serial)return;results.innerHTML=html;u.searchParams.delete("partial");history.replaceState(null,"",u);status.textContent="";}catch(e){if(seq===serial&&e.name!=="AbortError")status.textContent="Unable to load. Try again."}}function search(){const p=new URLSearchParams({q:form.elements.q.value,language:lang.value,mode});load("/cinema/music?"+p)}form.addEventListener("submit",e=>{e.preventDefault();search()});lang.addEventListener("change",search);document.querySelectorAll(".music-mode").forEach(b=>b.addEventListener("click",()=>{mode=b.dataset.mode;active();search()}));results.addEventListener("click",e=>{const page=e.target.closest(".music-page");if(page){e.preventDefault();load(page.href);return;}const video=e.target.closest(".youtube-play");if(video){const id=video.dataset.video;if(!/^[A-Za-z0-9_-]{11}$/.test(id))return;audio.pause();now.hidden=true;document.getElementById("youtube-title").textContent=video.dataset.title;yt.hidden=false;frame.src="https://www.youtube.com/embed/"+id+"?autoplay=1&playsinline=1";yt.scrollIntoView({behavior:"smooth",block:"start"});return;}const b=e.target.closest(".song-play");if(!b)return;closeVideo();document.getElementById("music-title").textContent=b.dataset.title;document.getElementById("music-artist").textContent=b.dataset.artist;now.hidden=false;if(audio.getAttribute("src")!==b.dataset.src)audio.src=b.dataset.src;audio.play().catch(()=>{status.textContent="Tap play to start audio.";});if("mediaSession" in navigator&&"MediaMetadata" in window){navigator.mediaSession.metadata=new MediaMetadata({title:b.dataset.title,artist:b.dataset.artist});}});})();</script>'''
+MUSIC_SCRIPT='''<script>(()=>{const form=document.getElementById("music-search"),lang=document.getElementById("music-language"),results=document.getElementById("music-results"),status=document.getElementById("music-status"),audio=document.getElementById("music-audio"),now=document.getElementById("music-now");let mode=new URLSearchParams(location.search).get("mode")||"trending",serial=0,controller;function active(){document.querySelectorAll(".music-mode").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.mode===mode)));}active();const yt=document.getElementById("youtube-now"),frame=document.getElementById("youtube-frame");function closeVideo(){frame.removeAttribute("src");document.getElementById("youtube-open").removeAttribute("href");yt.hidden=true;}document.getElementById("youtube-close").addEventListener("click",closeVideo);async function load(url){const seq=++serial;if(controller)controller.abort();controller=new AbortController();const u=new URL(url,location.href);u.searchParams.set("partial","1");status.textContent="Loading…";try{const r=await fetch(u,{signal:controller.signal,credentials:"same-origin"});if(!r.ok||r.redirected)throw Error();const html=await r.text();if(seq!==serial)return;results.innerHTML=html;u.searchParams.delete("partial");history.replaceState(null,"",u);status.textContent="";}catch(e){if(seq===serial&&e.name!=="AbortError")status.textContent="Unable to load. Try again."}}function search(){const p=new URLSearchParams({q:form.elements.q.value,language:lang.value,mode});load("/cinema/music?"+p)}form.addEventListener("submit",e=>{e.preventDefault();mode="search";active();search()});lang.addEventListener("change",search);document.querySelectorAll(".music-mode").forEach(b=>b.addEventListener("click",()=>{mode=b.dataset.mode;if(mode==="trending")form.elements.q.value="";active();search()}));results.addEventListener("click",e=>{const page=e.target.closest(".music-page");if(page){e.preventDefault();load(page.href);return;}const video=e.target.closest(".youtube-play");if(video){const id=video.dataset.video;if(!/^[A-Za-z0-9_-]{11}$/.test(id))return;audio.pause();now.hidden=true;document.getElementById("youtube-title").textContent=video.dataset.title;yt.hidden=false;document.getElementById("youtube-open").href="https://www.youtube.com/watch?v="+id;frame.src="https://www.youtube-nocookie.com/embed/"+id+"?autoplay=1&playsinline=1";yt.scrollIntoView({behavior:"smooth",block:"start"});return;}const b=e.target.closest(".song-play");if(!b)return;closeVideo();document.getElementById("music-title").textContent=b.dataset.title;document.getElementById("music-artist").textContent=b.dataset.artist;now.hidden=false;if(audio.getAttribute("src")!==b.dataset.src)audio.src=b.dataset.src;audio.play().catch(()=>{status.textContent="Tap play to start audio.";});if("mediaSession" in navigator&&"MediaMetadata" in window){navigator.mediaSession.metadata=new MediaMetadata({title:b.dataset.title,artist:b.dataset.artist});}});})();</script>'''
 NOTICE="Database update: Old Neon website accounts are no longer active on this website. Purane users: Create New Account par jaakar new username aur password banayein. Old VIP access is not transferred automatically. Old records have not been deleted; contact support for previous VIP."
 def page(body,user=None,owner=False):
     from mongo_owner import OWNER_ID
@@ -261,7 +306,7 @@ def card(row,botname,stream=False):
     eligible=stream and mongo_stream.eligible(row.get("name"),row.get("kind"),row.get("file_size"))
     actions=f'<a class="watch" href="/cinema/watch/{ident}">▶ WATCH</a><a class="get" href="/cinema/download/{ident}">↓ DOWNLOAD</a>' if eligible else f'<a class="get" href="https://t.me/{esc(botname)}?start=f_{ident}" rel="noopener noreferrer">Open in Telegram</a>'
     # Keep the original Telegram fallback for non-browser-compatible media only.
-    return f'<article class="card"><a class="tile" href="/cinema/details/{ident}" aria-label="View details"><span aria-hidden="true">🎞</span>{thumb}</a><div class="item"><h3><a href="/cinema/details/{ident}">{name}</a></h3><p>{"VIP" if row.get("access")=="vip" else "Free"}</p></div><div class="file-actions">{actions}</div></article>'
+    return f'<article class="card" data-file-id="{ident}"><a class="tile" href="/cinema/details/{ident}" aria-label="View details"><span aria-hidden="true">🎞</span>{thumb}</a><div class="item"><h3><a href="/cinema/details/{ident}">{name}</a></h3><p>{"VIP" if row.get("access")=="vip" else "Free"}</p></div><div class="file-actions">{actions}</div></article>'
 def setup(store):
     token=store.files.name.removeprefix("files_")
     accounts=store.db["web_accounts_"+token]
@@ -420,7 +465,8 @@ def register_routes(server,store,bot,base,stream=None):
                 docs={r["_id"]:r for r in store.files.find({"$and":[match,{"_id":{"$in":ids}}]},projection).max_time_ms(3000)}
                 return [docs[i] for i in ids if i in docs][(p-1)*PAGE:p*PAGE+1]
             if mode=="trending":match["web_views"]={"$gt":0}
-            return list(store.files.find(match,projection).sort("web_views" if mode=="trending" else "_id",-1).skip((p-1)*PAGE).limit(PAGE+1).max_time_ms(3000))
+            sort=[("web_views",-1),("_id",-1)] if mode=="trending" else [("live_uploaded_at",-1),("indexed_at",-1),("_id",-1)]
+            return list(store.files.find(match,projection).sort(sort).skip((p-1)*PAGE).limit(PAGE+1).max_time_ms(5000))
         rows=await db(fetch)
         original=query
         suggestions=[]
@@ -457,9 +503,10 @@ def register_routes(server,store,bot,base,stream=None):
         if mode=="history":body+='<p class="small">Requested downloads, not confirmed completions.</p>'
         if mode=="continue":body+='<p class="small">Previously opened movies. Playback position is not stored.</p>'
         stream_enabled,_=mf.stream_policy(policy)
-        body+='<div class="results">'+''.join(card(r,bot.username,bool(stream_enabled and stream and mongo_stream.mtproto_configured())) for r in rows[:PAGE])+'</div>' if rows else '<p class="catalogue-empty">No results yet.</p>'
-        path=lambda n:"/cinema?"+urlencode({"q":query,"mode":mode,"p":n,**selections})
-        body+='<nav class="nav">'+(f'<a class="button" href="{esc(path(p-1))}">Previous</a>' if p>1 else '<span></span>')+(f'<a class="button" href="{esc(path(p+1))}">Load more ↓</a>' if len(rows)>PAGE and p<1000 else '')+'</nav><details class="royal-settings"><summary>App &amp; account options</summary><div class="profile-actions"><a class="secondary" href="/cinema/profile">My Account</a><a class="secondary" href="https://github.com/sunil143786/vip-movie-bot/releases/download/jk-cinema-android-v1.0/JK-Cinema.apk">↓ DOWNLOAD ANDROID APP</a>'+logout_control+'</div></details></section>'
+        body+='<div class="results" id="catalogue-results">'+''.join(card(r,bot.username,bool(stream_enabled and stream and mongo_stream.mtproto_configured())) for r in rows[:PAGE])+'</div>' if rows else '<p class="catalogue-empty">No results yet.</p>'
+        path=lambda n:"/cinema?"+urlencode({"q":query,"mode":mode,"p":n,**selections})+"#catalogue"
+        body+='<nav class="nav" id="catalogue-pagination">'+(f'<a class="button" href="{esc(path(p-1))}">Previous</a>' if p>1 else '<span></span>')+(f'<a class="button" data-catalogue-more href="{esc(path(p+1))}">Load more ↓</a>' if len(rows)>PAGE and p<1000 else '')+'</nav><p id="catalogue-load-status" class="small" role="status"></p><details class="royal-settings"><summary>App &amp; account options</summary><div class="profile-actions"><a class="secondary" href="/cinema/profile">My Account</a><a class="secondary" href="https://github.com/sunil143786/vip-movie-bot/releases/download/jk-cinema-android-v1.0/JK-Cinema.apk">↓ DOWNLOAD ANDROID APP</a>'+logout_control+'</div></details></section>'
+        body+=CATALOGUE_PAGING_SCRIPT
         return response(body+access_popup(user,member),user)
     youtube_music=YoutubeMusic()
     async def music_page(req):
@@ -467,8 +514,8 @@ def register_routes(server,store,bot,base,stream=None):
         query=req.query.get("q","").strip()[:100]
         language=req.query.get("language","")
         if language not in ("Hindi","Bhojpuri","Punjabi","Tamil","Telugu","Marathi","Bengali","English","Other"):language=""
-        mode=req.query.get("mode","latest")
-        if mode not in ("latest","trending"):mode="latest"
+        mode=req.query.get("mode","search" if query else "trending")
+        if mode not in ("latest","trending","search"):mode="trending"
         music=store.db["music_"+store.files.name.removeprefix("files_")]
         clauses=[]
         if query:clauses.append({"$or":[{key:{"$regex":re.escape(query),"$options":"i"}} for key in ("title","artist","name")]})
@@ -482,30 +529,31 @@ def register_routes(server,store,bot,base,stream=None):
         match={"$and":clauses} if clauses else {}
         try:p=max(1,min(1000,int(req.query.get("p",1))))
         except ValueError:p=1
-        rows=await db(lambda:list(music.find(match,{"title":1,"artist":1,"name":1}).sort("created" if mode=="latest" else "plays",-1).skip((p-1)*PAGE).limit(PAGE+1).max_time_ms(3000)))
+        rows=await db(lambda:list(music.find(match,{"title":1,"artist":1,"name":1}).sort("created",-1).skip((p-1)*PAGE).limit(PAGE+1).max_time_ms(3000))) if mode=="latest" else []
         enabled=bool(stream and mongo_stream.mtproto_configured())
         results=""
-        if not enabled:results+='<p class="notice">Audio streaming is not configured.</p>'
+        if mode=="latest" and not enabled:results+='<p class="notice">Audio streaming is not configured.</p>'
         for r in rows[:PAGE]:
             title=esc(r.get("title") or r.get("name") or "Untitled")
             artist=esc(r.get("artist") or "")
             if not is_mongo_id(r.get("_id")):continue
             play=f'<button type="button" class="button song-play" data-src="/cinema/music/audio/{r["_id"]}" data-title="{title}" data-artist="{artist}">▶ Play</button>' if enabled else ""
             results+=f'<article class="song-row"><div class="song-info"><b>{title}</b><p class="small">{artist}</p></div>{play}</article>'
-        if not rows and not os.getenv("YOUTUBE_API_KEY","").strip():results+='<p class="catalogue-empty">'+("No matching songs." if query or language else "No trending library songs yet." if mode=="trending" else "No songs uploaded yet.")+'</p>'
+        if not rows and mode=="latest":results+='<p class="catalogue-empty">'+("No matching songs." if query or language else "No trending library songs yet." if mode=="trending" else "No songs uploaded yet.")+'</p>'
         def link(n):return "/cinema/music?"+urlencode({"q":query,"language":language,"mode":mode,"p":n})
         results+='<nav class="nav">'+(f'<a class="button music-page" href="{esc(link(p-1))}">Previous</a>' if p>1 else '<span></span>')+(f'<a class="button music-page" href="{esc(link(p+1))}">Load more</a>' if len(rows)>PAGE and p<1000 else '')+'</nav>'
         youtube_key=os.getenv("YOUTUBE_API_KEY","").strip()
-        if p==1 and youtube_key:
+        if p==1 and youtube_key and mode!="latest":
             results+='<section class="youtube-results"><h2>'+("YouTube search" if query or language else "Trending on YouTube")+'</h2>'
             if permit("youtube:"+user,12):
                 results+=await youtube_music.results(youtube_key,query,language)
             else:results+='<p class="small">Please wait before searching again.</p>'
             results+='</section>'
+        elif mode!="latest" and not youtube_key:results+='<p class="notice">Online music search is not configured.</p>'
         if req.query.get("partial")=="1":return web.Response(text=results,content_type="text/html",headers={"Cache-Control":"no-store","X-Content-Type-Options":"nosniff"})
         options='<option value="">All languages</option>'+''.join(f'<option{" selected" if x==language else ""}>{x}</option>' for x in ("Hindi","Bhojpuri","Punjabi","Tamil","Telugu","Marathi","Bengali","English","Other"))
         body='<section class="royal-home"><section class="royal-hero music-hero"><div class="royal-hero-copy"><p class="eyebrow">JK MUSIC ZONE</p><h1>Feel the <em>Music.</em></h1><p>Your music library.</p><a class="primary royal-cta" href="/cinema">← Movies</a></div></section>'
-        body+=f'<form id="music-search" class="search royal-search" action="/cinema/music"><span>⌕</span><input name="q" value="{esc(query)}" maxlength="100" placeholder="Search songs or artist"><button>FIND</button></form><div class="music-controls"><button type="button" class="button music-mode" data-mode="latest">♫ Library</button><button type="button" class="button music-mode" data-mode="trending">↗ Trending</button><select id="music-language" aria-label="Language">{options}</select></div><p class="small" id="music-status" role="status"></p><section class="notice" id="youtube-now" hidden><strong id="youtube-title"></strong><button type="button" id="youtube-close" class="secondary">Close player</button><iframe id="youtube-frame" title="YouTube video player" style="width:100%;min-height:200px;aspect-ratio:16/9;border:0" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe><p class="small">If playback is restricted by the video owner, use the original YouTube link.</p></section><div id="music-results">{results}</div><section class="music-now" id="music-now" hidden><strong id="music-title"></strong><p class="small" id="music-artist"></p><audio id="music-audio" controls preload="none"></audio></section>'
+        body+=f'<form id="music-search" class="search royal-search" action="/cinema/music"><span>⌕</span><input name="q" value="{esc(query)}" maxlength="100" placeholder="Song, artist or movie"><button>FIND</button></form><div class="music-controls"><button type="button" class="button music-mode" data-mode="trending">↗ Trending</button><button type="button" class="button music-mode" data-mode="search">⌕ Search</button><button type="button" class="button music-mode" data-mode="latest">♫ Library</button><select id="music-language" aria-label="Language">{options}</select></div><p class="small" id="music-status" role="status"></p><section class="notice" id="youtube-now" hidden><strong id="youtube-title"></strong><button type="button" id="youtube-close" class="secondary">Close player</button><iframe id="youtube-frame" title="YouTube video player" style="width:100%;min-height:200px;aspect-ratio:16/9;border:0" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe><p class="small">If playback is restricted by the video owner, use the original link. <a id="youtube-open" target="_blank" rel="noopener noreferrer">Open on YouTube ↗</a></p></section><div id="music-results">{results}</div><section class="music-now" id="music-now" hidden><strong id="music-title"></strong><p class="small" id="music-artist"></p><audio id="music-audio" controls preload="none"></audio></section>'
         body+=MUSIC_SCRIPT
         return response(body+'</section>',user)
     async def music_audio(req):
