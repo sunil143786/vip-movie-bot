@@ -144,14 +144,33 @@ class RestoreTests(unittest.IsolatedAsyncioTestCase):
             http_response.json=AsyncMock(return_value={"status":"success","shortenedUrl":"https://softurl.in/example"})
             with patch("aiohttp.ClientSession",return_value=transport),patch.dict("os.environ",{"SOFTURL_API":"fake","WEB_SOFTURL_API":""}),patch("fresh_web.secrets.token_urlsafe",return_value="x"*32):
                 r=await client.post("/cinema/verify",data={"csrf":digest("member-action:"+"a"*64)},headers=headers,allow_redirects=False)
-            self.assertEqual(r.status,303)
-            self.assertEqual(r.headers["Location"],"https://softurl.in/example")
-            self.assertEqual(transport.__aenter__.return_value.get.call_args.kwargs["params"]["url"],"https://example.test/cinema/verifyreturn/"+"x"*32)
+            self.assertEqual(r.status,200)
+            self.assertIn('href="https://softurl.in/example"',await r.text())
+            self.assertEqual(transport.__aenter__.return_value.get.call_args.kwargs["params"]["url"],"https://example.test/cinema/verify/"+"x"*32)
             with patch("fresh_web.mf.event_log",AsyncMock()):
-                r=await client.get("/cinema/verifyreturn/"+"x"*32,headers=headers,allow_redirects=False)
+                r=await client.get("/cinema/verify/"+"x"*32,headers=headers,allow_redirects=False)
             self.assertEqual(r.status,303)
             self.assertEqual(r.headers["Location"],"/cinema")
             self.assertEqual(accounts.update_one.call_args.args[0]["_id"],"demo")
+
+    async def test_website_spelling_corrects_and_offers_choices(self):
+        app=web.Application();store=test_store()
+        row={"_id":file_id("avatar"),"name":"Avatar 2009.mp4","kind":"video","access":"free","file_size":100}
+        store.files.find.side_effect=[Cursor([]),Cursor([row])]
+        with patch.dict(sys.modules,fake_pymongo()),patch("fresh_web.spelling_candidates",return_value=("avatar",["avatar"])):
+            register_routes(app,store,NS(username="example_bot"),"https://example.test")
+            async with TestClient(TestServer(app)) as client:
+                headers={"Cookie":"jk_cinema_new_session="+"a"*64}
+                r=await client.get("/cinema?q=avtar",headers=headers)
+                body=await r.text()
+                self.assertEqual(r.status,200)
+                self.assertIn("Smart search",body)
+                self.assertIn("Avatar 2009.mp4",body)
+                store.files.find.side_effect=None
+                store.files.find.return_value=Cursor([])
+                with patch("fresh_web.spelling_candidates",return_value=(None,["avatar","avater"])):
+                    r=await client.get("/cinema?q=avter",headers=headers)
+                self.assertIn("Did you mean?",await r.text())
 
     async def test_payment_plan_and_owner_login(self):
         app=web.Application();store=test_store()
