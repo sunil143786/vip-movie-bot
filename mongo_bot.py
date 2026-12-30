@@ -272,7 +272,7 @@ async def resume_join(c,uid):
         try:
             link,hours=await mf.verify_link(STORE,c.bot,uid,target)
             if link:
-                await c.bot.send_message(uid,f"✅ Join request received!\n🔐 Complete verification for {hours} hours of free access.",reply_markup=markup([[btn("♻️ VERIFY NOW",url=link,style="success")],[btn("💎 GET VIP","plans")]]))
+                await c.bot.send_message(uid,verification_text(hours,joined=True),reply_markup=markup(verification_controls(link)),disable_web_page_preview=True)
                 return
         except Exception:LOG.warning("Automatic verification prompt unavailable")
     if reason=="vip":
@@ -307,6 +307,13 @@ async def join_recovery_worker(app):
         except asyncio.CancelledError:raise
         except Exception:LOG.warning("Force Sub recovery check delayed")
 
+def verification_text(hours,joined=False):
+    prefix="✅ Join request received!\n\n" if joined else ""
+    return prefix+f"🔐 JK CINEMA • VERIFICATION\n\nFree access: {hours} hours. Complete the link and return to the bot. Never install unknown apps or share OTPs."
+
+def verification_controls(link):
+    return [[btn("♻️ VERIFY NOW",url=link,style="success")],[btn("❓ HOW TO VERIFY","extra:verifyhelp")],[btn("💎 GET VIP","plans"),btn("🎁 FREE TRIAL","extra:trial")],back_panel()]
+
 async def verification(u,c,target=""):
     try:link,hours=await mf.verify_link(STORE,c.bot,u.effective_user.id,target)
     except Exception:
@@ -314,8 +321,7 @@ async def verification(u,c,target=""):
     if not link:
         keys=[[btn("📂 CONTINUE",url=f"https://t.me/{c.bot.username}?start={target}",style="success")]] if target else []
         await panel(u,c,"✅ Verification is not required or is already valid.",keys+[back_panel()]);return
-    await panel(u,c,f"🔐 JK CINEMA • VERIFICATION\n\nFree access: {hours} hours. Complete the link and return to the bot. Never install unknown apps or share OTPs.",
-        [[btn("♻️ VERIFY NOW",url=link,style="success")],[btn("❓ HOW TO VERIFY","extra:verifyhelp")],[btn("💎 GET VIP","plans"),btn("🎁 FREE TRIAL","extra:trial")],back_panel()])
+    await panel(u,c,verification_text(hours),verification_controls(link))
 
 async def verification_help(u,c):
     if u.effective_chat.type!="private":return
