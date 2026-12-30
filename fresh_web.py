@@ -13,6 +13,7 @@ from collections import OrderedDict, deque
 from urllib.parse import urlencode, urlsplit
 from mongo_catalog import is_mongo_id, mongo_filter
 from search_filters import FILTERS, filter_label
+from fresh_store import spelling_candidates
 
 PAGE=12
 MAX_THUMB=512*1024
@@ -391,6 +392,16 @@ def register_routes(server,store,bot,base,stream=None):
             if mode=="trending":match["web_views"]={"$gt":0}
             return list(store.files.find(match,projection).sort("web_views" if mode=="trending" else "_id",-1).skip((p-1)*PAGE).limit(PAGE+1).max_time_ms(3000))
         rows=await db(fetch)
+        original=query
+        suggestions=[]
+        if not rows and query and p==1 and mode in ("latest","trending") and permit("spelling:"+user,12):
+            fixed,suggestions=await db(spelling_candidates,store.files,query)
+            if fixed and fixed!=query.casefold():
+                old_match=match
+                match=mongo_filter("all",fixed,selections,True)
+                found=await db(fetch)
+                if found:query,rows=fixed,found
+                else:match=old_match
         now=time.monotonic()
         nonlocal catalogue_count
         if catalogue_count[0]<now:
@@ -409,6 +420,10 @@ def register_routes(server,store,bot,base,stream=None):
         logout_control=owner_logout(member) if is_owner else '<form method="post" action="/cinema/logout"><button class="secondary">↪ LOG OUT</button></form>'
         heading="Search results" if query else {"latest":"Latest uploads","trending":"Trending movies","continue":"Continue watching","history":"Download history","watchlist":"Your watchlist"}[mode]
         body=f'<section class="royal-home"><section class="royal-hero"><div class="royal-hero-copy"><p class="eyebrow">WELCOME BACK, {("OWNER" if is_owner else esc(user.upper()))}</p><h1>Unlimited <em>Entertainment.</em></h1><p>Movies, series &amp; music. No Telegram required for supported browser media.</p><a class="primary royal-cta" href="#catalogue">▶ Explore Movies</a></div></section><div class="library-live royal-live"><span class="live-status static">CATALOGUE</span><div class="library-count"><span>Movies &amp; series files:</span><strong>{catalogue_count[1]:,}</strong></div></div><form class="search royal-search" action="/cinema" role="search"><span aria-hidden="true">⌕</span><input name="q" value="{esc(query)}" placeholder="Search movie or series" maxlength="150" aria-label="Search"><button>FIND</button></form><nav class="royal-nav" aria-label="Cinema navigation">{nav}</nav><section class="royal-access"><div class="hero-bottom"><span class="muted">Your access</span><strong>{access}</strong></div>{verify_control}<a class="secondary" href="/cinema/coming">🗓 COMING SOON</a></section><div class="section-title" id="catalogue"><h2>{heading}</h2><div class="section-tools"><a class="text-button" href="/cinema?mode=trending">↗ Trending</a><a class="text-button" href="/cinema">↻ Refresh</a></div></div>'
+        if query!=original:
+            body+=f'<div class="notice">✨ Smart search: Showing results for <strong>{esc(query.title())}</strong> instead of {esc(original)}.</div>'
+        elif not rows and suggestions:
+            body+='<section class="notice"><h3>✨ Did you mean?</h3><div class="profile-actions">'+''.join(f'<a class="secondary" href="/cinema?{esc(urlencode({"q":s,"mode":mode}))}#catalogue">{esc(s.title())}</a>' for s in suggestions)+'</div></section>'
         if mode=="history":body+='<p class="small">Requested downloads, not confirmed completions.</p>'
         if mode=="continue":body+='<p class="small">Previously opened movies. Playback position is not stored.</p>'
         stream_enabled,_=mf.stream_policy(policy)
@@ -733,6 +748,7 @@ def register_routes(server,store,bot,base,stream=None):
         await checked_form(req)
         api=os.getenv("WEB_SOFTURL_API","").strip() or os.getenv("SOFTURL_API","").strip()
         if not api or verify_slots.locked():raise web.HTTPServiceUnavailable()
+        if not permit("verify:"+user,3):raise web.HTTPTooManyRequests(text="Please wait before requesting another verification link.")
         token=secrets.token_urlsafe(24)
         import aiohttp
         from urllib.parse import urlparse
@@ -740,7 +756,7 @@ def register_routes(server,store,bot,base,stream=None):
             try:
                 origin=urlsplit(base)
                 if origin.scheme!="https" or not origin.hostname or origin.username or origin.password or origin.query or origin.fragment:raise ValueError()
-                destination=f"https://{origin.netloc}/cinema/verifyreturn/{token}"
+                destination=f"https://{origin.netloc}/cinema/verify/{token}"
                 async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15)) as client:
                     async with client.get("https://softurl.in/api",params={"api":api,"url":destination},allow_redirects=False) as r:
                         if r.status!=200:raise ValueError()
@@ -750,7 +766,7 @@ def register_routes(server,store,bot,base,stream=None):
                 if str(data.get("status","")).lower()!="success" or parsed.scheme!="https" or parsed.netloc.lower() not in ("softurl.in","www.softurl.in") or not parsed.path.strip("/"):raise ValueError()
                 await db((store.state if user==OWNER_ID else accounts).update_one,{"_id":user},{"$set":{"verification":{"digest":digest(token),"expiry":mf.now()+1800}}},upsert=user==OWNER_ID)
             except Exception:raise web.HTTPServiceUnavailable(text="Verification unavailable. Retry shortly.") from None
-        raise web.HTTPSeeOther(link,headers={"Cache-Control":"no-store","Referrer-Policy":"no-referrer"})
+        return response(f'<section class="auth"><h1>🔐 SoftURL verification</h1><p>Open the link below in this browser. After completing SoftURL, return to JK Cinema. No Telegram bot or Mini App is needed.</p><a class="primary" href="{esc(link)}" rel="noopener noreferrer">CONTINUE TO SOFTURL →</a><p class="small">If opened inside Telegram, use the browser menu to open in Chrome and sign into the same JK Cinema account first.</p><a class="secondary" href="/cinema/verify">← Back</a></section>',user)
     async def verify_return(req):
         user,_=await account(req)
         token=req.match_info["token"]
@@ -791,6 +807,7 @@ def register_routes(server,store,bot,base,stream=None):
     server.router.add_get("/cinema/paymentqr",paymentqr)
     server.router.add_get("/cinema/verify",verify_page)
     server.router.add_post("/cinema/verify",verify_page)
+    server.router.add_get("/cinema/verify/{token}",verify_return)
     server.router.add_get("/cinema/verifyreturn/{token}",verify_return)
     from pathlib import Path
     assets={"verification-guide.mp4":"verification_guide.mp4","style.css":"web_portal.css","royal-hero.webp":"royal_hero.webp","cinema-entry.webp":"cinema_entry.webp","manifest.webmanifest":"web_manifest.json","icon-192.png":"royal_splash_192.png","icon-512.png":"royal_splash_512.png","royal-splash-192.png":"royal_splash_192.png","royal-splash-512.png":"royal_splash_512.png","cover-music.webp":"cover_music.webp"}
