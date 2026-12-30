@@ -54,12 +54,18 @@ class Store:
             row["description"]=str(row["description"] or "")[:4096]
             row["search_text"]=row["name"]+" "+row["description"]
             row["indexed_at"]=int(time.time())
-            if live_uploaded_at is not None:row["live_uploaded_at"]=int(live_uploaded_at)
             row["_id"]=file_id(unique)
             if channel is not None: row["source_channel"]=int(channel)
             docs.setdefault(unique,row)
         if not docs:return []
-        ops=[UpdateOne({"_id":r["_id"],"unique_file_id":r["unique_file_id"]},{"$setOnInsert":r},upsert=True) for r in docs.values()]
+        # Reposts refresh recency on the same record, without duplicate files
+        # or changing the existing source, access or file metadata.
+        ops=[]
+        for r in docs.values():
+            update={"$setOnInsert":r}
+            if live_uploaded_at is not None:
+                update["$max"]={"live_uploaded_at":int(live_uploaded_at)}
+            ops.append(UpdateOne({"_id":r["_id"],"unique_file_id":r["unique_file_id"]},update,upsert=True))
         result=self.files.bulk_write(ops,ordered=False)
         if not result.acknowledged:raise RuntimeError("Unacknowledged catalogue write")
         return list(result.upserted_ids.values())
@@ -68,7 +74,27 @@ class Store:
         match=mongo_filter("all",query,selections or {},True)
         if not match: return [],0
         total=self.files.count_documents(match,maxTimeMS=5000)
-        rows=list(self.files.find(match,{"name":1,"access":1,"file_size":1}).sort("_id",-1).skip(offset).limit(8).max_time_ms(5000))
+        # Sort the complete match set before pagination. Old records do not
+        # need any migrations or rewrites: the keys come from actual filenames.
+        def capture(pattern):
+            return {"$regexFind":{"input":{"$ifNull":["$name",""]},"regex":pattern,"options":"i"}}
+        pipeline=[
+            {"$match":match},
+            {"$project":{"name":1,"access":1,"file_size":1}},
+            {"$set":{
+                "_episode_match":capture(r"(?:^|[^a-z0-9])s[ ._-]*\d{1,4}[ ._-]*e(?:p(?:isode)?)?[ ._:-]*(\d{1,6})(?!\d)|(?:^|[^a-z0-9])(?:episode|ep|e)[ ._:#-]*(\d{1,6})(?!\d)|(?:^|[^a-z0-9])\d{1,3}x(\d{1,6})(?!\d)"),
+                "_season_match":capture(r"(?:^|[^a-z0-9])(?:season|s)[ ._:#-]*(\d{1,4})(?!\d)|(?:^|[^a-z0-9])(\d{1,3})x\d{1,6}(?!\d)")
+            }},
+            {"$set":{
+                "_episode":{"$convert":{"input":{"$arrayElemAt":[{"$filter":{"input":{"$ifNull":["$_episode_match.captures",[]]},"as":"n","cond":{"$ne":["$n",None]}}},0]},"to":"int","onError":None,"onNull":None}},
+                "_season":{"$convert":{"input":{"$arrayElemAt":[{"$filter":{"input":{"$ifNull":["$_season_match.captures",[]]},"as":"n","cond":{"$ne":["$n",None]}}},0]},"to":"int","onError":1,"onNull":1}}
+            }},
+            {"$set":{"_plain":{"$cond":[{"$eq":["$_episode",None]},1,0]},"_season":{"$cond":[{"$eq":["$_episode",None]},0,"$_season"]}}},
+            {"$sort":{"_plain":1,"_season":1,"_episode":1,"_id":-1}},
+            {"$skip":max(0,int(offset))},{"$limit":8},
+            {"$project":{"name":1,"access":1,"file_size":1}}
+        ]
+        rows=list(self.files.aggregate(pipeline,maxTimeMS=5000,allowDiskUse=True))
         return rows,total
 
     def get_file(self,ident):
