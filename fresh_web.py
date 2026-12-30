@@ -370,29 +370,21 @@ def media_variant_key(name):
     identity=movie_identity(name)
     return ("movie",identity) if identity else None
 
-def related_media(store,doc,include_episodes=True):
+def related_media(store,doc):
     key=media_variant_key(doc.get("name"))
     if not key or not key[1]:return [],[]
     query=" ".join(key[1])[:150]
     match=mongo_filter("all",query,{},True)
     if not match:return [],[]
-    projection={"name":1,"access":1,"kind":1,"file_size":1}
-    conditions=[match]
-    if key[0]=="episode":
-        season,episode=key[2:4]
-        conditions.append({"name":{"$regex":SERIES_EPISODE.replace("0*([0-9]{1,4})",f"0*{episode}")}})
-        if season:conditions.append({"name":{"$regex":SERIES_SEASON.replace("0*([0-9]{1,3})",f"0*{season}")}})
-    rows=store.files.find({"$and":conditions},projection).limit(180).max_time_ms(3000)
-    variants=[row for row in rows if row["_id"]!=doc["_id"] and media_variant_key(row.get("name"))==key][:40]
-    episodes={}
-    if include_episodes and key[0]=="episode":
-        try:
-            for row in store.files.find(match,projection).limit(200).max_time_ms(1800):
-                candidate=media_variant_key(row.get("name"))
-                if candidate and candidate[0:2]==key[0:2] and candidate[2:4]!=key[2:4]:
-                    episodes.setdefault(candidate[2:4],row)
-        except Exception:pass
-    return variants,[episodes[k] for k in sorted(episodes)[:80]]
+    rows=store.files.find(match,{"name":1,"access":1,"kind":1,"file_size":1}).limit(80).max_time_ms(3000)
+    variants=[];episodes=[]
+    for row in rows:
+        candidate=media_variant_key(row.get("name"))
+        if not candidate or row["_id"]==doc["_id"]:continue
+        if candidate==key:variants.append(row)
+        elif key[0]=="episode" and candidate[:3]==key[:3]:episodes.append(row)
+    episodes.sort(key=lambda r:series_tags(r["name"])[1])
+    return variants[:12],episodes[:20]
 def next_episode_file(store,doc):
     """Find the actual next episode, not the next arbitrary catalogue row."""
     key=media_variant_key(doc.get("name"))
@@ -428,52 +420,26 @@ def catalogue_filter_form(query,mode,selections):
     reset="/cinema?"+urlencode({"q":query,"mode":mode})+"#catalogue"
     return f'<form class="catalogue-filters" action="/cinema#catalogue"><input type="hidden" name="q" value="{esc(query)}"><input type="hidden" name="mode" value="{esc(mode)}">'+"".join(controls)+f'<button class="button">Apply</button><a class="secondary" href="{esc(reset)}">Reset</a></form>'
 
-
-def display_file_size(value):
-    if not isinstance(value,(int,float)) or value<=0:return "Size unknown"
-    return f"{value/1024**3:.2f} GB" if value>=1024**3 else f"{value/1024**2:.1f} MB"
-
-VERSION_STYLE="""<style>
-.version-panel{margin:14px 0;padding:16px;border:1px solid #45434a;background:#131a27;border-radius:16px}.version-panel h2{font-size:19px;color:#f5d37d;margin:0 0 16px}.version-panel h3{font-size:13px;color:#e1c990;margin:14px 0 8px}.version-options{display:flex;gap:7px;flex-wrap:wrap}.version-chip{border:1px solid #776540;background:#1b2332;color:#f7e5bc;border-radius:9px;padding:9px 12px;font:inherit;font-size:13px;font-weight:650;cursor:pointer}.version-chip[aria-pressed=true]{background:linear-gradient(120deg,#f9d77c,#e7b54f);color:#18130c;border-color:#f6d477}.version-chip[hidden],.version-links[hidden],#version-telegram[hidden]{display:none!important}.version-summary{margin:14px 0;padding:12px;border:1px solid #414c62;background:#1b2638;border-radius:10px;overflow-wrap:anywhere}.version-summary strong{color:#f4d17b;font-size:14px}.version-summary p{font-size:12px;margin:5px 0;color:#adb8cc}.version-links{display:grid;grid-template-columns:1fr 1fr;gap:8px}.version-links a{width:100%;box-sizing:border-box;padding:12px 8px;font-weight:750}.version-file{width:100%;max-width:100%;background:#1b2332;color:#f5e8c8;border:1px solid #776540;padding:10px;border-radius:9px;font-size:13px}.version-card-tags{display:flex;gap:4px;flex-wrap:wrap;margin:5px 0}.version-card-tags span{border:1px solid #6b5c3d;border-radius:5px;padding:2px 5px;font-size:10px;color:#f2d18e}.version-episodes{display:grid;grid-template-columns:1fr 1fr;gap:8px}.version-episodes a{font-size:12px}@media(max-width:360px){.version-chip{padding:7px 9px}}
-</style>"""
-VERSION_SCRIPT="""<script>(()=>{const root=document.getElementById("version-panel");if(!root)return;const files=document.getElementById("version-file"),rows=Array.from(files.options),langs=Array.from(root.querySelectorAll("[data-lang]")),quals=Array.from(root.querySelectorAll("[data-res]")),links=document.getElementById("version-links"),watch=document.getElementById("version-watch"),download=document.getElementById("version-download"),telegram=document.getElementById("version-telegram"),summary=document.getElementById("version-summary-text"),fileName=document.getElementById("version-summary-name");let selected=files.value;const initial=rows.find(x=>x.value===selected)||rows[0];if(!initial)return;let lang=initial.dataset.langs.split("|")[0],quality=initial.dataset.quality;const matches=(r)=>r.dataset.langs.split("|").includes(lang)&&r.dataset.quality===quality;function update(){const matchingLang=rows.filter(r=>r.dataset.langs.split("|").includes(lang));if(!matchingLang.some(r=>r.dataset.quality===quality))quality=matchingLang[0].dataset.quality;langs.forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.lang===lang)));quals.forEach(b=>{b.hidden=!matchingLang.some(r=>r.dataset.quality===b.dataset.res);b.setAttribute("aria-pressed",String(b.dataset.res===quality));});const available=rows.filter(matches);const chosen=available.find(r=>r.value===selected)||available[0];if(!chosen)return;selected=chosen.value;files.replaceChildren(...available);files.value=selected;files.disabled=available.length===1;summary.textContent=chosen.dataset.label;fileName.textContent=chosen.dataset.filename;const browser=chosen.dataset.browser==="1";links.hidden=!browser;telegram.hidden=browser;if(browser){watch.href="/cinema/watch/"+selected;download.href="/cinema/download/"+selected;}else{telegram.href=root.dataset.botlink+selected;}}langs.forEach(b=>b.addEventListener("click",()=>{lang=b.dataset.lang;update();}));quals.forEach(b=>b.addEventListener("click",()=>{quality=b.dataset.res;update();}));files.addEventListener("change",()=>{selected=files.value;update();});update();})();</script>"""
-
-def version_metadata(row):
-    quality,languages=media_labels(row.get("name"))
-    return quality or "Unspecified",languages or ["Unspecified"]
-
-def versions_panel(doc,variants,botname,stream,action="watch"):
+def versions_panel(doc,variants):
     rows=[doc]+[r for r in variants if r["_id"]!=doc["_id"]]
-    rows=[r for r in rows if is_mongo_id(r.get("_id"))]
-    if not rows:return ""
-    languages=[];qualities=[];options=[]
-    def browser(row):return bool(stream and mongo_stream.eligible(row.get("name"),row.get("kind"),row.get("file_size")))
+    options=set();cards=[]
     for r in rows:
-        quality,langs=version_metadata(r)
-        languages.extend(langs);qualities.append(quality)
-        label=f'{quality} · {", ".join(langs)} · {display_file_size(r.get("file_size"))} · {"VIP" if r.get("access")=="vip" else "Free"}'
-        options.append(f'<option value="{r["_id"]}" data-langs="{esc("|".join(langs))}" data-quality="{esc(quality)}" data-label="{esc(label)}" data-filename="{esc(r.get("name",""))}" data-browser="{int(browser(r))}"{" selected" if r["_id"]==doc["_id"] else ""}>{esc(label)} · {esc(r.get("name",""))}</option>')
-    q0,l0=version_metadata(doc)
-    langs_html="".join(f'<button type="button" class="version-chip" data-lang="{esc(l)}" aria-pressed="{str(l==l0[0]).lower()}">{esc(l)}</button>' for l in sorted(set(languages),key=lambda l:(l=="Unspecified",l)))
-    quality_order=lambda x:int(x[:-1]) if x.endswith("p") and x[:-1].isdigit() else 99999
-    quals_html="".join(f'<button type="button" class="version-chip" data-res="{esc(q)}" aria-pressed="{str(q==q0).lower()}">{esc(q)}</button>' for q in sorted(set(qualities),key=quality_order))
-    label=f'{q0} · {", ".join(l0)} · {display_file_size(doc.get("file_size"))} · {"VIP" if doc.get("access")=="vip" else "Free"}'
-    ident=doc["_id"]
-    botlink=f"https://t.me/{botname}?start=f_"
-    supported=browser(doc)
-    heading="Choose download version" if action=="download" else "Choose movie version"
-    return VERSION_STYLE+f'<section class="version-panel" id="version-panel" data-botlink="{esc(botlink)}"><h2>{heading}</h2><h3>🌐 Language</h3><div class="version-options">{langs_html}</div><h3>✦ Quality</h3><div class="version-options">{quals_html}</div><h3>Available files</h3><select id="version-file" class="version-file" aria-label="Select matching file">{"".join(options)}</select><div class="version-summary" aria-live="polite"><strong id="version-summary-text">{esc(label)}</strong><p id="version-summary-name">{esc(doc.get("name",""))}</p></div><div class="version-links" id="version-links"{"" if supported else " hidden"}><a class="button" id="version-watch" href="/cinema/watch/{ident}">▶ WATCH</a><a class="secondary" id="version-download" href="/cinema/download/{ident}">↓ DOWNLOAD</a></div><a class="button" id="version-telegram" href="{esc(botlink+str(ident))}"{ " hidden" if supported else ""}>Open in Telegram</a><p class="small">Quality and language are based on file metadata. Unspecified means not labeled.</p></section>'+VERSION_SCRIPT
+        quality,languages=media_labels(r["name"])
+        options.update(languages)
+        label=" · ".join(filter(None,[quality or "Original file",", ".join(languages) or "Language not specified","VIP" if r.get("access")=="vip" else ""]))
+        cards.append(f'<a class="version-choice secondary" data-language="{esc("|".join(languages))}" data-quality="{esc(quality or "")}" href="/cinema/details/{r["_id"]}">{esc(label)}{" ✓" if r["_id"]==doc["_id"] else ""}</a>')
+    langs='<option value="">All languages</option>'+''.join(f'<option>{esc(x)}</option>' for x in sorted(options))
+    qualities='<option value="">All qualities</option>'+''.join(f'<option>{esc(x)}</option>' for x in sorted({media_labels(r["name"])[0] for r in rows if media_labels(r["name"])[0]}))
+    return '<section class="version-panel"><h2>Choose quality / language</h2><div class="catalogue-filters"><label>Language<select id="version-language">'+langs+'</select></label><label>Quality<select id="version-quality">'+qualities+'</select></label></div><div class="profile-actions">'+''.join(cards)+'</div><p id="version-empty" hidden>No files match these filters.</p></section><script>(()=>{const l=document.getElementById("version-language"),q=document.getElementById("version-quality"),rows=[...document.querySelectorAll(".version-choice")];function filter(){let count=0;for(const row of rows){row.hidden=!!((l.value&&!row.dataset.language.split("|").includes(l.value))||(q.value&&row.dataset.quality!==q.value));if(!row.hidden)count++;}document.getElementById("version-empty").hidden=count>0;}l.addEventListener("change",filter);q.addEventListener("change",filter);})();</script>'
 
-def card(row,botname,stream=False,details=False):
+def card(row,botname,stream=False):
     ident=row["_id"]
     name=esc(row.get("name","Untitled"))
     thumb=f'<img src="/cinema/thumb/{ident}" loading="lazy" alt="" onerror="this.hidden=true">' if row.get("thumbnail_file_id") else ""
     eligible=stream and mongo_stream.eligible(row.get("name"),row.get("kind"),row.get("file_size"))
-    actions=f'<a class="watch" href="/cinema/details/{ident}?action=watch">▶ WATCH</a><a class="get" href="/cinema/details/{ident}?action=download">↓ DOWNLOAD</a>' if eligible else f'<a class="get" href="/cinema/details/{ident}">Choose file</a>'
-    q,langs=media_labels(row.get("name"))
-    tags="".join(f'<span>{esc(x)}</span>' for x in ([q] if q else [])+langs[:3])
-    return f'<article class="card" data-file-id="{ident}"><a class="tile" href="/cinema/details/{ident}" aria-label="View details"><span aria-hidden="true">🎞</span>{thumb}</a><div class="item"><h3><a href="/cinema/details/{ident}">{name}</a></h3><div class="version-card-tags">{tags}</div><p>{"VIP" if row.get("access")=="vip" else "Free"}</p></div>'+("" if details else f'<div class="file-actions">{actions}</div>')+'</article>'
-
+    actions=f'<a class="watch" href="/cinema/watch/{ident}">▶ WATCH</a><a class="get" href="/cinema/download/{ident}">↓ DOWNLOAD</a>' if eligible else f'<a class="get" href="https://t.me/{esc(botname)}?start=f_{ident}" rel="noopener noreferrer">Open in Telegram</a>'
+    # Keep the original Telegram fallback for non-browser-compatible media only.
+    return f'<article class="card" data-file-id="{ident}"><a class="tile" href="/cinema/details/{ident}" aria-label="View details"><span aria-hidden="true">🎞</span>{thumb}</a><div class="item"><h3><a href="/cinema/details/{ident}">{name}</a></h3><p>{"VIP" if row.get("access")=="vip" else "Free"}</p></div><div class="file-actions">{actions}</div></article>'
 def setup(store):
     token=store.files.name.removeprefix("files_")
     accounts=store.db["web_accounts_"+token]
@@ -671,7 +637,7 @@ def register_routes(server,store,bot,base,stream=None):
         if mode=="history":body+='<p class="small">Requested downloads, not confirmed completions.</p>'
         if mode=="continue":body+='<p class="small">Previously opened movies. Playback position is not stored.</p>'
         stream_enabled,_=mf.stream_policy(policy)
-        body+=VERSION_STYLE+'<div class="results" id="catalogue-results">'+''.join(card(r,bot.username,bool(stream_enabled and stream and mongo_stream.mtproto_configured())) for r in rows[:PAGE])+'</div>' if rows else '<p class="catalogue-empty">No results yet.</p>'
+        body+='<div class="results" id="catalogue-results">'+''.join(card(r,bot.username,bool(stream_enabled and stream and mongo_stream.mtproto_configured())) for r in rows[:PAGE])+'</div>' if rows else '<p class="catalogue-empty">No results yet.</p>'
         path=lambda n:"/cinema?"+urlencode({"q":query,"mode":mode,"p":n,**selections})+"#catalogue"
         body+='<nav class="nav" id="catalogue-pagination">'+(f'<a class="button" href="{esc(path(p-1))}">Previous</a>' if p>1 else '<span></span>')+(f'<a class="button" data-catalogue-more href="{esc(path(p+1))}">Load more ↓</a>' if len(rows)>PAGE and p<1000 else '')+'</nav><p id="catalogue-load-status" class="small" role="status"></p><details class="royal-settings"><summary>App &amp; account options</summary><div class="profile-actions"><a class="secondary" href="/cinema/profile">My Account</a><a class="secondary" href="https://github.com/sunil143786/vip-movie-bot/releases/download/jk-cinema-android-v1.0/JK-Cinema.apk">↓ DOWNLOAD ANDROID APP</a>'+logout_control+'</div></details></section>'
         body+=CATALOGUE_PAGING_SCRIPT
@@ -853,25 +819,15 @@ def register_routes(server,store,bot,base,stream=None):
             else:raise web.HTTPBadRequest()
             raise web.HTTPSeeOther("/cinema/details/"+value)
         policy=await db(mf.settings,store)
-        can_stream=bool(mf.stream_policy(policy)[0] and stream and mongo_stream.mtproto_configured())
-        requested=req.query.get("action","")
-        quick_action=requested in ("watch","download")
-        try:variants,episodes=await db(related_media,store,doc,not quick_action)
+        body='<h1>'+esc(doc["name"])+'</h1>'+card(doc,bot.username,bool(mf.stream_policy(policy)[0] and stream and mongo_stream.mtproto_configured()))
+        try:variants,episodes=await db(related_media,store,doc)
         except Exception:variants,episodes=[],[]
-        if quick_action:
-            # The target route performs the same entitlement and file checks as before.
-            # When there are no alternate versions, avoid an unnecessary details page.
-            if not variants and can_stream and mongo_stream.eligible(doc.get("name"),doc.get("kind"),doc.get("file_size")):
-                raise web.HTTPSeeOther(f"/cinema/{requested}/{ident}")
-            body=versions_panel(doc,variants,bot.username,can_stream,requested)
-            return response(body+'<p><a class="secondary" href="/cinema">← Movies</a></p>',user)
-        body=VERSION_STYLE+card(doc,bot.username,can_stream,details=True)
-        body+=versions_panel(doc,variants,bot.username,can_stream)
+        body+=versions_panel(doc,variants)
         try:next_row=await db(next_episode_file,store,doc)
         except Exception:next_row=None
         body+=next_episode_button(next_row)
         if episodes:
-            body+='<h2>Other available episodes</h2><div class="version-episodes">'
+            body+='<h2>Episodes</h2><div class="profile-actions">'
             for r in episodes:
                 season,episode=series_tags(r["name"])
                 quality,_=media_labels(r["name"])
