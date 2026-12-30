@@ -22,6 +22,7 @@ class Store:
         self.db.command("ping")
         self.files.create_index("unique_file_id",unique=True)
         self.files.create_index("source_channel")
+        self.files.create_index([("live_uploaded_at",-1),("indexed_at",-1),("_id",-1)])
         self.deletes.create_index("due")
         self.state.update_one({"_id":"settings"},{"$setOnInsert":{"auto_index":True}},upsert=True)
 
@@ -32,11 +33,14 @@ class Store:
         self.channels.update_one({"_id":int(cid)},{"$set":{"active":False}})
 
     def active_channel(self,cid):
-        if not self.state.find_one({"_id":"settings","auto_index":True}):
+        if (self.state.find_one({"_id":"settings"},{"auto_index":1}) or {}).get("auto_index",True) is False:
             return None
         return self.channels.find_one({"_id":int(cid),"active":True})
 
-    def write(self,values,channel=None):
+    def record_auto_index(self,cid,status):
+        self.channels.update_one({"_id":int(cid),"active":True},{"$set":{"last_auto_at":int(time.time()),"last_auto_status":status}})
+
+    def write(self,values,channel=None,live_uploaded_at=None):
         from pymongo import UpdateOne
         docs={}
         for value in values:
@@ -50,6 +54,7 @@ class Store:
             row["description"]=str(row["description"] or "")[:4096]
             row["search_text"]=row["name"]+" "+row["description"]
             row["indexed_at"]=int(time.time())
+            if live_uploaded_at is not None:row["live_uploaded_at"]=int(live_uploaded_at)
             row["_id"]=file_id(unique)
             if channel is not None: row["source_channel"]=int(channel)
             docs.setdefault(unique,row)
@@ -154,9 +159,26 @@ def spelling_candidates(files,query,group=False):
     if not anchors:return None,[]
     pattern="(?:"+"|".join(re.escape(x) for x in anchors)+")"
     match={"$and":[mongo_filter("all","",{},True),{"name":{"$regex":pattern,"$options":"i"}}]}
-    try:
-        names=[str(r.get("name","")) for r in files.find(match,{"name":1,"_id":0}).limit(350).max_time_ms(1800)]
-    except Exception:return None,[]
+    names=[]
+    # Search a specific phrase with one typo before the broad trigram sample.
+    if 3<=len(terms)<=6:
+        def flexible(word):
+            return "".join(re.escape(ch)+("{1,3}" if ch.isalpha() else "") for ch in _collapse_repeats(word))
+        variants=[]
+        for missing in range(len(terms)):
+            if terms[missing].isdigit():continue
+            parts=[r"[^\W_]{1,32}" if i==missing else flexible(word) for i,word in enumerate(terms)]
+            variants.append(r"[\W_]+".join(parts))
+        if variants:
+            phrase=r"(?<![A-Za-z0-9])(?:"+ "|".join(variants)+r")(?=[^A-Za-z0-9]|$)"
+            targeted={"$and":[mongo_filter("all","",{},True),{"name":{"$regex":phrase,"$options":"i"}}]}
+            try:
+                names=[str(r.get("name","")) for r in files.find(targeted,{"name":1,"_id":0}).limit(180).max_time_ms(2500)]
+            except Exception:pass
+    if not names:
+        try:
+            names=[str(r.get("name","")) for r in files.find(match,{"name":1,"_id":0}).limit(350).max_time_ms(1800)]
+        except Exception:return None,[]
     if repeated:
         target=terms[0][0]*3
         return (target,[target]) if any(target in re.findall(r"[^\W_]+",n.casefold()) for n in names) else (None,[])
@@ -182,7 +204,7 @@ def spelling_candidates(files,query,group=False):
                 if score>=(0.79 if group else 0.75):scores[phrase]=score
     ranked=[];keys=set()
     for phrase in sorted(scores,key=lambda p:(-scores[p],abs(len(p)-len(query)),p)):
-        key=phrase.replace(" ","")
+        key=_collapse_repeats(phrase.replace(" ",""))
         if key not in keys:keys.add(key);ranked.append(phrase)
     if not ranked:return None,[]
     best=ranked[0]
