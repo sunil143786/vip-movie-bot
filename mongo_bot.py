@@ -930,7 +930,11 @@ async def database_page(u,c,page=0):
     total,pages,pg,channels,counts,files,settings=await work(snapshot)
     auto=settings.get("auto_index",True)
     lines=["🗄️ DATABASE MANAGEMENT",f"Active channels: {total} | Catalogue files: {files:,}","MongoDB only • Auto Index: "+("ON" if auto else "OFF"),""]
-    lines.extend(f"{r.get('title','Channel')[:60]} | {r['_id']} | {n:,} files" for r,n in zip(channels,counts))
+    for r,n in zip(channels,counts):
+        lines.append(f"{r.get('title','Channel')[:60]} | {r['_id']} | {n:,} files")
+        if r.get("last_auto_at"):
+            stamp=datetime.fromtimestamp(r["last_auto_at"],ZoneInfo("Asia/Kolkata")).strftime("%d %b %H:%M")
+            lines.append(f"   ↳ Auto index: {r.get('last_auto_status','Unknown')} • {stamp}")
     keys=[[btn("➕ Add Channel","adm:db_add"),btn("➖ Remove Channel","adm:db_remove")],
           [btn("🔄 Auto Index: "+("ON" if auto else "OFF"),"adm:db_toggle")],
           [btn("📥 INDEX OLD FILES","adm:index",style="success")]]
@@ -1566,16 +1570,37 @@ async def vip_admin(u,c):
         await u.message.reply_text("Use /addvip USER_ID DAYS or /removevip USER_ID.")
 
 async def auto_file(u,c):
+    from telegram.error import NetworkError
+    from pymongo.errors import AutoReconnect
     m=u.channel_post
     status,media,kind=classify_message(m)
     if status!="supported":return
-    channel=await work(STORE.active_channel,m.chat_id)
-    if not channel:return
-    await authorized(c.bot,m.chat_id)
-    cap=(m.caption or "").strip()
-    name=getattr(media,"file_name",None) or cap.split("\n",1)[0]
-    if name and media.file_id and media.file_unique_id:
-        await work(STORE.write,[(name,cap,media.file_id,kind,channel.get("access","free"),media.file_unique_id,media.file_size,thumbnail_file_id(media))],m.chat_id)
+    cid=m.chat_id
+    for attempt in range(3):
+        try:
+            channel=await work(STORE.active_channel,cid)
+            if not channel:return
+            await authorized(c.bot,cid)
+            cap=(m.caption or "").strip()
+            name=getattr(media,"file_name",None) or cap.split("\n",1)[0]
+            if not name:
+                ext=".mkv" if getattr(media,"mime_type","")=="video/x-matroska" else ".mp4"
+                name=f"Video {m.message_id}{ext}"
+            added=await work(STORE.write,[(name,cap,media.file_id,kind,channel.get("access","free"),media.file_unique_id,media.file_size,thumbnail_file_id(media))],cid,int(m.date.timestamp()))
+        except (NetworkError,AutoReconnect) as exc:
+            if attempt<2:
+                await asyncio.sleep(1+attempt)
+                continue
+            result="Error: "+type(exc).__name__
+        except Exception as exc:
+            result="Error: "+type(exc).__name__
+        else:
+            result="Saved" if added else "Already indexed"
+        if result.startswith("Error:"):
+            LOG.warning("Auto index failed for channel %s: %s",cid,result)
+        try:await work(STORE.record_auto_index,cid,result)
+        except Exception:LOG.warning("Auto index status update failed for channel %s",cid)
+        return
 
 async def vip_reminders(app):
     await asyncio.sleep(60)
@@ -1727,7 +1752,7 @@ def main():
     app.add_handler(MessageHandler(filters.UpdateType.MESSAGE & filters.AUDIO & filters.CaptionRegex(r"^/musicadd(?:@\w+)?$"),add_music))
     app.add_handler(MessageHandler(filters.UpdateType.MESSAGE & filters.PHOTO & filters.CaptionRegex(r"^/setpaymentqr(?:@\w+)?$"),set_payment_qr))
     app.add_handler(MessageHandler(filters.UpdateType.MESSAGE & filters.PHOTO & filters.CaptionRegex(r"^/setbotpaymentqr(?:@\w+)?$"),set_bot_payment_qr))
-    app.add_handler(MessageHandler(filters.UpdateType.CHANNEL_POST,auto_file))
+    app.add_handler(MessageHandler(filters.UpdateType.CHANNEL_POST,auto_file),group=-4)
     app.add_handler(MessageHandler(filters.UpdateType.MESSAGE & (filters.TEXT | filters.VIDEO | filters.Document.ALL | filters.PHOTO | filters.AUDIO | filters.VOICE | filters.ANIMATION) & ~filters.COMMAND,incoming))
     base=os.getenv("WEBHOOK_URL","").strip().rstrip("/") or os.getenv("KOYEB_PUBLIC_DOMAIN","").strip().rstrip("/")
     if base and not base.startswith("https://"):base="https://"+base
