@@ -39,6 +39,13 @@ class MenuTests(unittest.IsolatedAsyncioTestCase):
         bot.approve_chat_join_request.assert_not_awaited()
         bot.send_message.assert_not_awaited()
 
+    async def test_spelling_choice_callback(self):
+        env["search_results"]=AsyncMock()
+        q=NS(message=NS(chat_id=1,message_id=2))
+        c=NS(bot_data={"pages":{"abc":(100,"avter",1,0,{},2,0,(),("avatar","avater"))}})
+        await env["search_callback"](q,c,"ss:abc:0")
+        env["search_results"].assert_awaited_once_with(q.message,c,"avatar",0,True,{})
+
     def test_home(self):
         rows=env["home_menu"](NS(bot=NS(username="test_bot"))).inline_keyboard
         self.assertEqual([len(r) for r in rows],[2,2,2,2])
