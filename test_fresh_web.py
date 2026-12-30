@@ -1,5 +1,5 @@
 import unittest
-from fresh_web import card,image_type,password_hash,MAX_THUMB,NOTICE,catalogue_selections,catalogue_filter_form,versions_panel,access_popup,youtube_cards,YoutubeMusic
+from fresh_web import public_landing,register_public_routes,card,image_type,password_hash,MAX_THUMB,NOTICE,catalogue_selections,catalogue_filter_form,versions_panel,access_popup,youtube_cards,YoutubeMusic
 from mongo_catalog import file_id
 
 class WebTests(unittest.TestCase):
@@ -66,3 +66,24 @@ class WebTests(unittest.TestCase):
         self.assertIn("new username",NOTICE)
 
 if __name__=="__main__":unittest.main()
+
+
+class PublicSearchTests(unittest.IsolatedAsyncioTestCase):
+    async def test_public_home_sitemap_robots(self):
+        from aiohttp import web
+        from aiohttp.test_utils import TestClient,TestServer
+        app=web.Application()
+        register_public_routes(app,"https://example.org","https://example.org/app.apk")
+        async with TestClient(TestServer(app)) as client:
+            page=await client.get("/")
+            self.assertEqual(page.status,200)
+            content=await page.text()
+            self.assertIn("JK Cinema Club | JK Cinema App",content)
+            self.assertIn('rel="canonical" href="https://example.org/"',content)
+            self.assertIn('"@type": "WebSite"',content)
+            self.assertIn('href="/cinema"',content)
+            sitemap=await client.get("/sitemap.xml")
+            self.assertEqual(sitemap.status,200)
+            self.assertIn("<loc>https://example.org/</loc>",await sitemap.text())
+            robots=await client.get("/robots.txt")
+            self.assertIn("Sitemap: https://example.org/sitemap.xml",await robots.text())
