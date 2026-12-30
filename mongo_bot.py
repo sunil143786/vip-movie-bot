@@ -935,6 +935,8 @@ async def database_page(u,c,page=0):
         if r.get("last_auto_at"):
             stamp=datetime.fromtimestamp(r["last_auto_at"],ZoneInfo("Asia/Kolkata")).strftime("%d %b %H:%M")
             lines.append(f"   ↳ Auto index: {r.get('last_auto_status','Unknown')} • {stamp}")
+        else:
+            lines.append("   ↳ No new video event recorded yet")
     keys=[[btn("➕ Add Channel","adm:db_add"),btn("➖ Remove Channel","adm:db_remove")],
           [btn("🔄 Auto Index: "+("ON" if auto else "OFF"),"adm:db_toggle")],
           [btn("📥 INDEX OLD FILES","adm:index",style="success")]]
@@ -1574,19 +1576,30 @@ async def auto_file(u,c):
     from pymongo.errors import AutoReconnect
     m=u.channel_post
     status,media,kind=classify_message(m)
-    if status!="supported":return
+    # Ignore ordinary text posts, but record rejected media in the owner panel.
+    if status in ("missing","nonmedia"):return
     cid=m.chat_id
     for attempt in range(3):
         try:
             channel=await work(STORE.active_channel,cid)
             if not channel:return
-            await authorized(c.bot,cid)
-            cap=(m.caption or "").strip()
-            name=getattr(media,"file_name",None) or cap.split("\n",1)[0]
-            if not name:
-                ext=".mkv" if getattr(media,"mime_type","")=="video/x-matroska" else ".mp4"
-                name=f"Video {m.message_id}{ext}"
-            added=await work(STORE.write,[(name,cap,media.file_id,kind,channel.get("access","free"),media.file_unique_id,media.file_size,thumbnail_file_id(media))],cid,int(m.date.timestamp()))
+            if getattr(m,"has_protected_content",False):
+                result="Skipped: protected channel content"
+            elif status!="supported":
+                result="Skipped: not MP4/MKV video"
+            else:
+                try:
+                    await authorized(c.bot,cid)
+                except ValueError as exc:
+                    result="Error: "+str(exc)[:100]
+                else:
+                    cap=(m.caption or "").strip()
+                    name=getattr(media,"file_name",None) or cap.split("\n",1)[0]
+                    if not name:
+                        ext=".mkv" if getattr(media,"mime_type","")=="video/x-matroska" else ".mp4"
+                        name=f"Video {m.message_id}{ext}"
+                    added=await work(STORE.write,[(name,cap,media.file_id,kind,channel.get("access","free"),media.file_unique_id,media.file_size,thumbnail_file_id(media))],cid,int(m.date.timestamp()))
+                    result="Saved" if added else "Already indexed"
         except (NetworkError,AutoReconnect) as exc:
             if attempt<2:
                 await asyncio.sleep(1+attempt)
@@ -1594,11 +1607,10 @@ async def auto_file(u,c):
             result="Error: "+type(exc).__name__
         except Exception as exc:
             result="Error: "+type(exc).__name__
-        else:
-            result="Saved" if added else "Already indexed"
         if result.startswith("Error:"):
             LOG.warning("Auto index failed for channel %s: %s",cid,result)
-        try:await work(STORE.record_auto_index,cid,result)
+        LOG.info("Auto index channel %s message %s: %s",cid,m.message_id,result)
+        try:await work(STORE.record_auto_index,cid,f"{result} • #{m.message_id}")
         except Exception:LOG.warning("Auto index status update failed for channel %s",cid)
         return
 
