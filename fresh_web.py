@@ -370,7 +370,7 @@ def media_variant_key(name):
     identity=movie_identity(name)
     return ("movie",identity) if identity else None
 
-def related_media(store,doc):
+def related_media(store,doc,include_episodes=True):
     key=media_variant_key(doc.get("name"))
     if not key or not key[1]:return [],[]
     query=" ".join(key[1])[:150]
@@ -385,7 +385,7 @@ def related_media(store,doc):
     rows=store.files.find({"$and":conditions},projection).limit(180).max_time_ms(3000)
     variants=[row for row in rows if row["_id"]!=doc["_id"] and media_variant_key(row.get("name"))==key][:40]
     episodes={}
-    if key[0]=="episode":
+    if include_episodes and key[0]=="episode":
         try:
             for row in store.files.find(match,projection).limit(200).max_time_ms(1800):
                 candidate=media_variant_key(row.get("name"))
@@ -854,10 +854,19 @@ def register_routes(server,store,bot,base,stream=None):
             raise web.HTTPSeeOther("/cinema/details/"+value)
         policy=await db(mf.settings,store)
         can_stream=bool(mf.stream_policy(policy)[0] and stream and mongo_stream.mtproto_configured())
-        body=VERSION_STYLE+card(doc,bot.username,can_stream,details=True)
-        try:variants,episodes=await db(related_media,store,doc)
+        requested=req.query.get("action","")
+        quick_action=requested in ("watch","download")
+        try:variants,episodes=await db(related_media,store,doc,not quick_action)
         except Exception:variants,episodes=[],[]
-        body+=versions_panel(doc,variants,bot.username,can_stream,req.query.get("action","watch"))
+        if quick_action:
+            # The target route performs the same entitlement and file checks as before.
+            # When there are no alternate versions, avoid an unnecessary details page.
+            if not variants and can_stream and mongo_stream.eligible(doc.get("name"),doc.get("kind"),doc.get("file_size")):
+                raise web.HTTPSeeOther(f"/cinema/{requested}/{ident}")
+            body=versions_panel(doc,variants,bot.username,can_stream,requested)
+            return response(body+'<p><a class="secondary" href="/cinema">← Movies</a></p>',user)
+        body=VERSION_STYLE+card(doc,bot.username,can_stream,details=True)
+        body+=versions_panel(doc,variants,bot.username,can_stream)
         try:next_row=await db(next_episode_file,store,doc)
         except Exception:next_row=None
         body+=next_episode_button(next_row)
