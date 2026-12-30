@@ -1659,10 +1659,11 @@ async def serve(app,base,secret):
         except asyncio.QueueFull:raise web.HTTPServiceUnavailable() from None
         return web.Response(text="OK")
     server=web.Application(client_max_size=2*1024*1024)
-    for path in ("/","/health","/healthz"):
+    for path in ("/health","/healthz"):
         server.router.add_get(path,health)
     server.router.add_post("/telegram",hook)
-    from fresh_web import register_routes
+    from fresh_web import register_routes,register_public_routes
+    register_public_routes(server,base,APK_URL,lambda:ready)
     register_routes(server,STORE,app.bot,base,STREAM)
     if mongo_stream.mtproto_configured():
         server.router.add_get("/watch/{token}",STREAM.watch)
