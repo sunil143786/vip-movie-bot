@@ -150,6 +150,139 @@ class YoutubeMusic:
             return body
         finally:self.inflight.pop(lookup,None)
 
+
+# Public theatrical release dates are informational; never promise catalogue availability.
+# Initial dated snapshot, used if the public calendar is temporarily unavailable.
+RELEASE_SNAPSHOT_DATE = "2026-12-30"
+RELEASE_DISTRICT = "https://www.district.in/movies/upcoming-hindi-movies"
+RELEASE_SNAPSHOT = (
+    ("Mysaa", "2027-01-01", RELEASE_DISTRICT, "District"),
+    ("Harihara Putra", "2027-01-01", RELEASE_DISTRICT, "District"),
+    ("Golmaal 5", "2027-01-08", RELEASE_DISTRICT, "District"),
+    ("Sambarala Yeti Gattu", "2027-01-12", RELEASE_DISTRICT, "District"),
+    ("Vettuvam", "2027-01-14", RELEASE_DISTRICT, "District"),
+    ("Love & War", "2027-01-21", RELEASE_DISTRICT, "District"),
+    ("The Pride of Bharat: Chhatrapati Shivaji Maharaj", "2027-01-21", RELEASE_DISTRICT, "District"),
+    ("Circle", "2027-01-29", "https://timesofindia.indiatimes.com/entertainment/hindi/bollywood/news/kangana-ranaut-and-r-madhavan-reunite-after-decade-for-psychological-thriller-circle-the-vijay-directorial-is-set-to-release-on-january-29-2027-new-poster-out/articleshow/137159971.cms", "Times of India"),
+    ("Naagzilla", "2027-02-12", RELEASE_DISTRICT, "District"),
+)
+
+def release_today():
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    return datetime.now(ZoneInfo("Asia/Kolkata")).date()
+
+def release_title_key(title):
+    return " ".join(re.findall(r"[^\W_]+",str(title).casefold()))
+
+def parse_release_data(payload,today,end):
+    from datetime import date
+    rows={}
+    for item in payload.get("results",{}).get("bindings",[])[:300]:
+        if not isinstance(item,dict):continue
+        def val(key):
+            entry=item.get(key,{})
+            return entry.get("value","") if isinstance(entry,dict) else ""
+        uri=val("film")
+        ident=uri.rsplit("/",1)[-1] if isinstance(uri,str) else ""
+        if not re.fullmatch(r"Q[1-9][0-9]{0,15}",ident):continue
+        title=val("filmLabel")
+        raw=val("day")
+        if not isinstance(title,str) or not title.strip() or title==ident or len(title)>250:continue
+        if not isinstance(raw,str):continue
+        try:day=date.fromisoformat(raw[:10])
+        except ValueError:continue
+        if not today<=day<=end:continue
+        old=rows.get(ident)
+        if old and old["date"]<=day.isoformat():continue
+        rows[ident]={"title":title,"date":day.isoformat(),"source":"Wikidata","url":"https://www.wikidata.org/wiki/"+ident,"scope":"Reported Indian release date"}
+    return sorted(rows.values(),key=lambda r:(r["date"],r["title"].casefold()))[:80]
+
+class UpcomingMovies:
+    """Single-flight, cached CC0 Wikidata metadata. No API key or media fetching."""
+    def __init__(self):
+        self.cached=[]
+        self.task=None
+        self.next_refresh=0.0
+        self.updated=None
+        self.error=False
+
+    async def refresh(self):
+        import aiohttp
+        from datetime import timedelta
+        today=release_today()
+        end=today+timedelta(days=90)
+        # An explicit day precision is required to avoid fabricated month/year dates.
+        # Prefer dates explicitly qualified as India; use unqualified dates only for Indian productions.
+        # Unqualified dates are reported dates, not a guaranteed nationwide cinema schedule.
+        query="""PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
+SELECT DISTINCT ?film ?filmLabel ?day WHERE {
+  {
+    SELECT ?film (MIN(?date) AS ?day) WHERE {
+      {
+        ?release pq:P291 wd:Q668 .
+        ?film p:P577 ?release .
+      } UNION {
+        ?film wdt:P495 wd:Q668 ; p:P577 ?release .
+        FILTER NOT EXISTS { ?release pq:P291 ?location }
+      }
+      ?release psv:P577 ?time ; wikibase:rank ?rank .
+      ?time wikibase:timeValue ?date ; wikibase:timePrecision 11 .
+      FILTER(?rank != wikibase:DeprecatedRank)
+      FILTER(?date >= "STARTT00:00:00Z"^^xsd:dateTime && ?date <= "ENDT23:59:59Z"^^xsd:dateTime)
+      ?film wdt:P31/wdt:P279* wd:Q11424 .
+    } GROUP BY ?film ORDER BY ?day LIMIT 100
+  }
+  SERVICE wikibase:label { bd:serviceParam wikibase:language "en,hi,ta,te,mr" }
+}""".replace("START",today.isoformat()).replace("END",end.isoformat())
+        try:
+            headers={"User-Agent":"JKCinemaClub-ReleaseCalendar/1.0 (https://mere-pat-safaribot-22cf030e.koyeb.app/)","Accept":"application/sparql-results+json"}
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15)) as client:
+                async with client.get("https://query.wikidata.org/sparql",params={"query":query,"format":"json"},headers=headers,allow_redirects=False) as response:
+                    if response.status!=200:raise ValueError("Calendar source unavailable")
+                    payload=await response.json()
+            if not isinstance(payload,dict) or not isinstance(payload.get("results",{}).get("bindings"),list):raise ValueError("Invalid calendar response")
+            self.cached=parse_release_data(payload,today,end)
+            self.updated=today.isoformat()
+            self.error=False
+            self.next_refresh=time.monotonic()+6*3600
+        except Exception:
+            self.error=True
+            self.next_refresh=time.monotonic()+1800
+
+    async def rows(self):
+        if time.monotonic()>=self.next_refresh and (self.task is None or self.task.done()):
+            self.task=asyncio.create_task(self.refresh())
+        if self.task and not self.task.done() and not self.cached:
+            try:await asyncio.wait_for(asyncio.shield(self.task),timeout=1.5)
+            except asyncio.TimeoutError:pass
+        today=release_today()
+        snapshot=[{"title":title,"date":day,"source":source,"url":url,"scope":"Announced theatrical release","checked":RELEASE_SNAPSHOT_DATE} for title,day,url,source in RELEASE_SNAPSHOT if day>=today.isoformat()]
+        merged={release_title_key(r["title"]):r for r in snapshot}
+        for r in self.cached:
+            if r["date"]>=today.isoformat():merged[release_title_key(r["title"])]=r
+        return sorted(merged.values(),key=lambda r:(r["date"],r["title"].casefold()))[:80]
+
+def release_cards(rows,today):
+    from datetime import date
+    cards=[]
+    for row in rows:
+        try:day=date.fromisoformat(row["date"])
+        except (ValueError,TypeError,KeyError):continue
+        days=(day-today).days
+        if days<0:continue
+        when="Today" if not days else "Tomorrow" if days==1 else f"In {days} days"
+        source=row.get("source","JK Cinema")
+        url=row.get("url","")
+        source_html=f'<a href="{esc(url)}" target="_blank" rel="noopener noreferrer">{esc(source)} ↗</a>' if url else esc(source)
+        checked=f' · Checked {esc(row["checked"])}' if row.get("checked") else ""
+        cards.append(f'<article class="release-card"><div class="release-date"><strong>{day.day}</strong><span>{day.strftime("%b %Y")}</span></div><div class="release-info"><span class="release-countdown">{when}</span><h3>{esc(row["title"])}</h3><p>{esc(row.get("scope","JK announcement"))} · {day.strftime("%d %b %Y")}</p><small>{source_html}{checked}</small></div></article>')
+    return "".join(cards)
+
+RELEASE_STYLE="""<style>
+.release-top{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:14px}.release-top h1{margin:0;color:#f4d27e}.release-list{display:grid;gap:10px;margin:12px 0 20px}.release-card{display:flex;align-items:center;gap:14px;padding:14px;background:#151c28;border:1px solid #3b404d;border-radius:14px}.release-date{flex:0 0 76px;min-height:84px;display:flex;flex-direction:column;align-items:center;justify-content:center;border:1px solid #b99a52;background:#222635;border-radius:10px;color:#f5d579;text-align:center}.release-date strong{font-size:30px;line-height:1.1}.release-date span{font-size:12px}.release-info{min-width:0}.release-info h3{margin:5px 0;font-size:17px;overflow-wrap:anywhere}.release-info p,.release-info small{margin:0;color:#a9b4c5;font-size:12px;line-height:1.5}.release-countdown{color:#f5d579;font-size:12px;font-weight:bold}.release-info a{color:#f5d579}.release-note{color:#a9b4c5;font-size:13px;line-height:1.5}
+</style>"""
+
 def image_type(data):
     if len(data)>MAX_THUMB:return None
     if data.startswith(b"\xff\xd8\xff"):return "image/jpeg"
@@ -358,6 +491,7 @@ def register_routes(server,store,bot,base,stream=None):
     dbslots=asyncio.Semaphore(3)
     thumbslots=asyncio.Semaphore(2)
     authslots=asyncio.Semaphore(2)
+    upcoming_movies=UpcomingMovies()
     async def db(fn,*args,**kwargs):
         try:await asyncio.wait_for(dbslots.acquire(),timeout=5)
         except TimeoutError:raise web.HTTPServiceUnavailable(text="Busy. Try again shortly.") from None
@@ -658,9 +792,17 @@ def register_routes(server,store,bot,base,stream=None):
         return response("<h1>"+("🎁 5-minute VIP trial activated" if ok else "Free trial already used")+"</h1><a class='button' href='/cinema/profile'>Back</a>",user)
     async def coming_page(req):
         user,_=await account(req)
-        rows=await db(mf.coming_rows,store)
-        body='<h1>🗓 Coming Soon</h1>'+(''.join(f'<div class="notice"><b>{esc(r["title"])}</b><p>{esc(r["date"])}</p></div>' for r in rows) or '<p>No upcoming titles announced.</p>')
-        return response(body+'<a class="button" href="/cinema">Back</a>',user)
+        manual=await db(mf.coming_rows,store)
+        rows=await upcoming_movies.rows()
+        today=release_today()
+        body=RELEASE_STYLE+'<section class="royal-home"><div class="release-top"><h1>🗓 Coming Soon</h1><a class="secondary" href="/cinema">← Movies</a></div><p class="release-note">Upcoming movies in India. Release dates may change. These are cinema release announcements, not promises of availability in JK Cinema.</p>'
+        if manual:
+            body+='<h2>JK Announcements</h2><div class="release-list">'+release_cards(manual,today)+'</div>'
+        body+='<h2>Upcoming releases</h2><div class="release-list">'+(release_cards(rows,today) or '<p>No dated releases available right now. Check again later.</p>')+'</div>'
+        if upcoming_movies.error:body+='<p class="release-note">Automatic calendar is temporarily unavailable. Showing available dated announcements.</p>'
+        elif upcoming_movies.updated:body+=f'<p class="release-note">Public calendar checked: {esc(upcoming_movies.updated)} · Data from Wikidata. Refreshes every six hours when visited.</p>'
+        else:body+='<p class="release-note">Automatic calendar is updating. Announced dates are shown in the meantime.</p>'
+        return response(body+'<a class="button" href="/cinema/coming">↻ Refresh</a></section>',user)
     async def details_page(req):
         user,member=await account(req)
         value=req.match_info["ident"]
