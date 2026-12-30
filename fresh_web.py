@@ -269,6 +269,36 @@ def setup(store):
     sessions.create_index("expires",expireAfterSeconds=0)
     return accounts,sessions
 
+def public_origin(base):
+    u=urlsplit(base)
+    if u.scheme!="https" or not u.hostname or u.username or u.password:
+        raise ValueError("Invalid public website URL")
+    return f"https://{u.netloc}"
+
+def public_landing(base,app_url):
+    """The public root is a useful, database-free page for guests and crawlers."""
+    import json
+    canonical=public_origin(base)+"/"
+    description="JK Cinema Club is the official home of the JK Cinema app. Discover the authorized media catalogue, music library, member tools and support."
+    data=json.dumps({"@context":"https://schema.org","@type":"WebSite","name":"JK Cinema Club","alternateName":["JK Cinema","JK Cinema App"],"url":canonical},ensure_ascii=True).replace("<","\\u003c")
+    return f"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#101827"><title>JK Cinema Club | JK Cinema App &amp; Official Website</title><meta name="description" content="{esc(description)}"><link rel="canonical" href="{esc(canonical)}"><meta property="og:title" content="JK Cinema Club"><meta property="og:description" content="{esc(description)}"><meta property="og:url" content="{esc(canonical)}"><script type="application/ld+json">{data}</script><style>
+    *{{box-sizing:border-box}}body{{margin:0;background:#0b101a;color:#f5f0e6;font:16px/1.6 system-ui,sans-serif}}main,header,footer{{max-width:980px;margin:auto;padding:24px}}header{{display:flex;align-items:center;gap:12px;font-weight:800}}.mark{{display:grid;place-items:center;width:48px;height:48px;background:#efd18a;color:#14120e;border-radius:13px;font-size:23px}}.hero{{border:1px solid #6a5733;min-height:360px;display:flex;align-items:center;padding:clamp(25px,7vw,56px);border-radius:24px;background:linear-gradient(90deg,#101827 25%,#101827d9 58%,#10182755),url('/cinema/royal-hero.webp') center/cover}}.hero>div{{max-width:560px}}h1{{font-size:clamp(40px,7vw,64px);line-height:1.05;margin:0 0 18px;color:#f5d78b;letter-spacing:-1.5px}}h2{{font-size:25px;margin:0 0 8px}}p{{color:#c1c8d3;margin:0 0 18px}}a{{color:#f3d48b}}.actions{{display:flex;flex-wrap:wrap;gap:12px;margin-top:24px}}.button{{padding:13px 19px;border-radius:11px;background:#f1c86d;color:#1b160e;font-weight:750;text-decoration:none}}.secondary{{background:#1b2636;color:#f5d78b;border:1px solid #6a5733}}.features{{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px;margin-top:22px}}.features section{{padding:22px;border:1px solid #343c49;background:#141c29;border-radius:16px}}footer{{color:#a9b2bf;font-size:13px}}@media(max-width:540px){{main,header,footer{{padding:16px}}.hero{{min-height:320px}}}}
+    </style></head><body><header><span class="mark">JK</span><span>JK CINEMA CLUB</span></header><main><section class="hero"><div><h1>JK Cinema Club</h1><p>{esc(description)}</p><div class="actions"><a class="button" href="/cinema">Open JK Cinema</a><a class="button secondary" href="{esc(app_url)}">Download Android app</a></div></div></section><div class="features"><section><h2>Movies &amp; series</h2><p>Browse authorized media in the catalogue and access available viewing options through your account.</p></section><section><h2>Music Zone</h2><p>Explore the music library and discover artist information.</p></section><section><h2>Member tools</h2><p>Manage your watchlist, viewing history, membership and support from the website.</p></section></div></main><footer>JK Cinema Club · Authorized content only</footer></body></html>"""
+
+def register_public_routes(server,base,app_url,ready=lambda:True):
+    from aiohttp import web
+    origin=public_origin(base)
+    async def homepage(req):
+        if not ready():return web.Response(text="Starting",status=503,headers={"Retry-After":"30"})
+        return web.Response(text=public_landing(origin,app_url),content_type="text/html",headers={"Cache-Control":"public, max-age=300","X-Content-Type-Options":"nosniff"})
+    async def robots(req):
+        return web.Response(text="User-agent: *\nDisallow: /cinema/\nDisallow: /cinema$\nDisallow: /watch/\nDisallow: /media/\nDisallow: /download/\nDisallow: /telegram\nDisallow: /health\nAllow: /cinema/royal-hero.webp\nSitemap: "+origin+"/sitemap.xml\n",content_type="text/plain")
+    async def sitemap(req):
+        return web.Response(text='<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>'+esc(origin)+'/</loc></url></urlset>',content_type="application/xml")
+    server.router.add_get("/",homepage)
+    server.router.add_get("/robots.txt",robots)
+    server.router.add_get("/sitemap.xml",sitemap)
+
 def register_routes(server,store,bot,base,stream=None):
     from aiohttp import web
     from datetime import datetime,timezone,timedelta
