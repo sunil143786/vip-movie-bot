@@ -263,6 +263,32 @@ SELECT DISTINCT ?film ?filmLabel ?day WHERE {
             if r["date"]>=today.isoformat():merged[release_title_key(r["title"])]=r
         return sorted(merged.values(),key=lambda r:(r["date"],r["title"].casefold()))[:80]
 
+
+# Public promotional thumbnails for the initial release calendar. These URLs
+# reference artwork only; they are not downloads or copies of trailers.
+# For newly discovered titles without verified artwork, render a title tile instead.
+RELEASE_ART = {
+    "harihara putra": ("https://i.ytimg.com/vi/YkHV857ukZA/mqdefault.jpg","https://www.youtube.com/watch?v=YkHV857ukZA"),
+    "mysaa": ("https://i.ytimg.com/vi/Rta_M2zkpWk/mqdefault.jpg","https://www.youtube.com/watch?v=Rta_M2zkpWk"),
+    "golmaal 5": ("https://i.ytimg.com/vi/lb8FebGKTIg/mqdefault.jpg","https://www.youtube.com/watch?v=lb8FebGKTIg"),
+    "sambarala yeti gattu": ("https://i.ytimg.com/vi/c9QVnlOkzg4/mqdefault.jpg","https://www.youtube.com/watch?v=c9QVnlOkzg4"),
+    "vettuvam": ("https://i.ytimg.com/vi/mJC7L8A00Rk/mqdefault.jpg","https://www.youtube.com/watch?v=mJC7L8A00Rk"),
+    "love war": ("https://i.ytimg.com/vi/Tu2Akm0mWTM/mqdefault.jpg","https://www.youtube.com/watch?v=Tu2Akm0mWTM"),
+    "the pride of bharat chhatrapati shivaji maharaj": ("https://www.hindustantimes.com/ht-img/img/2024/12/03/original/Rishab_Shetty_as_Chhatrapati_Shivaji_Maharaj_1733207108143.jfif","https://www.hindustantimes.com/entertainment/others/rishab-shetty-talks-about-playing-chhatrapati-shivaji-im-honoured-hes-a-national-hero-101733409096543.html"),
+    "circle": ("https://variety.blr1.cdn.digitaloceanspaces.com/2026/12/FotoJet-7-2-2.jpg","https://varietyindia.com/kangana-ranaut-r-madhavans-circle-locks-january-29-release-first-poster-unveiled-exclusive/"),
+    "naagzilla": ("https://nation-press.s3.ap-south-1.amazonaws.com/medium_kartik_aaryan_starrer_naagzilla_books_new_release_date_to_debut_in_cinemas_in_feb_2027_banner_9a7a4d9c_8339_4d44_ad58_3640fe92593c_1fa0d40135.webp","https://www.nationpress.com/entertainment/kartik-aaryans-naagzilla-releases-in-2027"),
+}
+
+def release_artwork(row,day):
+    # Only use the verified artwork for this upcoming release window, not a
+    # different film that happens to have the same name in a later year.
+    key=release_title_key(row["title"])
+    if not day.isoformat().startswith("2027-"):return "", ""
+    art=RELEASE_ART.get(key)
+    if not art:return "", ""
+    src,source=art
+    return f'<img loading="lazy" decoding="async" src="{esc(src)}" alt="{esc(row["title"])} promotional thumbnail" onerror="this.hidden=true">',f' · <a href="{esc(source)}" target="_blank" rel="noopener noreferrer">Artwork ↗</a>'
+
 def release_cards(rows,today):
     from datetime import date
     cards=[]
@@ -276,11 +302,12 @@ def release_cards(rows,today):
         url=row.get("url","")
         source_html=f'<a href="{esc(url)}" target="_blank" rel="noopener noreferrer">{esc(source)} ↗</a>' if url else esc(source)
         checked=f' · Checked {esc(row["checked"])}' if row.get("checked") else ""
-        cards.append(f'<article class="release-card"><div class="release-date"><strong>{day.day}</strong><span>{day.strftime("%b %Y")}</span></div><div class="release-info"><span class="release-countdown">{when}</span><h3>{esc(row["title"])}</h3><p>{esc(row.get("scope","JK announcement"))} · {day.strftime("%d %b %Y")}</p><small>{source_html}{checked}</small></div></article>')
+        image,art_source=release_artwork(row,day)
+        cards.append(f'<article class="release-card"><div class="release-date"><strong>{day.day}</strong><span>{day.strftime("%b %Y")}</span>{image}</div><div class="release-info"><span class="release-countdown">{when}</span><h3>{esc(row["title"])}</h3><p>{esc(row.get("scope","JK announcement"))} · {day.strftime("%d %b %Y")}</p><small>{source_html}{checked}{art_source}</small></div></article>')
     return "".join(cards)
 
 RELEASE_STYLE="""<style>
-.release-top{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:14px}.release-top h1{margin:0;color:#f4d27e}.release-list{display:grid;gap:10px;margin:12px 0 20px}.release-card{display:flex;align-items:center;gap:14px;padding:14px;background:#151c28;border:1px solid #3b404d;border-radius:14px}.release-date{flex:0 0 76px;min-height:84px;display:flex;flex-direction:column;align-items:center;justify-content:center;border:1px solid #b99a52;background:#222635;border-radius:10px;color:#f5d579;text-align:center}.release-date strong{font-size:30px;line-height:1.1}.release-date span{font-size:12px}.release-info{min-width:0}.release-info h3{margin:5px 0;font-size:17px;overflow-wrap:anywhere}.release-info p,.release-info small{margin:0;color:#a9b4c5;font-size:12px;line-height:1.5}.release-countdown{color:#f5d579;font-size:12px;font-weight:bold}.release-info a{color:#f5d579}.release-note{color:#a9b4c5;font-size:13px;line-height:1.5}
+.release-top{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:14px}.release-top h1{margin:0;color:#f4d27e}.release-list{display:grid;gap:10px;margin:12px 0 20px}.release-card{display:flex;align-items:center;gap:14px;padding:14px;background:#151c28;border:1px solid #3b404d;border-radius:14px}.release-date{position:relative;overflow:hidden;flex:0 0 112px;min-height:93px;display:flex;flex-direction:column;align-items:center;justify-content:center;border:1px solid #b99a52;background:#222635;border-radius:10px;color:#f5d579;text-align:center}.release-date img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#111723;border-radius:9px}.release-date img[hidden]{display:none}.release-date strong{font-size:30px;line-height:1.1}.release-date span{font-size:12px}.release-info{min-width:0}.release-info h3{margin:5px 0;font-size:17px;overflow-wrap:anywhere}.release-info p,.release-info small{margin:0;color:#a9b4c5;font-size:12px;line-height:1.5}.release-countdown{color:#f5d579;font-size:12px;font-weight:bold}.release-info a{color:#f5d579}.release-note{color:#a9b4c5;font-size:13px;line-height:1.5}
 </style>"""
 
 def image_type(data):
@@ -401,6 +428,29 @@ def next_episode_file(store,doc):
     from difflib import SequenceMatcher
     return max(candidates,key=lambda r:SequenceMatcher(None,doc["name"].casefold(),r["name"].casefold(),autojunk=False).ratio())
 
+def episode_jump_context(name):
+    season,episode=series_tags(name)
+    identity=series_identity(name)
+    return (identity,season,episode) if season is not None and identity else None
+
+def episode_jump_button(row):
+    if not episode_jump_context(row.get("name")):return ""
+    return f'<a class="secondary" href="/cinema/episode/{row["_id"]}">↪ EPISODE JUMP</a>'
+
+def episode_jump_rows(store,doc,season,episode):
+    context=episode_jump_context(doc.get("name"))
+    if not context:return []
+    identity=context[0]
+    # Narrow the database query to the requested episode and season, then verify
+    # the canonical series identity. A substring match alone is never sufficient.
+    match=mongo_filter("all"," ".join(identity)[:150],{},True)
+    conditions=[match,{"name":{"$regex":SERIES_EPISODE.replace("0*([0-9]{1,4})",f"0*{episode}")}}]
+    if season:
+        conditions.append({"name":{"$regex":SERIES_SEASON.replace("0*([0-9]{1,3})",f"0*{season}")}})
+    projection={"name":1,"access":1,"thumbnail_file_id":1,"kind":1,"file_size":1}
+    rows=store.files.find({"$and":conditions},projection).sort("_id",-1).limit(150).max_time_ms(3000)
+    return [r for r in rows if media_variant_key(r.get("name"))==("episode",identity,season,episode)]
+
 def next_episode_button(row,watch=False):
     if not row:return ""
     season,episode=series_tags(row["name"])
@@ -458,6 +508,7 @@ def card(row,botname,stream=False):
     thumb=f'<img src="/cinema/thumb/{ident}" loading="lazy" alt="" onerror="this.hidden=true">' if row.get("thumbnail_file_id") else ""
     eligible=stream and mongo_stream.eligible(row.get("name"),row.get("kind"),row.get("file_size"))
     actions=f'<a class="watch" href="/cinema/watch/{ident}">▶ WATCH</a><a class="get" href="/cinema/download/{ident}">↓ DOWNLOAD</a>' if eligible else f'<a class="get" href="https://t.me/{esc(botname)}?start=f_{ident}" rel="noopener noreferrer">Open in Telegram</a>'
+    actions+=episode_jump_button(row)
     # Keep the original Telegram fallback for non-browser-compatible media only.
     return f'<article class="card" data-file-id="{ident}"><a class="tile" href="/cinema/details/{ident}" aria-label="View details"><span aria-hidden="true">🎞</span>{thumb}</a><div class="item"><h3><a href="/cinema/details/{ident}">{name}</a></h3><p>{"VIP" if row.get("access")=="vip" else "Free"}</p></div><div class="file-actions">{actions}</div></article>'
 def setup(store):
@@ -823,6 +874,33 @@ def register_routes(server,store,bot,base,stream=None):
         elif upcoming_movies.updated:body+=f'<p class="release-note">Public calendar checked: {esc(upcoming_movies.updated)} · Data from Wikidata. Refreshes every six hours when visited.</p>'
         else:body+='<p class="release-note">Automatic calendar is updating. Announced dates are shown in the meantime.</p>'
         return response(body+'<a class="button" href="/cinema/coming">↻ Refresh</a></section>',user)
+    async def episode_jump(req):
+        user,_=await account(req)
+        value=req.match_info["ident"]
+        if not re.fullmatch(r"[0-9]{18}",value):raise web.HTTPNotFound()
+        doc=await db(store.get_file,int(value))
+        context=episode_jump_context(doc.get("name")) if doc else None
+        if not context:raise web.HTTPNotFound(text="This file has no identifiable series or episode.")
+        identity,season,current=context
+        series_name=" ".join(identity).title()
+        target=req.query.get("episode","")
+        season_arg=req.query.get("season",str(season))
+        if not re.fullmatch(r"[0-9]{1,3}",season_arg) or not 0<=int(season_arg)<=999:raise web.HTTPBadRequest(text="Invalid season")
+        chosen_season=int(season_arg)
+        body=f'<section class="royal-home"><h1>↪ Episode Jump</h1><h2>{esc(series_name)}</h2><p class="small">Current: {"Season "+str(season) if season else "Season not labeled"} · {"Episode "+str(current) if current is not None else "Episode range or unknown"}</p><form class="catalogue-filters" action="/cinema/episode/{value}" method="get"><label>Season<input type="number" name="season" min="0" max="999" inputmode="numeric" value="{chosen_season}" required></label><label>Episode number<input type="number" name="episode" min="1" max="9999" inputmode="numeric" placeholder="e.g. 214" value="{esc(target)}" required></label><button class="button">GO TO EPISODE ➜</button></form><p class="small">Use season 0 for files without a season label.</p>'
+        if target:
+            if not re.fullmatch(r"[0-9]{1,4}",target) or not 1<=int(target)<=9999:raise web.HTTPBadRequest(text="Invalid episode number")
+            try:
+                rows=await db(episode_jump_rows,store,doc,chosen_season,int(target))
+                if rows:
+                    policy=await db(mf.settings,store)
+                    can_stream=bool(mf.stream_policy(policy)[0] and stream and mongo_stream.mtproto_configured())
+                    body+=f'<h2>Episode {int(target)} · Available files ({len(rows)})</h2><div class="results">'+''.join(card(row,bot.username,can_stream) for row in rows)+'</div>'
+                else:body+='<p class="notice">No matching file for this series, season and episode was found. Try another episode number.</p>'
+            except Exception:
+                body+='<p class="notice">Episode lookup is temporarily unavailable. Please try again.</p>'
+        return response(body+'<p><a class="secondary" href="/cinema">← Movies</a></p></section>',user)
+
     async def details_page(req):
         user,member=await account(req)
         value=req.match_info["ident"]
@@ -916,7 +994,7 @@ def register_routes(server,store,bot,base,stream=None):
         body=f'<h1>{esc(doc["name"])}</h1><video controls playsinline preload="none" style="width:100%;max-height:70vh;background:#000" src="/cinema/media/{ident}"></video>{players}<p><a class="button" href="/cinema/download/{ident}">Download file</a> <a class="button" href="/cinema">Back</a></p><p>Choose an installed player if the browser does not support this format.</p>'
         try:next_row=await db(next_episode_file,store,doc)
         except Exception:next_row=None
-        return response(body+next_episode_button(next_row,True),user)
+        return response(body+next_episode_button(next_row,True)+episode_jump_button(doc),user)
     async def stream_file(req):
         if not stream or not mongo_stream.mtproto_configured():raise web.HTTPServiceUnavailable()
         async def authorize(r):
@@ -1072,6 +1150,7 @@ def register_routes(server,store,bot,base,stream=None):
     server.router.add_get("/cinema/profile",profile)
     server.router.add_post("/cinema/trial",trial_page)
     server.router.add_get("/cinema/coming",coming_page)
+    server.router.add_get("/cinema/episode/{ident}",episode_jump)
     server.router.add_get("/cinema/details/{ident}",details_page)
     server.router.add_post("/cinema/details/{ident}",details_page)
     server.router.add_get("/cinema",catalog)
