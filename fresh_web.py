@@ -407,6 +407,26 @@ def next_episode_button(row,watch=False):
     route="watch" if watch else "details"
     return f'<p><a class="button" href="/cinema/{route}/{row["_id"]}">▶ NEXT EPISODE · S{season:02d} E{episode:02d}</a></p>'
 
+def website_search_match(query):
+    """Match title words in the filename, not arbitrary substrings in captions.
+    No resolution/language filter: all available versions share the result list.
+    """
+    terms=re.findall(r"[^\W_]+",str(query).strip())[:12]
+    if not terms:return mongo_filter("all","",{},True)
+    if len(terms)==1:
+        pattern=r"(?<![\p{L}\p{N}])"+re.escape(terms[0])+r"(?![\p{L}\p{N}])"
+    else:
+        # File names commonly use underscores, spaces, dots and optional repeated letters.
+        # Keep numbers exact so a search for episode 2 cannot return episode 22.
+        def word_pattern(word):
+            if not word.isalpha():return re.escape(word)
+            out=[]
+            for c in re.sub(r"([^\W\d_])\1+",r"\1",word.casefold()):
+                out.append(re.escape(c)+"{1,3}")
+            return "".join(out)
+        pattern=r"(?<![\p{L}\p{N}])"+r"[^\p{L}\p{N}]+".join(word_pattern(t) for t in terms)+r"(?![\p{L}\p{N}])"
+    return {"$and":[mongo_filter("all","",{},True),{"name":{"$regex":pattern,"$options":"i"}}]}
+
 def catalogue_selections(params):
     return {field:params.get(field,"all") for field,_,values in FILTERS.values()
             if params.get(field,"all") in values and params.get(field,"all")!="all"}
@@ -590,7 +610,7 @@ def register_routes(server,store,bot,base,stream=None):
         try:p=max(1,min(1000,int(req.query.get("p","1"))))
         except ValueError:p=1
         selections={}
-        match=mongo_filter("all",query,selections,True)
+        match=website_search_match(query) if query else mongo_filter("all",query,selections,True)
         projection={"name":1,"access":1,"thumbnail_file_id":1,"kind":1,"file_size":1}
         def fetch():
             if mode in ("continue","history","watchlist"):
@@ -608,7 +628,7 @@ def register_routes(server,store,bot,base,stream=None):
             fixed,suggestions=await db(spelling_candidates,store.files,query)
             if fixed and fixed!=query.casefold():
                 old_match=match
-                match=mongo_filter("all",fixed,selections,True)
+                match=website_search_match(fixed)
                 found=await db(fetch)
                 if found:query,rows=fixed,found
                 else:match=old_match
@@ -628,8 +648,8 @@ def register_routes(server,store,bot,base,stream=None):
         nav=nav.replace("</a><a", "</a><a href='/cinema/music'><span>♫</span>Music Zone</a><a",1)
         nav+='<a href="'+('/cinema/owner?view=support' if is_owner else '/cinema/support')+'"><span>☏</span>Live Chat</a>'
         logout_control=owner_logout(member) if is_owner else '<form method="post" action="/cinema/logout"><button class="secondary">↪ LOG OUT</button></form>'
-        heading="Search results" if query else {"latest":"Latest uploads","trending":"Trending movies","continue":"Continue watching","history":"Download history","watchlist":"Your watchlist"}[mode]
-        body=f'<section class="royal-home"><section class="royal-hero"><div class="royal-hero-copy"><p class="eyebrow">WELCOME BACK, {("OWNER" if is_owner else esc(user.upper()))}</p><h1>Unlimited <em>Entertainment.</em></h1><p>Movies, series &amp; music. No Telegram required for supported browser media.</p><a class="primary royal-cta" href="#catalogue">▶ Explore Movies</a></div></section><div class="library-live royal-live"><span class="live-status static">CATALOGUE</span><div class="library-count"><span>Movies &amp; series files:</span><strong>{catalogue_count[1]:,}</strong></div></div><form class="search royal-search" action="/cinema" role="search"><span aria-hidden="true">⌕</span><input name="q" value="{esc(query)}" placeholder="Search movie or series" maxlength="150" aria-label="Search"><button>FIND</button></form><nav class="royal-nav" aria-label="Cinema navigation">{nav}</nav><section class="royal-access"><div class="hero-bottom"><span class="muted">Your access</span><strong>{access}</strong></div>{verify_control}<a class="secondary" href="/cinema/coming">🗓 COMING SOON</a></section><div class="section-title" id="catalogue"><h2>{heading}</h2><div class="section-tools"><a class="text-button" href="/cinema?mode=trending">↗ Trending</a><a class="text-button" href="/cinema">↻ Refresh</a></div></div>'
+        heading="Search results for "+esc(query) if query else {"latest":"Latest uploads","trending":"Trending movies","continue":"Continue watching","history":"Download history","watchlist":"Your watchlist"}[mode]
+        body=f'<section class="royal-home"><section class="royal-hero"><div class="royal-hero-copy"><p class="eyebrow">WELCOME BACK, {("OWNER" if is_owner else esc(user.upper()))}</p><h1>Unlimited <em>Entertainment.</em></h1><p>Movies, series &amp; music. No Telegram required for supported browser media.</p><a class="primary royal-cta" href="#catalogue">▶ Explore Movies</a></div></section><div class="library-live royal-live"><span class="live-status static">CATALOGUE</span><div class="library-count"><span>Movies &amp; series files:</span><strong>{catalogue_count[1]:,}</strong></div></div><form class="search royal-search" action="/cinema#catalogue" role="search"><span aria-hidden="true">⌕</span><input name="q" value="{esc(query)}" placeholder="Search movie or series" maxlength="150" aria-label="Search"><button>FIND</button></form><nav class="royal-nav" aria-label="Cinema navigation">{nav}</nav><section class="royal-access"><div class="hero-bottom"><span class="muted">Your access</span><strong>{access}</strong></div>{verify_control}<a class="secondary" href="/cinema/coming">🗓 COMING SOON</a></section><div class="section-title" id="catalogue"><h2>{heading}</h2><div class="section-tools"><a class="text-button" href="/cinema?mode=trending">↗ Trending</a><a class="text-button" href="/cinema">↻ Refresh</a></div></div>'
         if query!=original:
             body+=f'<div class="notice">✨ Smart search: Showing results for <strong>{esc(query.title())}</strong> instead of {esc(original)}.</div>'
         elif not rows and suggestions:
