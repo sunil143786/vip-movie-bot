@@ -132,3 +132,59 @@ class Store:
             self.schedule_delete(*args)
             return []
         raise ValueError("Unknown history state operation")
+
+# Shared, catalogue-only fuzzy search: no new indexes or external AI API.
+def spelling_candidates(files,query,group=False):
+    from difflib import SequenceMatcher
+    from search_filters import _one_typo,_collapse_repeats
+    terms=re.findall(r"[^\W_]+",str(query).casefold())
+    compact="".join(terms)
+    if not 3<=len(compact)<=75 or len(terms)>6 or not any(w.isalpha() for w in terms):return None,[]
+    anchors=[]
+    for word in sorted((w for w in terms if w.isalpha() and len(w)>=3),key=len,reverse=True)[:3]:
+        for w in dict.fromkeys((word,_collapse_repeats(word))):
+            anchors.extend(w[i:i+3] for i in range(max(0,len(w)-2)))
+            if 3<=len(w)<=5:
+                anchors.extend(w[i:i+2] for i in range(len(w)-1))
+                anchors.extend(w[i]+w[i+2] for i in range(len(w)-2))
+                anchors.extend(w[i+1]+w[i] for i in range(len(w)-1))
+    repeated=len(terms)==1 and terms[0].isalpha() and len(set(terms[0]))==1
+    if repeated:anchors=[terms[0][0]*3]
+    anchors=list(dict.fromkeys(anchors))[:24]
+    if not anchors:return None,[]
+    pattern="(?:"+"|".join(re.escape(x) for x in anchors)+")"
+    match={"$and":[mongo_filter("all","",{},True),{"name":{"$regex":pattern,"$options":"i"}}]}
+    try:
+        names=[str(r.get("name","")) for r in files.find(match,{"name":1,"_id":0}).limit(350).max_time_ms(1800)]
+    except Exception:return None,[]
+    if repeated:
+        target=terms[0][0]*3
+        return (target,[target]) if any(target in re.findall(r"[^\W_]+",n.casefold()) for n in names) else (None,[])
+    numbers=re.findall(r"\d+",compact)
+    scores={};seen=set()
+    metadata={"hindi","english","tamil","telugu","dual","audio","mkv","mp4","web","dl","rip","bluray","hdrip","x264","x265","hevc","movie","series","uncut","org","720p","1080p","480p"}
+    for name in names:
+        words=re.findall(r"[^\W_]+",name[:350].casefold())[:24]
+        for start in range(min(12,len(words))):
+            for length in range(max(1,len(terms)-1),len(terms)+2):
+                seq=words[start:start+length]
+                if len(seq)!=length or all(w in metadata for w in seq):continue
+                phrase=" ".join(seq);candidate="".join(seq)
+                if phrase in seen:continue
+                seen.add(phrase)
+                if numbers!=re.findall(r"\d+",candidate):continue
+                if abs(len(compact)-len(candidate))>max(2,len(compact)//3):continue
+                single=_one_typo(compact,candidate)
+                if len(compact)<=4 and not single:continue
+                raw=SequenceMatcher(None,compact,candidate,autojunk=False).ratio()
+                reduced=SequenceMatcher(None,_collapse_repeats(compact),_collapse_repeats(candidate),autojunk=False).ratio()-0.02
+                score=max(raw,reduced,0.80 if single else 0)
+                if score>=(0.79 if group else 0.75):scores[phrase]=score
+    ranked=[];keys=set()
+    for phrase in sorted(scores,key=lambda p:(-scores[p],abs(len(p)-len(query)),p)):
+        key=phrase.replace(" ","")
+        if key not in keys:keys.add(key);ranked.append(phrase)
+    if not ranked:return None,[]
+    best=ranked[0]
+    confident=scores[best]>=(0.80 if len(compact)>=5 else 0.86) and (len(ranked)==1 or scores[best]-scores[ranked[1]]>=0.06)
+    return (best if confident else None),ranked[:3]
