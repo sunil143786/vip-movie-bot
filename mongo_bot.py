@@ -22,7 +22,7 @@ from search_filters import FILTERS, filter_label
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, LabeledPrice, BotCommand, BotCommandScopeChat, BotCommandScopeAllPrivateChats, BotCommandScopeAllGroupChats
 from telegram.error import BadRequest, Forbidden, RetryAfter
 from telegram.ext import Application, CommandHandler, CallbackQueryHandler, MessageHandler, PreCheckoutQueryHandler, ChatMemberHandler, ChatJoinRequestHandler, filters
-from fresh_store import Store
+from fresh_store import Store, spelling_candidates
 from index_wizard import classify_message, parse_reference, message_id, first_after_skip
 from history_index import history_worker, thumbnail_file_id
 
@@ -1078,9 +1078,16 @@ async def search_results(m,c,query,offset=0,edit=False,selections=None):
     query=query.strip()[:150]
     if not query:return
     selections=dict(selections or {})
+    original=query
+    suggestions=[]
     async with SEARCH_SLOTS:
         rows,total=await work(STORE.search,query,offset,selections)
-    if not rows and not edit:
+        if not total and not edit and not offset and all(v=="all" for v in selections.values()):
+            corrected,suggestions=await work(spelling_candidates,STORE.files,query,m.chat.type in ("group","supergroup"))
+            if corrected and corrected!=query.casefold():
+                fixed_rows,fixed_total=await work(STORE.search,corrected,0,selections)
+                if fixed_rows:query,rows,total=corrected,fixed_rows,fixed_total
+    if not rows and not edit and not suggestions:
         if m.chat.type in ("group","supergroup"):return
         await m.reply_text("❌ No files found. Try another movie or series name.")
         return
@@ -1090,14 +1097,20 @@ async def search_results(m,c,query,offset=0,edit=False,selections=None):
         if v[0]<now:pages.pop(k,None)
     while len(pages)>=300:pages.pop(next(iter(pages)))
     token=secrets.token_hex(6)
-    text=result_text(query,rows,total,offset,c.bot.username)
-    kwargs={"reply_markup":markup(page_controls(token,offset,total,selections,c.bot.username)),"parse_mode":"HTML","disable_web_page_preview":True}
+    if rows or edit:
+        text=result_text(query,rows,total,offset,c.bot.username)
+        if query!=original:text=f"✨ <b>Smart search:</b> {escape(original)} → {escape(query.title())}\n\n"+text
+        controls=page_controls(token,offset,total,selections,c.bot.username)
+    else:
+        text=f"🔎 <b>No exact result for {escape(query)}</b>\n\n✨ Did you mean? Tap the correct title:"
+        controls=[[btn(s.title()[:80],f"ss:{token}:{i}")] for i,s in enumerate(suggestions)]
+    kwargs={"reply_markup":markup(controls),"parse_mode":"HTML","disable_web_page_preview":True}
     if edit:
         await m.edit_text(text,**kwargs)
         result=m
     else:
         result=await m.reply_text(text,**kwargs)
-    pages[token]=(now+600,query,result.chat_id,offset,selections,result.message_id,total,tuple(r["_id"] for r in rows))
+    pages[token]=(now+600,query,result.chat_id,offset,selections,result.message_id,total,tuple(r["_id"] for r in rows),tuple(suggestions))
     if not edit and m.chat.type in ("group","supergroup"):
         await mc.group_search(STORE,m,result)
 
@@ -1123,7 +1136,10 @@ async def search_callback(q,c,d):
     if not data or data[0]<=time.monotonic() or data[2]!=q.message.chat_id or data[5]!=q.message.message_id:
         return
     query,offset,selections,total=data[1],data[3],data[4],data[6]
-    if action=="pg" and len(bits)==3 and bits[2] in ("next","prev","same"):
+    if action=="ss" and len(bits)==3 and bits[2].isdigit() and len(data)>8:
+        index=int(bits[2])
+        if index<len(data[8]):await search_results(q.message,c,data[8][index],0,True,selections)
+    elif action=="pg" and len(bits)==3 and bits[2] in ("next","prev","same"):
         new=max(0,offset+({"next":8,"prev":-8,"same":0}[bits[2]]))
         if new>=total and new!=0:return
         await search_results(q.message,c,query,new,True,selections)
@@ -1308,7 +1324,7 @@ async def callback(u,c):
     elif d.startswith("extra:"):await extra_menu(u,c,d)
     elif d in ("home","plans","vipstatus","about","features","advanced","support","reelmenu","about:stats","about:disclaimer") or d.startswith("ui:"):
         await menu_action(u,c,d)
-    elif d.startswith(("pg:","sf:","sv:","sj:","sp:")):
+    elif d.startswith(("pg:","sf:","sv:","sj:","sp:","ss:")):
         await search_callback(q,c,d)
     elif admin(u):
         if d.startswith("ixclose:") or d=="ixcancel":
