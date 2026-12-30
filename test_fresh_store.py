@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
-from fresh_store import Store
+from fresh_store import Store, spelling_candidates
 from mongo_catalog import file_id
 
 def row(uid,access="free"):
@@ -47,6 +47,18 @@ class FreshTests(unittest.TestCase):
         self.assertEqual(self.s.members.update_one.call_args.args[0],{"_id":101})
         self.s.revoke(101)
         self.s.members.update_one.assert_called_with({"_id":101},{"$set":{"expiry":0}},upsert=True)
+    def test_catalogue_spelling(self):
+        cursor=self.s.files.find.return_value.limit.return_value.max_time_ms
+        cursor.return_value=[{"name":"Avatar 2009 720p Hindi.mkv"},{"name":"RRR 2022 1080p.mkv"}]
+        self.assertEqual(spelling_candidates(self.s.files,"avtar")[0],"avatar")
+        self.assertEqual(spelling_candidates(self.s.files,"rrrr")[0],"rrr")
+        self.assertEqual(spelling_candidates(self.s.files,"avtar 2010"),(None,[]))
+        cursor.return_value=[{"name":"Pushpa 2021.mp4"},{"name":"Puspa 2021.mp4"}]
+        _,choices=spelling_candidates(self.s.files,"pushpaa")
+        self.assertIn("pushpa",choices)
+        cursor.side_effect=TimeoutError
+        self.assertEqual(spelling_candidates(self.s.files,"avtar"),(None,[]))
+
     def test_runtime_has_no_pg_import(self):
         for name in ("mongo_bot.py","fresh_store.py"):
             tree=ast.parse(Path(name).read_text())
