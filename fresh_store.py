@@ -90,7 +90,7 @@ class Store:
                 "_season":{"$convert":{"input":{"$arrayElemAt":[{"$filter":{"input":{"$ifNull":["$_season_match.captures",[]]},"as":"n","cond":{"$ne":["$n",None]}}},0]},"to":"int","onError":1,"onNull":1}}
             }},
             {"$set":{"_plain":{"$cond":[{"$eq":["$_episode",None]},1,0]},"_season":{"$cond":[{"$eq":["$_episode",None]},0,"$_season"]}}},
-            {"$sort":{"_plain":1,"_season":1,"_episode":1,"_id":-1}},
+            {"$sort":{"_plain":1,"_season":-1,"_episode":-1,"_id":-1}},
             {"$skip":max(0,int(offset))},{"$limit":8},
             {"$project":{"name":1,"access":1,"file_size":1}}
         ]
