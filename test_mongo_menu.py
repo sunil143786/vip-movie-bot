@@ -12,7 +12,7 @@ from search_filters import FILTERS,filter_label
 from mongo_catalog import mongo_filter
 
 tree=ast.parse(Path("mongo_bot.py").read_text())
-names={"btn","markup","home_menu","back_panel","page_controls","result_parts","result_text","size_label","search_callback","filter_page","index_prepare","index_input","clear_index_wizard","index_reference","admin_action","database_page","fsub_join_request","resume_join_safely","resume_join"}
+names={"btn","markup","home_menu","back_panel","page_controls","result_parts","result_text","size_label","search_callback","filter_page","index_prepare","index_input","clear_index_wizard","index_reference","admin_action","database_page","fsub_join_request","resume_join_safely","resume_join","verification","verification_text","verification_controls"}
 subset=ast.Module(body=[n for n in tree.body if isinstance(n,(ast.FunctionDef,ast.AsyncFunctionDef)) and n.name in names],type_ignores=[])
 env={"InlineKeyboardButton":lambda text,**kwargs:NS(text=text,**kwargs),"InlineKeyboardMarkup":lambda rows:NS(inline_keyboard=rows),"website_url":lambda:"https://example.org","FILTERS":FILTERS,"re":re,"escape":escape,"filter_label":filter_label,"time":NS(monotonic=lambda:1)}
 exec(compile(subset,"mongo_bot.py","exec"),env)
@@ -38,6 +38,41 @@ class MenuTests(unittest.IsolatedAsyncioTestCase):
         deliver.assert_awaited_once_with(c,123,doc)
         bot.approve_chat_join_request.assert_not_awaited()
         bot.send_message.assert_not_awaited()
+
+    async def test_pending_join_uses_same_full_verification_menu(self):
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        from unittest.mock import patch
+        target="f_"+"1"*18
+        row={"target":target}
+        doc={"_id":int(target[2:])}
+        store=NS(state=NS(find_one=Mock(return_value=row)),get_file=Mock(return_value=doc))
+        link="https://example.org/verify"
+        mf=NS(track_fsub_request=Mock(return_value=True),access_reason=AsyncMock(return_value="verify"),claim_join=Mock(side_effect=[row,None]),verify_link=AsyncMock(return_value=(link,12)))
+        async def work(fn,*args):return fn(*args)
+        deliver=AsyncMock()
+        bot=NS(approve_chat_join_request=AsyncMock(),send_message=AsyncMock())
+        event=NS(chat=NS(id=-1001),from_user=NS(id=123,is_bot=False),date=datetime.now(ZoneInfo("UTC")))
+        c=NS(bot=bot)
+        panel=AsyncMock()
+        with patch.dict(env,{"STORE":store,"mf":mf,"work":work,"deliver_file":deliver,"datetime":datetime,"ZoneInfo":ZoneInfo,"LOG":Mock(),"panel":panel}):
+            await env["fsub_join_request"](NS(chat_join_request=event),c)
+            await env["fsub_join_request"](NS(chat_join_request=event),c)
+            mf.verify_link.assert_awaited_once_with(store,bot,123,target)
+            await env["verification"](NS(effective_user=NS(id=123)),c,target)
+        bot.approve_chat_join_request.assert_not_awaited()
+        deliver.assert_not_awaited()
+        bot.send_message.assert_awaited_once()
+        args,kwargs=bot.send_message.await_args
+        self.assertEqual(args[0],123)
+        self.assertTrue(args[1].startswith("✅ Join request received!"))
+        self.assertIn("12 hours",args[1])
+        rows=kwargs["reply_markup"].inline_keyboard
+        self.assertEqual(rows,panel.await_args.args[3])
+        self.assertEqual([len(r) for r in rows],[1,1,2,1])
+        self.assertEqual([b.text for r in rows for b in r],["♻️ VERIFY NOW","❓ HOW TO VERIFY","💎 GET VIP","🎁 FREE TRIAL","🔙 BACK"])
+        self.assertEqual(rows[0][0].url,link)
+        self.assertEqual(rows[2][1].callback_data,"extra:trial")
 
     async def test_spelling_choice_callback(self):
         env["search_results"]=AsyncMock()
