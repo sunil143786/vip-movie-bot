@@ -30,8 +30,9 @@ LOG=logging.getLogger("jk")
 RECENT_ERRORS=deque(maxlen=50)
 class SafeErrorBuffer(logging.Handler):
     def emit(self,record):
-        kind=type(record.exc_info[1]).__name__ if record.exc_info and record.exc_info[1] else "Warning/Error"
-        RECENT_ERRORS.append(f"{datetime.now(ZoneInfo('Asia/Kolkata')):%H:%M:%S} IST | {record.levelname} | {record.funcName} | {kind}")
+        kind=getattr(record,"jk_error_kind",None) or (type(record.exc_info[1]).__name__ if record.exc_info and record.exc_info[1] else "Warning/Error")
+        stage=getattr(record,"jk_error_stage",record.funcName)
+        RECENT_ERRORS.append(f"{datetime.now(ZoneInfo('Asia/Kolkata')):%H:%M:%S} IST | {record.levelname} | {stage} | {kind}")
 logging.getLogger().addHandler(SafeErrorBuffer(level=logging.WARNING))
 from mongo_commands import MEMBER_COMMANDS, ADMIN_COMMANDS, GROUP_COMMANDS, ADMIN_COMMAND_TEXT, memory_snapshot
 
@@ -1483,14 +1484,23 @@ async def logtest_command(u,c):
 
 async def logs_command(u,c):
     if not admin(u):return
-    old=await work(STORE.job)
-    issue=(old or {}).get("last_error")
+    try:
+        old=await work(STORE.job)
+        issue=(old or {}).get("last_error")
+    except Exception as exc:
+        issue="Checkpoint read: "+type(exc).__name__
+        code=getattr(exc,"code",None)
+        if isinstance(code,int):issue+=f" (code {code})"
     await u.effective_message.reply_text("🛠 BOT ERROR LOGS • current run\n\n"+("\n".join(list(RECENT_ERRORS)[-25:]) or "No warnings or errors recorded.")+"\n\nIndex running: "+str(bool(c.bot_data.get("index_running")))+(f"\nLast index issue: {issue}" if issue else ""))
 async def speed_command(u,c):
     if not admin(u):return
     t=time.monotonic()
     try:await work(STORE.db.command,"ping")
-    except Exception:await u.effective_message.reply_text("MongoDB unavailable. Check Atlas and Koyeb.");return
+    except Exception as exc:
+        kind=type(exc).__name__
+        code=getattr(exc,"code",None)
+        if isinstance(code,int):kind+=f" (code {code})"
+        await u.effective_message.reply_text("MongoDB unavailable: "+kind+". Check Atlas and Koyeb.");return
     await u.effective_message.reply_text(f"✅ MongoDB ping: {(time.monotonic()-t)*1000:.0f} ms (request snapshot, not media transfer speed)")
 async def members_command(u,c):
     if not admin(u):return
@@ -1695,7 +1705,30 @@ async def serve(app,base,secret):
         try:app.update_queue.put_nowait(update)
         except asyncio.QueueFull:raise web.HTTPServiceUnavailable() from None
         return web.Response(text="OK")
-    server=web.Application(client_max_size=2*1024*1024)
+    from pymongo.errors import PyMongoError
+    @web.middleware
+    async def website_errors(request,handler):
+        if not (request.path=="/cinema" or request.path.startswith("/cinema/")):
+            return await handler(request)
+        try:
+            return await handler(request)
+        except web.HTTPException:
+            raise
+        except Exception as exc:
+            stage=getattr(handler,"__name__","website")
+            kind=type(exc).__name__
+            code=getattr(exc,"code",None)
+            if isinstance(code,int):kind+=f" (code {code})"
+            LOG.warning("Website request failed: %s | %s",stage,kind,
+                        extra={"jk_error_kind":kind,"jk_error_stage":"website:"+stage})
+            unavailable=isinstance(exc,(PyMongoError,TimeoutError))
+            # Do not disclose database messages, credentials, file IDs or tracebacks.
+            # Do not retry write requests or weaken the existing account checks.
+            title="Temporarily unavailable" if unavailable else "Website error"
+            body=f"""<!doctype html><html lang="en"><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>JK Cinema • {title}</title></head><body style="background:#101827;color:#f5f0e6;font:16px system-ui;padding:24px"><h1>{title}</h1><p>Please try again shortly. If you submitted a form, check its status before submitting again.</p><a style="color:#f1c86d" href="/cinema">Return to JK Cinema</a></body></html>"""
+            return web.Response(text=body,content_type="text/html",status=503 if unavailable else 500,
+                                headers={"Cache-Control":"no-store","X-Content-Type-Options":"nosniff"})
+    server=web.Application(client_max_size=2*1024*1024,middlewares=[website_errors])
     for path in ("/health","/healthz"):
         server.router.add_get(path,health)
     server.router.add_post("/telegram",hook)
