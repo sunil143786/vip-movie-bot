@@ -130,6 +130,10 @@ async def recover_index(resume,context,continuous=False):
             if not continuous:return
             await asyncio.sleep(120)
         except asyncio.CancelledError:raise
-        except Exception:
-            logging.warning("Index startup resume waiting for channel/database access")
+        except Exception as exc:
+            kind=type(exc).__name__
+            code=getattr(exc,"code",None)
+            if isinstance(code,int):kind+=f" (code {code})"
+            logging.warning("Index startup resume waiting for channel/database access: %s",kind,
+                            extra={"jk_error_kind":kind,"jk_error_stage":"recover_index"})
             await asyncio.sleep(30)
