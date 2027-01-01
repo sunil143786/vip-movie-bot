@@ -4,6 +4,153 @@ import re
 import time
 from mongo_catalog import collection as original_collection, FIELDS, file_id, is_mongo_id, mongo_filter
 
+def _sort_key(row, spec):
+    # All catalogue sort fields are numeric IDs, counters, or timestamps.
+    # Keep 18-digit IDs as integers, not floats.
+    return tuple((0 if row.get(k) is None else 1, row.get(k) or 0)
+                 if d == 1 else (1 if row.get(k) is None else 0, -(row.get(k) or 0))
+                 for k, d in spec)
+
+
+class SplitCursor:
+    """Two bounded server-side cursors, merged before pagination."""
+    def __init__(self, collections, query, projection):
+        self.collections = collections
+        self.query = query
+        self.projection = projection
+        self.spec = []
+        self.offset = 0
+        self.cap = 0
+        self.timeout = 5000
+
+    def sort(self, key, direction=None):
+        self.spec = [(key, direction or 1)] if isinstance(key, str) else list(key)
+        return self
+
+    def skip(self, n):
+        self.offset = max(0, int(n))
+        return self
+
+    def limit(self, n):
+        self.cap = max(0, int(n))
+        return self
+
+    def max_time_ms(self, n):
+        self.timeout = int(n)
+        return self
+
+    def __iter__(self):
+        from heapq import merge
+        from itertools import chain, islice
+        projection = self.projection
+        extra = set()
+        if isinstance(projection, dict) and any(projection.values()):
+            projection = dict(projection)
+            for key, _ in self.spec:
+                if key not in projection and key != "_id":
+                    projection[key] = 1
+                    extra.add(key)
+        cursors = []
+        try:
+            for col in self.collections:
+                cur = col.find(self.query, projection).max_time_ms(self.timeout)
+                if self.spec:
+                    cur = cur.sort(self.spec)
+                if self.cap:
+                    cur = cur.limit(self.offset + self.cap)
+                cursors.append(cur)
+            ordered = merge(*cursors, key=lambda row: _sort_key(row, self.spec)) if self.spec else chain(*cursors)
+            for row in islice(ordered, self.offset, self.offset + self.cap if self.cap else None):
+                if extra:
+                    row = {k: v for k, v in row.items() if k not in extra}
+                yield row
+        finally:
+            for cursor in cursors:
+                cursor.close()
+
+
+class SplitCatalogue:
+    """Read both catalogue clusters. Never mutate the retired catalogue."""
+    def __init__(self, old, new):
+        self.old = old
+        self.new = new
+        self.name = old.name
+        self.collections = (new, old)
+
+    def create_index(self, *args, **kwargs):
+        return self.new.create_index(*args, **kwargs)
+
+    def count_documents(self, *args, **kwargs):
+        return sum(c.count_documents(*args, **kwargs) for c in self.collections)
+
+    def estimated_document_count(self, *args, **kwargs):
+        return sum(c.estimated_document_count(*args, **kwargs) for c in self.collections)
+
+    def find(self, query, projection=None):
+        return SplitCursor(self.collections, query, projection)
+
+    def find_one(self, *args, **kwargs):
+        for c in self.collections:
+            doc = c.find_one(*args, **kwargs)
+            if doc is not None:
+                return doc
+        return None
+
+    def exclude_old(self, rows):
+        # Fail closed if the legacy lookup fails; do not duplicate files.
+        ids = [r["_id"] for r in rows]
+        uids = [r["unique_file_id"] for r in rows]
+        seen = set()
+        by_id = {r["_id"]: r["unique_file_id"] for r in rows}
+        for r in self.old.find({"$or": [{"_id": {"$in": ids}},
+                                         {"unique_file_id": {"$in": uids}}]},
+                               {"unique_file_id": 1}).max_time_ms(5000):
+            uid = r.get("unique_file_id")
+            if r["_id"] in by_id and uid != by_id[r["_id"]]:
+                raise RuntimeError("Catalogue ID collision with retired database")
+            seen.add(uid)
+        return [r for r in rows if r["unique_file_id"] not in seen]
+
+    def bulk_write(self, *args, **kwargs):
+        return self.new.bulk_write(*args, **kwargs)
+
+    def update_one(self, selector, update, **kwargs):
+        # View counters for old files are intentionally frozen with DB1.
+        return self.new.update_one(selector, update, **kwargs)
+
+    def aggregate(self, pipeline, **kwargs):
+        from heapq import merge
+        from itertools import islice
+        import random
+        if pipeline and "$sample" in pipeline[0]:
+            # Surprise requests currently select a single random file.
+            options = [r for c in self.collections for r in c.aggregate(pipeline, **kwargs)]
+            return random.sample(options, min(pipeline[0]["$sample"]["size"], len(options)))
+        sort_idx = next((i for i, stage in enumerate(pipeline) if "$sort" in stage), None)
+        if sort_idx is None:
+            raise ValueError("Unsupported cross-cluster aggregation")
+        spec = list(pipeline[sort_idx]["$sort"].items())
+        tail = pipeline[sort_idx + 1:]
+        offset = next((s["$skip"] for s in tail if "$skip" in s), 0)
+        limit = next((s["$limit"] for s in tail if "$limit" in s), None)
+        if limit is None or any(not set(s) <= {"$skip", "$limit", "$project"} for s in tail):
+            raise ValueError("Unsupported cross-cluster aggregation pagination")
+        projection = next((s["$project"] for s in reversed(tail) if "$project" in s), None)
+        bounded = pipeline[:sort_idx + 1] + [{"$limit": offset + limit}]
+        cursors = []
+        try:
+            for c in self.collections:
+                cursors.append(c.aggregate(bounded, **kwargs))
+            ordered = merge(*cursors, key=lambda row: _sort_key(row, spec))
+            rows = list(islice(ordered, offset, offset + limit))
+            if projection:
+                rows = [{k: v for k, v in row.items() if projection.get(k, k == "_id")} for row in rows]
+            return rows
+        finally:
+            for cursor in cursors:
+                cursor.close()
+
+
 class Store:
     def __init__(self):
         name=os.getenv("MONGODB_NEW_DB_NAME","jk_movies_new").strip()
@@ -12,6 +159,30 @@ class Store:
         token=os.environ["BOT_TOKEN"].split(":",1)[0]
         self.db=original_collection().database.client[name]
         self.files=self.db["files_"+token]
+        # DATABASE_URI2 is the operator-provided Koyeb secret. Keep account,
+        # VIP, indexing checkpoint and settings on their existing database.
+        uri2=os.getenv("DATABASE_URI2","").strip()
+        alternate=os.getenv("MONGODB_URI2","").strip()
+        if uri2 and alternate and uri2!=alternate:
+            raise ValueError("Conflicting secondary MongoDB configuration")
+        uri2=uri2 or alternate
+        self.secondary_db=None
+        if uri2:
+            from pymongo import MongoClient
+            from urllib.parse import urlsplit
+            original=os.environ["MONGODB_URI"].strip()
+            if not uri2.startswith(("mongodb://","mongodb+srv://")) or urlsplit(uri2).hostname==urlsplit(original).hostname:
+                raise ValueError("Secondary MongoDB must be a separate cluster")
+            secondary_name=os.getenv("MONGODB_SECOND_DB_NAME",name).strip()
+            if not re.fullmatch(r"[A-Za-z0-9_-]{1,50}",secondary_name):
+                raise ValueError("Invalid secondary database name")
+            # Same modest persistent-client pool as the existing Koyeb bot.
+            self.secondary_client=MongoClient(uri2,tls=True,tlsAllowInvalidCertificates=False,
+                tlsAllowInvalidHostnames=False,maxPoolSize=8,minPoolSize=0,
+                serverSelectionTimeoutMS=5000,connectTimeoutMS=5000,
+                socketTimeoutMS=15000,waitQueueTimeoutMS=5000)
+            self.secondary_db=self.secondary_client[secondary_name]
+            self.files=SplitCatalogue(self.files,self.secondary_db["files_"+token])
         self.members=self.db["members_"+token]
         self.users=self.db["users_"+token]
         self.channels=self.db["channels_"+token]
@@ -20,6 +191,8 @@ class Store:
 
     def setup(self):
         self.db.command("ping")
+        if self.secondary_db is not None:
+            self.secondary_db.command("ping")
         self.files.create_index("unique_file_id",unique=True)
         self.files.create_index("source_channel")
         self.files.create_index([("live_uploaded_at",-1),("indexed_at",-1),("_id",-1)])
@@ -60,8 +233,12 @@ class Store:
         if not docs:return []
         # Reposts refresh recency on the same record, without duplicate files
         # or changing the existing source, access or file metadata.
+        rows=list(docs.values())
+        if isinstance(self.files,SplitCatalogue):
+            rows=self.files.exclude_old(rows)
+        if not rows:return []
         ops=[]
-        for r in docs.values():
+        for r in rows:
             update={"$setOnInsert":r}
             if live_uploaded_at is not None:
                 update["$max"]={"live_uploaded_at":int(live_uploaded_at)}
