@@ -33,6 +33,45 @@ class SplitTests(unittest.TestCase):
         self.old.count_documents.return_value=2
         self.new.count_documents.return_value=3
         self.assertEqual(self.files.count_documents({}),5)
+    def test_latest_db2_batch_first_and_legacy_fallback(self):
+        from fresh_store import RECENT_SORT
+        self.old.find.return_value=Cursor([
+            {"_id":900,"name":"legacy live","indexed_at":10,"live_uploaded_at":99},
+            {"_id":800,"name":"legacy batch","indexed_at":9}])
+        self.new.find.return_value=Cursor([
+            {"_id":3,"name":"newest batch","indexed_at":30},
+            {"_id":4,"name":"earlier live","indexed_at":20,"live_uploaded_at":20}])
+        rows=list(self.files.find({},{"name":1}).sort(RECENT_SORT).skip(1).limit(2))
+        self.assertEqual([r["name"] for r in rows],["earlier live","legacy live"])
+        self.assertNotIn("indexed_at",rows[0])
+    def test_bot_search_latest_filters_and_count(self):
+        store=Store.__new__(Store)
+        store.files=self.files
+        self.old.count_documents.return_value=1
+        self.new.count_documents.return_value=1
+        self.old.find.return_value=Cursor([{"_id":900,"name":"Old S99E99","indexed_at":10}])
+        self.new.find.return_value=Cursor([{"_id":3,"name":"New file","indexed_at":30}])
+        rows,total=store.search("Movie",0,{"language":"hindi"})
+        self.assertEqual(total,2)
+        self.assertEqual([r["name"] for r in rows],["New file","Old S99E99"])
+        self.assertEqual(self.old.find.call_args.args[0],self.new.find.call_args.args[0])
+        self.assertIn("hindi",str(self.new.find.call_args.args[0]))
+        self.old.aggregate.assert_not_called()
+    def test_db_status_independent_and_read_only(self):
+        store=Store.__new__(Store)
+        store.files=self.files
+        self.old.estimated_document_count.return_value=660000
+        self.new.estimated_document_count.return_value=1800
+        self.old.database.command.side_effect=lambda cmd: {"storageSize":100,"indexSize":50}
+        self.new.database.command.side_effect=RuntimeError("not available")
+        old,new=store.database_status()
+        self.assertEqual(old["files"],660000)
+        self.assertEqual(old["storage_bytes"],150)
+        self.assertTrue(old["active"])
+        self.assertFalse(new["active"])
+        self.assertIsNone(new["files"])
+        self.old.bulk_write.assert_not_called()
+        self.new.bulk_write.assert_not_called()
     def test_old_read_and_new_only_writes(self):
         self.new.find_one.return_value=None
         self.old.find_one.return_value={"_id":1}
