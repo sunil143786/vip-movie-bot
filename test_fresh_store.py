@@ -114,4 +114,86 @@ class IndexStatusTests(unittest.IsolatedAsyncioTestCase):
         panel.assert_not_awaited()
         store.job.assert_not_called()
 
+class ThumbnailTests(unittest.IsolatedAsyncioTestCase):
+    def functions(self):
+        import asyncio,re
+        from unittest.mock import AsyncMock
+        scope={"asyncio":asyncio,"re":re,"MAX_THUMB":512*1024,
+               "mongo_stream":SimpleNamespace(mtproto_configured=lambda:True)}
+        for file,names in (("history_index.py",{"thumbnail_file_id"}),("fresh_web.py",{"image_type","load_catalogue_thumbnail"})):
+            tree=ast.parse(Path(file).read_text())
+            nodes=[n for n in tree.body if isinstance(n,(ast.FunctionDef,ast.AsyncFunctionDef)) and n.name in names]
+            exec(compile(ast.Module(body=nodes,type_ignores=[]),file,"exec"),scope)
+        return scope
+
+    def test_chooses_valid_thumbnail_from_both_api_shapes(self):
+        f=self.functions()["thumbnail_file_id"]
+        bad=SimpleNamespace(file_id="fullfile_123456",width=900,height=900)
+        good=SimpleNamespace(file_id="thumbnail_123456",width=320,height=180,file_size=1000)
+        media=SimpleNamespace(file_id=bad.file_id,thumbnail=bad,thumbs=[good])
+        self.assertEqual(f(media),good.file_id)
+        self.assertIsNone(f(SimpleNamespace(file_id=bad.file_id,thumbnail=bad)))
+
+    def test_new_source_and_thumb_repair_metadata(self):
+        store=Store.__new__(Store)
+        store.files=Mock()
+        store.files.bulk_write.return_value=SimpleNamespace(acknowledged=True,upserted_ids={})
+        row=("sample","caption","file_12345678","video","free","unique",123,"thumb_12345678",345)
+        with patch.dict(sys.modules,{"pymongo":SimpleNamespace(UpdateOne=UpdateOne)}):
+            store.write([row],-100123)
+        op=store.files.bulk_write.call_args.args[0][0]
+        self.assertEqual(op.update["$set"]["thumbnail_file_id"],row[7])
+        self.assertEqual(op.update["$set"]["thumb_source_channel"],-100123)
+        self.assertEqual(op.update["$set"]["thumb_source_message_id"],345)
+        self.assertNotIn("thumbnail_file_id",op.update["$setOnInsert"])
+        self.assertEqual(op.update["$setOnInsert"]["source_channel"],-100123)
+        with patch.dict(sys.modules,{"pymongo":SimpleNamespace(UpdateOne=UpdateOne)}):
+            store.write([row[:7]+(None,)],-100123)
+        op=store.files.bulk_write.call_args.args[0][0]
+        self.assertNotIn("$set",op.update)
+
+    async def test_bot_api_then_mtproto_fallback_and_no_full_media(self):
+        from unittest.mock import AsyncMock
+        f=self.functions()["load_catalogue_thumbnail"]
+        bot=SimpleNamespace(get_file=AsyncMock(side_effect=RuntimeError("old thumbnail reference")))
+        data=b"\xff\xd8\xff"+b"test image"
+        class FakeClient:
+            def __init__(self):self.calls=[]
+            async def stream_media(self,fid,limit):
+                self.calls.append((fid,limit))
+                yield data
+        client=FakeClient()
+        stream=SimpleNamespace(get_client=AsyncMock(return_value=client))
+        ft=SimpleNamespace(THUMBNAIL=1,PHOTO=2)
+        fi=SimpleNamespace(decode=lambda fid:SimpleNamespace(file_type=1 if fid.startswith("thumb") else 3))
+        with patch.dict(sys.modules,{"pyrogram.file_id":SimpleNamespace(FileId=fi,FileType=ft)}):
+            row={"file_id":"fullfile_123456","thumbnail_file_id":"thumb_12345678"}
+            self.assertEqual(await f(bot,stream,row),(data,"image/jpeg"))
+            self.assertEqual(client.calls,[("thumb_12345678",1)])
+            self.assertIsNone(await f(bot,stream,{"file_id":"fullfile_123456","thumbnail_file_id":"fullfile_123456"}))
+            self.assertIsNone(await f(bot,stream,{"file_id":"fullfile_123456","thumbnail_file_id":"otherfile_123456"}))
+            self.assertEqual(len(client.calls),1)
+
+    async def test_refresh_from_matching_source_message(self):
+        from unittest.mock import AsyncMock
+        scope=self.functions()
+        f=scope["load_catalogue_thumbnail"]
+        data=b"\xff\xd8\xff"+b"test"
+        bot=SimpleNamespace(get_file=AsyncMock(side_effect=RuntimeError))
+        media=SimpleNamespace(file_id="fullfile_123456",file_unique_id="unique",thumbnail=SimpleNamespace(file_id="thumb_12345678"))
+        msg=SimpleNamespace(video=media,empty=False,has_protected_content=False)
+        async def chunks(fid,limit):yield data
+        client=SimpleNamespace(get_messages=AsyncMock(return_value=msg),stream_media=chunks)
+        stream=SimpleNamespace(get_client=AsyncMock(return_value=client))
+        ft=SimpleNamespace(THUMBNAIL=1,PHOTO=2)
+        fi=SimpleNamespace(decode=lambda fid:SimpleNamespace(file_type=1))
+        with patch.dict(sys.modules,{"pyrogram.file_id":SimpleNamespace(FileId=fi,FileType=ft),"history_index":SimpleNamespace(thumbnail_file_id=scope["thumbnail_file_id"])}):
+            row={"file_id":media.file_id,"unique_file_id":"unique","thumb_source_channel":-100123,"thumb_source_message_id":345}
+            self.assertEqual(await f(bot,stream,row),(data,"image/jpeg"))
+            client.get_messages.assert_awaited_once_with(-100123,345)
+            row["unique_file_id"]="other"
+            self.assertIsNone(await f(bot,stream,row))
+            row["unique_file_id"]="unique";msg.has_protected_content=True
+            self.assertIsNone(await f(bot,stream,row))
+
 if __name__=="__main__":unittest.main()
