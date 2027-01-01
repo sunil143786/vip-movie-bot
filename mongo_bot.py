@@ -1017,6 +1017,8 @@ async def menu_action(u,c,d):
         await panel(u,c,"📜 JK CINEMA • DISCLAIMER\n\nOnly access content you are authorized to receive. Respect creators' rights. Never share passwords, OTPs or payment PINs.",
                    [[btn("💬 SUPPORT","support",style="success")],back_panel("about")]);return
     if d=="about:stats":
+        if admin(u):
+            await panel(u,c,await db_status_text(),[back_panel("about")]);return
         n=await work(STORE.files.count_documents,{})
         await panel(u,c,f"📊 JK CINEMA • STATS\n\nIndexed files: {n:,}",[back_panel("about")]);return
     if d=="support":
@@ -1492,6 +1494,27 @@ async def logs_command(u,c):
         code=getattr(exc,"code",None)
         if isinstance(code,int):issue+=f" (code {code})"
     await u.effective_message.reply_text("🛠 BOT ERROR LOGS • current run\n\n"+("\n".join(list(RECENT_ERRORS)[-25:]) or "No warnings or errors recorded.")+"\n\nIndex running: "+str(bool(c.bot_data.get("index_running")))+(f"\nLast index issue: {issue}" if issue else ""))
+async def db_status_text():
+    rows=await work(STORE.database_status)
+    lines=["📊 JK CINEMA • DATABASE STATUS",""]
+    for row in rows:
+        files=f"{row['files']:,}" if row["files"] is not None else "Unavailable"
+        storage=f"{row['storage_bytes']/1024**2:.2f} MiB" if row["storage_bytes"] is not None else "Unavailable"
+        lines.extend([f"{'🟢' if row['active'] else '🔴'} {row['label']} • {row['mode']}",
+                      f"Connection: {'Active' if row['active'] else 'Unavailable'}",
+                      f"Indexed files: {files}",f"Database allocated storage: {storage}",""])
+    if all(row["files"] is not None for row in rows):
+        lines.append(f"Total indexed files: {sum(row['files'] for row in rows):,}")
+    else:
+        lines.append("Total unavailable (one or more counts failed).")
+    if len(rows)==1:lines.append("DB2 not configured.")
+    lines.append("File counts are estimates; storage is database data + indexes.")
+    return "\n".join(lines)
+
+async def db_status_command(u,c):
+    if not admin(u):return
+    await u.effective_message.reply_text(await db_status_text())
+
 async def speed_command(u,c):
     if not admin(u):return
     t=time.monotonic()
@@ -1779,7 +1802,7 @@ def main():
     app=Application.builder().bot(mc.make_bot(os.environ["BOT_TOKEN"],STORE)).updater(None).update_queue(asyncio.Queue(maxsize=256)).concurrent_updates(8).build()
     app.add_error_handler(error)
     app.add_handler(MessageHandler(filters.UpdateType.MESSAGE & (filters.ChatType.PRIVATE | filters.ChatType.GROUPS),mc.incoming_handler(STORE)),group=-5)
-    for names,handler in [("start",start),(["help","commands","allcommands"],help_command),("myid",myid),(["vip","plans","features","advanced","about","support"],direct_menu),(["channels","database","db"],channels),("channelremove",channel_remove),(["search","movies"],search),("index",index_command),(["indexpause","indexstop","indexcancel","indexresume"],index_control),("load",load_command),(["status","indexstatus","mongostatus","mongovipstatus"],status),(["deploy","redeploy"],redeploy_command),("logs",logs_command),("logtest",logtest_command),(["speed","dbhealth"],speed_command),(["members","users"],members_command),(["website","cinema","app"],website_command),(["autoindexon","autoindexoff"],auto_index_command),("admin",admin_command),(["addvip","removevip"],vip_admin)]:
+    for names,handler in [("start",start),(["help","commands","allcommands"],help_command),("myid",myid),(["vip","plans","features","advanced","about","support"],direct_menu),(["channels","database","db"],channels),("channelremove",channel_remove),(["search","movies"],search),("index",index_command),(["indexpause","indexstop","indexcancel","indexresume"],index_control),("load",load_command),(["status","indexstatus","mongostatus","mongovipstatus"],status),(["deploy","redeploy"],redeploy_command),("logs",logs_command),("logtest",logtest_command),(["speed","dbhealth"],speed_command),(["dbstatus","db2status"],db_status_command),(["members","users"],members_command),(["website","cinema","app"],website_command),(["autoindexon","autoindexoff"],auto_index_command),("admin",admin_command),(["addvip","removevip"],vip_admin)]:
         app.add_handler(CommandHandler(names,handler))
     app.add_handler(CallbackQueryHandler(callback))
     app.add_handler(ChatMemberHandler(joined_channel,ChatMemberHandler.CHAT_MEMBER))
