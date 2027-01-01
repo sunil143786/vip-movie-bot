@@ -317,6 +317,63 @@ def image_type(data):
     if data[:4]==b"RIFF" and data[8:12]==b"WEBP":return "image/webp"
     return None
 
+async def load_catalogue_thumbnail(bot,stream,row):
+    """Read only a real attached thumbnail; never download the video itself."""
+    if not row:return None
+    original=row.get("file_id")
+    def valid(fid):
+        return isinstance(fid,str) and bool(re.fullmatch(r"[A-Za-z0-9_-]{10,1024}",fid)) and fid!=original
+    async def bot_image(fid):
+        if not valid(fid):return None
+        try:
+            f=await asyncio.wait_for(bot.get_file(fid),timeout=8)
+            if f.file_size is None or not 0<f.file_size<=MAX_THUMB:return None
+            data=bytes(await asyncio.wait_for(f.download_as_bytearray(),timeout=8))
+            mime=image_type(data)
+            return (data,mime) if mime else None
+        except Exception:return None
+    async def mt_image(client,fid):
+        if not valid(fid):return None
+        try:
+            from pyrogram.file_id import FileId,FileType
+            typ=FileId.decode(fid).file_type
+            if typ not in (FileType.THUMBNAIL,FileType.PHOTO):return None
+            async def read():
+                # The one-chunk limit is intentional: never stream the movie.
+                chunks=client.stream_media(fid,limit=1)
+                try:
+                    async for chunk in chunks:
+                        data=bytes(chunk)
+                        mime=image_type(data)
+                        return (data,mime) if mime else None
+                finally:await chunks.aclose()
+            return await asyncio.wait_for(read(),timeout=8)
+        except Exception:return None
+    fid=row.get("thumbnail_file_id")
+    result=await bot_image(fid)
+    if result:return result
+    if not stream or not mongo_stream.mtproto_configured():return None
+    try:client=await asyncio.wait_for(stream.get_client(),timeout=20)
+    except Exception:return None
+    result=await mt_image(client,fid)
+    if result:return result
+    # Telegram file references can expire. For new index records use the
+    # original channel message, verify its identity, and read its attachment.
+    cid=row.get("thumb_source_channel")
+    mid=row.get("thumb_source_message_id")
+    unique=row.get("unique_file_id")
+    if not isinstance(cid,int) or cid>=0 or not isinstance(mid,int) or mid<=0 or not isinstance(unique,str):return None
+    try:
+        message=await asyncio.wait_for(client.get_messages(cid,mid),timeout=8)
+        if not message or getattr(message,"empty",False) or getattr(message,"has_protected_content",False):return None
+        media=getattr(message,"video",None) or getattr(message,"document",None)
+        if not media or getattr(media,"file_unique_id",None)!=unique:return None
+        from history_index import thumbnail_file_id
+        fresh=thumbnail_file_id(media)
+        if not valid(fresh):return None
+        return await mt_image(client,fresh) or await bot_image(fresh)
+    except Exception:return None
+
 CSS=mongo_stream.PLAYER_CSS+"""
 .youtube-song img{width:104px;height:59px;object-fit:cover;border-radius:8px;flex-shrink:0}.youtube-song .button{margin-top:3px}.youtube-results{margin-top:22px}.access-popup{position:fixed;top:14px;left:50%;transform:translateX(-50%);width:min(420px,calc(100% - 28px));z-index:1000;display:flex;gap:12px;align-items:flex-start;padding:16px;color:#f5ebd2;background:#151e25;border:1px solid #d3b16c;border-radius:14px;box-shadow:0 12px 36px #0009}.access-popup[hidden]{display:none}.access-popup-icon{font-size:24px}.access-popup strong{color:#f6d68b;font-size:16px}.access-popup p{margin:4px 0;font-size:13px}.access-popup small{font-size:12px;color:#b9c5d0}.access-popup button{margin-left:auto;background:transparent;color:#e5d9bc;border:0;font-size:24px;cursor:pointer;line-height:1;padding:4px}
 
@@ -447,7 +504,7 @@ def episode_jump_rows(store,doc,season,episode):
     conditions=[match,{"name":{"$regex":SERIES_EPISODE.replace("0*([0-9]{1,4})",f"0*{episode}")}}]
     if season:
         conditions.append({"name":{"$regex":SERIES_SEASON.replace("0*([0-9]{1,3})",f"0*{season}")}})
-    projection={"name":1,"access":1,"thumbnail_file_id":1,"kind":1,"file_size":1}
+    projection={"name":1,"access":1,"thumbnail_file_id":1,"thumb_source_message_id":1,"kind":1,"file_size":1}
     rows=store.files.find({"$and":conditions},projection).sort("_id",-1).limit(150).max_time_ms(3000)
     return [r for r in rows if media_variant_key(r.get("name"))==("episode",identity,season,episode)]
 
@@ -505,7 +562,7 @@ def versions_panel(doc,variants):
 def card(row,botname,stream=False):
     ident=row["_id"]
     name=esc(row.get("name","Untitled"))
-    thumb=f'<img src="/cinema/thumb/{ident}" loading="lazy" alt="" onerror="this.hidden=true">' if row.get("thumbnail_file_id") else ""
+    thumb=f'<img src="/cinema/thumb/{ident}" loading="lazy" alt="" onerror="this.hidden=true">' if row.get("thumbnail_file_id") or row.get("thumb_source_message_id") else ""
     eligible=stream and mongo_stream.eligible(row.get("name"),row.get("kind"),row.get("file_size"))
     actions=f'<a class="watch" href="/cinema/watch/{ident}">▶ WATCH</a><a class="get" href="/cinema/download/{ident}">↓ DOWNLOAD</a>' if eligible else f'<a class="get" href="https://t.me/{esc(botname)}?start=f_{ident}" rel="noopener noreferrer">Open in Telegram</a>'
     actions+=episode_jump_button(row)
@@ -662,7 +719,7 @@ def register_routes(server,store,bot,base,stream=None):
         except ValueError:p=1
         selections={}
         match=website_search_match(query) if query else mongo_filter("all",query,selections,True)
-        projection={"name":1,"access":1,"thumbnail_file_id":1,"kind":1,"file_size":1}
+        projection={"name":1,"access":1,"thumbnail_file_id":1,"thumb_source_message_id":1,"kind":1,"file_size":1}
         def fetch():
             if mode in ("continue","history","watchlist"):
                 history=(member.get({"continue":"watch_history","history":"download_history","watchlist":"watchlist"}[mode]) or [])[:30]
@@ -805,16 +862,10 @@ def register_routes(server,store,bot,base,stream=None):
         try:await asyncio.wait_for(thumbslots.acquire(),timeout=25)
         except TimeoutError:raise web.HTTPServiceUnavailable() from None
         try:
-            row=await db(store.files.find_one,{"_id":key},{"thumbnail_file_id":1,"file_id":1},max_time_ms=3000)
-            fid=row.get("thumbnail_file_id") if row else None
-            if not isinstance(fid,str) or not re.fullmatch(r"[A-Za-z0-9_-]{10,1024}",fid) or fid==row.get("file_id"):raise web.HTTPNotFound()
-            try:
-                f=await asyncio.wait_for(bot.get_file(fid),timeout=8)
-                if f.file_size is None or not 0<f.file_size<=MAX_THUMB:raise ValueError()
-                data=bytes(await asyncio.wait_for(f.download_as_bytearray(),timeout=8))
-                mime=image_type(data)
-                if not mime:raise ValueError()
-            except Exception:raise web.HTTPNotFound() from None
+            row=await db(store.files.find_one,{"_id":key},{"thumbnail_file_id":1,"file_id":1,"unique_file_id":1,"thumb_source_channel":1,"thumb_source_message_id":1},max_time_ms=3000)
+            result=await load_catalogue_thumbnail(bot,stream,row)
+            if not result:raise web.HTTPNotFound()
+            data,mime=result
             cache[key]=(now+300,data,mime);cache.move_to_end(key)
             while len(cache)>24:cache.popitem(last=False)
         finally:thumbslots.release()
