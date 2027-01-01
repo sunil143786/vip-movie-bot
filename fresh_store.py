@@ -283,7 +283,13 @@ class Store:
         from pymongo import UpdateOne
         docs={}
         for value in values:
-            row=dict(zip(FIELDS,value,strict=True))
+            # New indexers may append the original channel message ID.
+            if len(value) not in (len(FIELDS),len(FIELDS)+1):raise ValueError("Invalid catalogue metadata")
+            row=dict(zip(FIELDS,value[:len(FIELDS)],strict=True))
+            mid=value[-1] if len(value)>len(FIELDS) else None
+            if channel is not None and isinstance(mid,int) and not isinstance(mid,bool) and mid>0:
+                row["thumb_source_channel"]=int(channel)
+                row["thumb_source_message_id"]=mid
             unique=row["unique_file_id"]
             if not isinstance(unique,str) or not unique or not row["file_id"] or not row["name"]:
                 raise ValueError("Missing file metadata")
@@ -295,7 +301,12 @@ class Store:
             row["indexed_at"]=int(time.time())
             row["_id"]=file_id(unique)
             if channel is not None: row["source_channel"]=int(channel)
-            docs.setdefault(unique,row)
+            if unique not in docs:
+                docs[unique]=row
+            else:
+                # Prefer a usable, newly observed thumbnail/reference.
+                for key in ("thumbnail_file_id","thumb_source_channel","thumb_source_message_id"):
+                    if row.get(key):docs[unique][key]=row[key]
         if not docs:return []
         # Reposts refresh recency on the same record, without duplicate files
         # or changing the existing source, access or file metadata.
@@ -305,7 +316,19 @@ class Store:
         if not rows:return []
         ops=[]
         for r in rows:
+            # Only the active catalogue can be updated here. Keep a good ID
+            # when a subsequent repost has no thumbnail; refresh known IDs
+            # and source-message references without touching old DB1.
+            thumb=r.get("thumbnail_file_id")
+            fields={}
+            if isinstance(thumb,str) and re.fullmatch(r"[A-Za-z0-9_-]{10,1024}",thumb) and thumb!=r["file_id"]:
+                fields["thumbnail_file_id"]=r.pop("thumbnail_file_id")
+            else:
+                r["thumbnail_file_id"]=None
+            for key in ("thumb_source_channel","thumb_source_message_id"):
+                if key in r:fields[key]=r.pop(key)
             update={"$setOnInsert":r}
+            if fields:update["$set"]=fields
             if live_uploaded_at is not None:
                 update["$max"]={"live_uploaded_at":int(live_uploaded_at)}
             ops.append(UpdateOne({"_id":r["_id"],"unique_file_id":r["unique_file_id"]},update,upsert=True))
