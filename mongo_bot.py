@@ -1304,7 +1304,7 @@ async def launch(c,record,message=None):
     c.bot_data.update(index_running=True,index_stop=False,index_job=job)
     async def ignored(*args,**kwargs):pass
     c.bot_data["resume_task"]=asyncio.create_task(history_worker(c,record["next_id"],record["last_id"],STORE.history_state,
-        record["channel"],os.getenv("LOG_CHANNEL_ID",""),record["access"],ADMIN,ignored,job,message,record["transport"],save_catalogue=STORE.write,record_failure=STORE.record_index_failure))
+        record["channel"],os.getenv("LOG_CHANNEL_ID",""),record["access"],ADMIN,ignored,job,message,record["transport"],save_catalogue=STORE.write,record_failure=STORE.record_index_failure,include_source_message_id=True))
 
 async def resume(c,m=None,expected_job=None):
     async with INDEX_LOCK:
@@ -1652,7 +1652,7 @@ async def auto_file(u,c):
                     if not name:
                         ext=".mkv" if getattr(media,"mime_type","")=="video/x-matroska" else ".mp4"
                         name=f"Video {m.message_id}{ext}"
-                    added=await work(STORE.write,[(name,cap,media.file_id,kind,channel.get("access","free"),media.file_unique_id,media.file_size,thumbnail_file_id(media))],cid,int(m.date.timestamp()))
+                    added=await work(STORE.write,[(name,cap,media.file_id,kind,channel.get("access","free"),media.file_unique_id,media.file_size,thumbnail_file_id(media),m.message_id)],cid,int(m.date.timestamp()))
                     result="Saved" if added else "Already indexed"
         except (NetworkError,AutoReconnect) as exc:
             if attempt<2:
