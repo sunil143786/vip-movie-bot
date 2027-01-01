@@ -6,6 +6,10 @@ import re
 import time
 from mongo_catalog import collection as original_collection, FIELDS, file_id, is_mongo_id, mongo_filter
 
+# The retired cluster is frozen; all newly indexed files belong to DB2.
+RECENT_SORT = [("live_uploaded_at",-1),("indexed_at",-1),("_id",-1)]
+NEW_INDEX_SORT = [("indexed_at",-1),("_id",-1)]
+
 def _sort_key(row, spec):
     # All catalogue sort fields are numeric IDs, counters, or timestamps.
     # Keep 18-digit IDs as integers, not floats.
@@ -52,16 +56,20 @@ class SplitCursor:
                 if key not in projection and key != "_id":
                     projection[key] = 1
                     extra.add(key)
+        # Latest uploads must include batch-indexed files (which have no
+        # live_uploaded_at). DB2 is the active index, so page it first.
+        # Keep the existing indexed order on the full, read-only legacy DB.
+        latest = self.spec == RECENT_SORT or self.spec == [("indexed_at",-1)]
         cursors = []
         try:
-            for col in self.collections:
+            for i, col in enumerate(self.collections):
                 cur = col.find(self.query, projection).max_time_ms(self.timeout)
                 if self.spec:
-                    cur = cur.sort(self.spec)
+                    cur = cur.sort((NEW_INDEX_SORT if i == 0 else RECENT_SORT) if latest else self.spec)
                 if self.cap:
                     cur = cur.limit(self.offset + self.cap)
                 cursors.append(cur)
-            ordered = merge(*cursors, key=lambda row: _sort_key(row, self.spec)) if self.spec else chain(*cursors)
+            ordered = merge(*cursors, key=lambda row: _sort_key(row, self.spec)) if self.spec and not latest else chain(*cursors)
             for row in islice(ordered, self.offset, self.offset + self.cap if self.cap else None):
                 if extra:
                     row = {k: v for k, v in row.items() if k not in extra}
@@ -251,7 +259,9 @@ class Store:
             self.legacy_db.command("ping")
         self.files.create_index("unique_file_id",unique=True)
         self.files.create_index("source_channel")
-        self.files.create_index([("live_uploaded_at",-1),("indexed_at",-1),("_id",-1)])
+        self.files.create_index(RECENT_SORT)
+        if isinstance(self.files,SplitCatalogue):
+            self.files.create_index(NEW_INDEX_SORT)
         self.deletes.create_index("due")
         self.state.update_one({"_id":"settings"},{"$setOnInsert":{"auto_index":True}},upsert=True)
 
@@ -307,6 +317,12 @@ class Store:
         match=mongo_filter("all",query,selections or {},True)
         if not match: return [],0
         total=self.files.count_documents(match,maxTimeMS=5000)
+        if isinstance(self.files,SplitCatalogue):
+            # Both DBs remain searchable. New indexed matches appear before
+            # legacy matches; paginate the combined result, retain filters.
+            rows=list(self.files.find(match,{"name":1,"access":1,"file_size":1})
+                .sort(RECENT_SORT).skip(max(0,int(offset))).limit(8).max_time_ms(5000))
+            return rows,total
         # Sort the complete match set before pagination. Old records do not
         # need any migrations or rewrites: the keys come from actual filenames.
         def capture(pattern):
@@ -329,6 +345,31 @@ class Store:
         ]
         rows=list(self.files.aggregate(pipeline,maxTimeMS=5000,allowDiskUse=True))
         return rows,total
+
+    def database_status(self):
+        """Read-only owner snapshot. Report each cluster independently."""
+        pairs = [("DB1",self.files.old),("DB2",self.files.new)] if isinstance(self.files,SplitCatalogue) else [("DB1",self.files)]
+        reports=[]
+        for label, collection in pairs:
+            row={"label":label,"active":False,"files":None,"storage_bytes":None,
+                 "mode":"New indexing" if label=="DB2" or len(pairs)==1 else "Read only"}
+            try:
+                collection.database.command("ping")
+                row["active"]=True
+            except Exception:
+                reports.append(row)
+                continue
+            try:
+                row["files"]=collection.estimated_document_count(maxTimeMS=5000)
+            except Exception:
+                pass
+            try:
+                stats=collection.database.command("dbStats")
+                row["storage_bytes"]=int(stats["storageSize"])+int(stats["indexSize"])
+            except Exception:
+                pass
+            reports.append(row)
+        return reports
 
     def get_file(self,ident):
         return self.files.find_one({"_id":ident},max_time_ms=5000) if is_mongo_id(ident) else None
