@@ -56,18 +56,22 @@ class ProgressTarget:
 
 
 def thumbnail_file_id(media):
-    """Use the attached media thumbnail, never the full movie's file ID."""
-    thumbnail=getattr(media,"thumbnail",None)
-    if thumbnail is None:
-        thumbs=getattr(media,"thumbs",None) or []
-        thumbnail=max(thumbs,key=lambda t:(getattr(t,"width",0) or 0)*(getattr(t,"height",0) or 0),default=None)
-    fid=getattr(thumbnail,"file_id",None)
-    if isinstance(fid,str) and re.fullmatch(r"[A-Za-z0-9_-]{10,1024}",fid) and fid!=getattr(media,"file_id",None):
-        return fid
-    return None
+    """Choose a valid attached still thumbnail, never the full media ID."""
+    candidates=list(getattr(media,"thumbs",None) or [])
+    direct=getattr(media,"thumbnail",None)
+    if direct is not None:candidates.append(direct)
+    valid=[]
+    for thumb in candidates:
+        fid=getattr(thumb,"file_id",None)
+        size=getattr(thumb,"file_size",None)
+        if isinstance(size,int) and size>512*1024:continue
+        if isinstance(fid,str) and re.fullmatch(r"[A-Za-z0-9_-]{10,1024}",fid) and fid!=getattr(media,"file_id",None):
+            valid.append(thumb)
+    chosen=max(valid,key=lambda t:(getattr(t,"width",0) or 0)*(getattr(t,"height",0) or 0),default=None)
+    return getattr(chosen,"file_id",None)
 
 
-async def history_worker(c, first, last, sql, channel, log_channel, access, admin_id, send_log, job, progress_message=None, transport=None, save_catalogue=None, record_failure=None):
+async def history_worker(c, first, last, sql, channel, log_channel, access, admin_id, send_log, job, progress_message=None, transport=None, save_catalogue=None, record_failure=None, include_source_message_id=False):
     counts = dict(fetched=0, saved=0, duplicates=0, missing=0, nonmedia=0, unsupported=0, errors=0)
     cursor = first
     started = time.monotonic()
@@ -145,7 +149,7 @@ async def history_worker(c, first, last, sql, channel, log_channel, access, admi
         # Private and log messages are best-effort and must not block indexing.
         await asyncio.gather(progress.update(message,markup),*( [log_progress.update(message,markup)] if log_progress else []))
 
-    def catalogue_row(msg):
+    def catalogue_row(msg,source_message_id=None):
         status,media,kind=classify_message(msg)
         if status=="missing":
             counts["missing"]+=1
@@ -161,7 +165,8 @@ async def history_worker(c, first, last, sql, channel, log_channel, access, admi
         if not name or not fid or not unique:
             counts["unsupported"]+=1
             return None
-        return (name,caption,fid,kind,access,unique,getattr(media,"file_size",None),thumbnail_file_id(media))
+        row=(name,caption,fid,kind,access,unique,getattr(media,"file_size",None),thumbnail_file_id(media))
+        return row+(source_message_id,) if include_source_message_id and save_catalogue is not None else row
 
     # Reuse the batch input for both globally deduplicated catalogue rows and
     # per-channel observations (even when a file was already indexed elsewhere).
@@ -298,7 +303,7 @@ async def history_worker(c, first, last, sql, channel, log_channel, access, admi
                 try:
                     if getattr(temporary,"message_id",0)<=0:
                         raise ValueError("Forward not ready")
-                    row=catalogue_row(temporary)
+                    row=catalogue_row(temporary,cursor)
                     if row:
                         await asyncio.to_thread(save_rows,[row])
                 finally:
@@ -377,7 +382,7 @@ async def history_worker(c, first, last, sql, channel, log_channel, access, admi
             by_id={getattr(msg,"id",None):msg for msg in messages if msg is not None}
             values=[]
             for mid in requested:
-                row=catalogue_row(by_id.get(mid))
+                row=catalogue_row(by_id.get(mid),mid)
                 if row:
                     values.append(row)
             await save_mtproto_batch(values,end+1)
