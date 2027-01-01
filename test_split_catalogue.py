@@ -76,3 +76,73 @@ class SplitTests(unittest.TestCase):
         self.old.bulk_write.assert_not_called()
         ops=self.new.bulk_write.call_args.args[0]
         self.assertEqual([x.selector["unique_file_id"] for x in ops],["b"])
+
+class MigrationTests(unittest.TestCase):
+    def test_metadata_only_resumable(self):
+        from fresh_store import migrate_metadata
+        class UpdateOne:
+            def __init__(self, selector, update, upsert):
+                self.selector,self.update,self.upsert=selector,update,upsert
+        class MigrationCursor(Cursor):
+            def batch_size(self, n):return self
+        marker=Mock()
+        marker.find_one.return_value=None
+        source=Mock()
+        source.find.return_value=MigrationCursor([{"_id":"alice","expiry":10}])
+        target=Mock()
+        target.bulk_write.return_value=SimpleNamespace(acknowledged=True)
+        # MagicMock supports subscription for DB objects.
+        from unittest.mock import MagicMock
+        old=MagicMock()
+        new=MagicMock()
+        old.list_collection_names.return_value=["files_123","web_accounts_123","catalogue_123","files_999","migration_123"]
+        old.__getitem__.side_effect=lambda k: {"web_accounts_123":source}[k]
+        new.__getitem__.side_effect=lambda k: {"web_accounts_123":target,"migration_123":marker}[k]
+        with patch.dict(sys.modules,{"pymongo":SimpleNamespace(UpdateOne=UpdateOne)}):
+            migrate_metadata(old,new,"123","source")
+            op=target.bulk_write.call_args.args[0][0]
+            self.assertEqual(op.selector,{"_id":"alice"})
+            self.assertEqual(op.update,{"$setOnInsert":{"_id":"alice","expiry":10}})
+            marker.update_one.assert_called_once()
+            source.update_one.assert_not_called()
+            old.list_collection_names.reset_mock()
+            marker.find_one.return_value={"source":"source"}
+            migrate_metadata(old,new,"123","source")
+            old.list_collection_names.assert_not_called()
+    def test_migration_failure_does_not_mark_done(self):
+        from fresh_store import migrate_metadata
+        from unittest.mock import MagicMock
+        old=MagicMock()
+        new=MagicMock()
+        marker=Mock()
+        marker.find_one.return_value=None
+        new.__getitem__.return_value=marker
+        old.list_collection_names.side_effect=RuntimeError("read unavailable")
+        with patch.dict(sys.modules,{"pymongo":SimpleNamespace(UpdateOne=Mock)}):
+            with self.assertRaises(RuntimeError):
+                migrate_metadata(old,new,"123","source")
+        marker.update_one.assert_not_called()
+
+    def test_secondary_routes_accounts_sessions_and_checkpoint(self):
+        from unittest.mock import MagicMock
+        import os
+        old=MagicMock()
+        new=MagicMock()
+        old_files=Mock()
+        old_files.name="files_123"
+        old.__getitem__.return_value=old_files
+        new.__getitem__.side_effect=lambda key: "DB2:"+key
+        original=SimpleNamespace(database=SimpleNamespace(client={"jk_movies_new":old}))
+        client=Mock()
+        client.return_value={"jk_movies_new":new}
+        env={"BOT_TOKEN":"123:placeholder","MONGODB_URI":"mongodb+srv://old.example.com","DATABASE_URI2":"mongodb+srv://new.example.com"}
+        with patch.dict(os.environ,env,clear=True),patch.dict(sys.modules,{"pymongo":SimpleNamespace(MongoClient=client)}),patch("fresh_store.original_collection",return_value=original),patch("fresh_store.migrate_metadata") as migrate:
+            store=Store()
+        self.assertIs(store.db,new)
+        self.assertIs(store.legacy_db,old)
+        self.assertIs(store.files.old,old_files)
+        self.assertEqual(store.files.new,"DB2:files_123")
+        self.assertEqual(store.members,"DB2:members_123")
+        self.assertEqual(store.state,"DB2:state_123")
+        self.assertEqual(store.db["web_sessions_123"],"DB2:web_sessions_123")
+        migrate.assert_called_once()
