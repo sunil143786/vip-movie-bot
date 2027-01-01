@@ -1,5 +1,7 @@
 """Fresh MongoDB-only bot data; never opens a PostgreSQL connection."""
 import os
+import hashlib
+import logging
 import re
 import time
 from mongo_catalog import collection as original_collection, FIELDS, file_id, is_mongo_id, mongo_filter
@@ -151,16 +153,62 @@ class SplitCatalogue:
                 cursor.close()
 
 
+def migrate_metadata(old_db, new_db, token, source_key):
+    """One-time, resumable copy of bot metadata; DB1 is strictly read-only."""
+    from pymongo import UpdateOne
+    marker = new_db["migration_" + token]
+    marker_id = "metadata_v1"
+    completed = marker.find_one({"_id": marker_id})
+    if completed:
+        if completed.get("source") != source_key:
+            raise RuntimeError("Secondary metadata belongs to a different source")
+        return
+    suffix = "_" + token
+    excluded = {"files" + suffix, "catalogue" + suffix, "migration" + suffix}
+    copied = 0
+    for name in sorted(old_db.list_collection_names()):
+        if not name.endswith(suffix) or name in excluded:
+            continue
+        source = old_db[name]
+        target = new_db[name]
+        batch = []
+        cursor = source.find({}).batch_size(200).max_time_ms(30000)
+        try:
+            for row in cursor:
+                # Preserve the existing DB2 document if a previous attempt
+                # was interrupted. Never overwrite newer account/VIP data.
+                batch.append(UpdateOne({"_id": row["_id"]},
+                    {"$setOnInsert": row}, upsert=True))
+                if len(batch) >= 200:
+                    result = target.bulk_write(batch, ordered=False)
+                    if not result.acknowledged:
+                        raise RuntimeError("Metadata migration not acknowledged")
+                    copied += len(batch)
+                    batch = []
+            if batch:
+                result = target.bulk_write(batch, ordered=False)
+                if not result.acknowledged:
+                    raise RuntimeError("Metadata migration not acknowledged")
+                copied += len(batch)
+        finally:
+            cursor.close()
+    # No marker until every collection has been copied. Restart is safe.
+    marker.update_one({"_id": marker_id}, {"$setOnInsert": {
+        "source": source_key, "completed_at": int(time.time())}}, upsert=True)
+    logging.getLogger(__name__).info("Metadata migration complete (%d records); old catalogue preserved", copied)
+
+
 class Store:
     def __init__(self):
         name=os.getenv("MONGODB_NEW_DB_NAME","jk_movies_new").strip()
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,50}",name):
             raise ValueError("Invalid MONGODB_NEW_DB_NAME")
         token=os.environ["BOT_TOKEN"].split(":",1)[0]
-        self.db=original_collection().database.client[name]
-        self.files=self.db["files_"+token]
-        # DATABASE_URI2 is the operator-provided Koyeb secret. Keep account,
-        # VIP, indexing checkpoint and settings on their existing database.
+        self.legacy_db=original_collection().database.client[name]
+        self.db=self.legacy_db
+        self.files=self.legacy_db["files_"+token]
+        # DB1 may have reached its space quota. All mutable metadata and
+        # all new file indexing must use DB2 when it is configured.
         uri2=os.getenv("DATABASE_URI2","").strip()
         alternate=os.getenv("MONGODB_URI2","").strip()
         if uri2 and alternate and uri2!=alternate:
@@ -183,6 +231,14 @@ class Store:
                 socketTimeoutMS=15000,waitQueueTimeoutMS=5000)
             self.secondary_db=self.secondary_client[secondary_name]
             self.files=SplitCatalogue(self.files,self.secondary_db["files_"+token])
+            # Execute before fresh_web.register_routes creates session indexes
+            # and before Mongo bot startup can write settings/checkpoints.
+            try:
+                source_key=hashlib.sha256((str(urlsplit(original).hostname)+"/"+name).encode()).hexdigest()
+                migrate_metadata(self.legacy_db,self.secondary_db,token,source_key)
+            except Exception:
+                raise RuntimeError("MongoDB metadata migration failed; old data unchanged. Check DB2 URI, quota and permissions.") from None
+            self.db=self.secondary_db
         self.members=self.db["members_"+token]
         self.users=self.db["users_"+token]
         self.channels=self.db["channels_"+token]
@@ -192,7 +248,7 @@ class Store:
     def setup(self):
         self.db.command("ping")
         if self.secondary_db is not None:
-            self.secondary_db.command("ping")
+            self.legacy_db.command("ping")
         self.files.create_index("unique_file_id",unique=True)
         self.files.create_index("source_channel")
         self.files.create_index([("live_uploaded_at",-1),("indexed_at",-1),("_id",-1)])
