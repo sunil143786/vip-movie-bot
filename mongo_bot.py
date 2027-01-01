@@ -912,6 +912,7 @@ async def admin_panel(u,c):
     await panel(u,c,f"🛡️ JK • ADMIN PANEL\n\n👥 Users: {users:,}\n💎 VIP: {vip:,}\n🎬 Files: {files:,}\n⚡ Index: {'Running' if c.bot_data.get('index_running') else 'Idle'}\nDatabase: MongoDB",[
         [btn("🗄️ DATABASE MANAGEMENT","adm:db_page:0",style="success")],
         [btn("📥 INDEX","adm:index"),btn("📊 INDEX STATUS","adm:indexstatus")],
+        [btn("🗃️ DB1 / DB2 STATUS","adm:dbstatus")],
         [btn("📢 CREATE POST","adm:post")],
         [switch("🔐 Verification","verify_enabled"),switch("👥 Force Sub","fsub_enabled",True)],
         [switch("🔎 Private Search","private_search",True),switch("🛡️ Protect","protect_files")],
@@ -955,6 +956,8 @@ async def admin_action(u,c,d):
     elif d=="adm:index":await index_command(u,c,menu=True)
     elif d=="adm:post":await mp.command(STORE,u,c)
     elif d=="adm:indexstatus":await status(u,c)
+    elif d=="adm:dbstatus":
+        await panel(u,c,await db_status_text(),[[btn("🔄 REFRESH","adm:dbstatus")],back_panel("adm:refresh")])
     elif d.startswith("adm:db_page:"):
         clear_index_wizard(c)
         page=d.rsplit(":",1)[-1]
@@ -1416,13 +1419,31 @@ async def load_command(u,c):
 
 async def status(u,c):
     if not admin(u):return
-    old=await work(STORE.job)
-    n=await work(STORE.files.count_documents,{})
-    v=await work(STORE.members.count_documents,{"expiry":{"$gt":int(time.time())}})
+    # A callback update has no u.message; panel handles callback edits and
+    # normal command replies using effective_message.
     running=bool(c.bot_data.get("index_running"))
-    state="🟢 Running" if running else ("⏳ Auto-retry pending" if old and old.get("resume_enabled") else "⏸ Paused" if old and old.get("paused") else "Stopped / complete")
-    issue=(old or {}).get("last_error")
-    await u.message.reply_text(f"📂 JK • INDEX STATUS\n━━━━━━━━━━━━━━\nDatabase: MongoDB\nFiles saved: {n:,}\nActive VIP: {v}\nStatus: {state}\nNext message: {old['next_id'] if old else '-'} / {old['last_id'] if old else '-'}"+(f"\nLast index issue: {issue}" if issue else ""))
+    try:
+        old=await work(STORE.job)
+        state="🟢 Running" if running else ("⏳ Auto-retry pending" if old and old.get("resume_enabled") else "⏸ Paused" if old and old.get("paused") else "Stopped / complete")
+    except Exception:
+        old=None
+        state="🟢 Running (checkpoint unavailable)" if running else "Checkpoint unavailable"
+    try:
+        n=await work(STORE.files.estimated_document_count)
+        count=f"{n:,}"
+    except Exception:
+        count="Unavailable"
+    try:
+        v=await work(STORE.members.count_documents,{"expiry":{"$gt":int(time.time())}})
+    except Exception:
+        v="Unavailable"
+    job=old or {}
+    issue=job.get("last_error")
+    next_id=job.get("next_id","-")
+    last_id=job.get("last_id","-")
+    text=f"📂 JK • INDEX STATUS\n━━━━━━━━━━━━━━\nDatabase: MongoDB\nFiles saved: {count}\nActive VIP: {v}\nStatus: {state}\nNext message: {next_id} / {last_id}"
+    if issue:text+="\nLast index issue: "+str(issue)[:160]
+    await panel(u,c,text,[[btn("🔄 REFRESH","adm:indexstatus"),btn("🗃️ DB STATUS","adm:dbstatus")],back_panel("adm:refresh")])
 
 async def redeploy_command(u,c):
     if not koyeb_deploy.owner_private(u,ADMIN,False):
